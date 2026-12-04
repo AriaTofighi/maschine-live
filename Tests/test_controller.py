@@ -25,6 +25,25 @@ class VolumeTests(unittest.TestCase):
         self.session.commands.put((time.monotonic(), dict(command, action=action)))
         self.tick()
 
+    def test_delta_resync_and_latest_meter(self):
+        self.session = Session("incremental", incremental=True)
+        self.tick()
+        full = self.session.replies.get_nowait()
+        self.assertEqual(full["kind"], "snapshot")
+        self.command("transport.play")
+        self.session.replies.get_nowait()  # ordered acknowledgement
+        update = self.session.replies.get_nowait()
+        self.assertEqual(update["base"], full["revision"])
+        self.assertEqual(update["changes"], {"playing": True})
+        self.session.resync.set()
+        self.control.next_state = 0
+        self.tick()
+        self.assertTrue(self.session.replies.get_nowait()["playing"])
+        self.session.put_meter(1, [0])
+        self.session.put_meter(2, [7])
+        self.assertEqual(self.session.take_meter()["levels"], [7])
+        self.assertIsNone(self.session.take_meter())
+
     def test_rebase_retry_switch_and_timeout(self):
         old = self.song.view.selected_track.mixer_device.volume
         self.command("gesture.begin")

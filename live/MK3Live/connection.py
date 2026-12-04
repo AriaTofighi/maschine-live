@@ -16,11 +16,24 @@ def proof(key, message):
 
 
 class Session:
-    def __init__(self, session_id):
+    def __init__(self, session_id, incremental=False):
         self.id = session_id
+        self.incremental = incremental
+        self.resync = threading.Event()
+        self.meter_lock = threading.Lock()
+        self.meter = None
         self.commands = queue.Queue(64)
         self.replies = queue.Queue(64)
         self.closed = threading.Event()
+
+    def put_meter(self, generation, levels):
+        with self.meter_lock:
+            self.meter = dict(v=1, session=self.id, kind="meter", generation=generation, levels=levels)
+
+    def take_meter(self):
+        with self.meter_lock:
+            meter, self.meter = self.meter, None
+            return meter
 
     def reply(self, kind, **fields):
         try:
@@ -69,6 +82,9 @@ class Connection(threading.Thread):
                         send(session.replies.get_nowait())
                     except queue.Empty:
                         break
+                meter = session.take_meter()
+                if meter is not None:
+                    send(meter)
             if not select.select([sock], [], [], 0.008 if session else 0.4)[0]:
                 if not session:
                     return
@@ -90,11 +106,13 @@ class Connection(threading.Thread):
                     if (msg.get("kind") != "hello" or not isinstance(sid, str) or
                             not hmac.compare_digest(proof(key, "host|%s|%s" % (nonce, sid)), msg["proof"])):
                         return
-                    session = Session(sid)
+                    session = Session(sid, incremental="delta-meter" in msg.get("features", []))
                     send(dict(v=1, kind="ready", session=sid, proof=proof(key, "live|" + sid)))
                     self.active = session
                 elif msg.get("session") == session.id and msg.get("kind") == "ping":
                     send(dict(v=1, kind="pong", session=session.id, start=msg["start"], ns=time.monotonic_ns()))
+                elif msg.get("session") == session.id and msg.get("kind") == "resync":
+                    session.resync.set()
                 elif msg.get("session") == session.id and msg.get("kind") == "command":
                     session.commands.put_nowait((time.monotonic(), msg))
             if len(pending) > 8192:

@@ -1,9 +1,19 @@
 import AppKit
 import XCTest
 @testable import MK3LiveHost
-import ControlLink
+@testable import ControlLink
 
 final class BridgeTests: XCTestCase {
+    func testRelativeTurnsPreserveReversalsTouchAndTarget() {
+        let step: LiveBridge.Message = ["action":"page.nudge", "generation":7, "index":2, "gesture":"a", "fine":false, "delta":1]
+        XCTAssertEqual(LiveBridge.combined(step, step)?["delta"] as? Int, 2)
+        for (key,value) in [("delta", -1 as Any), ("index", 3), ("gesture", "b"), ("fine", true), ("generation", 8)] {
+            var next = step
+            next[key] = value
+            XCTAssertNil(LiveBridge.combined(step, next))
+        }
+    }
+
     func testTransportAgainstPythonRemoteScript() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let key = dir.appendingPathComponent("key")

@@ -115,6 +115,8 @@ class Transport:
             self.session = session
             self.last_id = 0
             self.previous = None
+            self.last_meter = None
+            self.revision = 0
             self.next_state = 0
             self.next_drums = 0
         self.bind(song.view.selected_track)
@@ -161,10 +163,32 @@ class Transport:
                 except (AttributeError, RuntimeError, ValueError):
                     # Live can invalidate track/device wrappers while a Set is changing.
                     self.drums = {"target": "", "status": "Drum routing unavailable", "pads": []}
+            self.bind(song.view.selected_track)
             volume = self.track.mixer_device.volume
-            state = (bool(song.is_playing), float(song.tempo), str(self.track.name)[:256],
-                     self.generation, str(volume.str_for_value(volume.value)), self.drums, self.pages.snapshot(song), self.timing)
-            if state != self.previous:
-                session.reply("snapshot", playing=state[0], tempo=state[1], selected=state[2],
-                              generation=state[3], volume=state[4], drums=state[5], page=state[6], timing=state[7], scriptVersion=__version__)
+            try:
+                page = self.pages.snapshot(song)
+            except (AttributeError, RuntimeError, IndexError, ValueError) as error:
+                # A missing optional browser binding or invalidated Live object leaves transport usable.
+                self.pages.bind(("unavailable", self.pages.mode))
+                page = dict(mode=self.pages.mode, generation=self.pages.generation,
+                            title=self.pages.mode + " unavailable", footer=str(error)[:100])
+            state = dict(playing=bool(song.is_playing), tempo=float(song.tempo), selected=str(self.track.name)[:256],
+                         generation=self.generation, volume=str(volume.str_for_value(volume.value)), drums=self.drums,
+                         page=page, timing=self.timing, scriptVersion=__version__)
+            resync = session.resync.is_set()
+            if resync:
+                session.resync.clear()
+            meter = None
+            if session.incremental and page["mode"] == "Mixer":
+                meter = (page["generation"], [row.pop("meter", 0) for row in page.get("rows", [])])
+            if resync or state != self.previous:
+                self.revision += 1
+                if self.previous is None or resync or not session.incremental:
+                    session.reply("snapshot", revision=self.revision, **state)
+                else:
+                    changes = {key: value for key, value in state.items() if value != self.previous[key]}
+                    session.reply("delta", base=self.revision-1, revision=self.revision, changes=changes)
                 self.previous = state
+            if meter and (resync or meter != self.last_meter):
+                session.put_meter(*meter)
+            self.last_meter = meter

@@ -19,6 +19,11 @@ public final class LiveBridge {
     private var session: String?
     private var authenticated = false
     private var nextID = 0
+    private var outgoing = [Message]()
+    private var inflight = [Int: Message]()
+    private var state: Message?
+    private var levels: (generation: Int, meters: [Int])?
+    private var awaitingSnapshot = false
     private let key: SymmetricKey
 
     public var onListening: ((UInt16) -> Void)?
@@ -84,6 +89,11 @@ public final class LiveBridge {
         pendingSends = 0
         authenticated = false
         nextID = 0
+        outgoing.removeAll()
+        inflight.removeAll()
+        state = nil
+        levels = nil
+        awaitingSnapshot = false
         old?.cancel()
         DispatchQueue.main.async { self.onSession?(nil) }
     }
@@ -116,7 +126,7 @@ public final class LiveBridge {
             guard kind == "hello", let nonce = msg["nonce"] as? String, UUID(uuidString: nonce) != nil else { return false }
             let id = UUID().uuidString
             session = id
-            write(["kind":"hello", "session":id, "proof":proof("host|\(nonce)|\(id)")])
+            write(["kind":"hello", "session":id, "features":["delta-meter"], "proof":proof("host|\(nonce)|\(id)")])
         } else if !authenticated {
             guard let id = session, kind == "ready", msg["session"] as? String == id,
                   msg["proof"] as? String == proof("live|\(id)") else { return false }
@@ -132,10 +142,49 @@ public final class LiveBridge {
                 let delta = Double(start) + Double(DispatchTime.now().uptimeNanoseconds - start) / 2 - Double(remote)
                 DispatchQueue.main.async { self.onClockOffset?(delta) }
             }
-            if kind == "snapshot" { DispatchQueue.main.async { self.onSnapshot?(msg) } }
-            else if kind == "result", msg["ok"] as? Bool == false { report("Live rejected a transport command") }
+            switch kind {
+            case "snapshot":
+                state = msg
+                awaitingSnapshot = false
+                publish()
+            case "delta":
+                guard !awaitingSnapshot else { break }
+                guard let base = msg["base"] as? Int, base == state?["revision"] as? Int,
+                      let revision = msg["revision"] as? Int, revision == base + 1,
+                      let changes = msg["changes"] as? Message else {
+                    awaitingSnapshot = true
+                    write(["kind": "resync", "session": session!])
+                    break
+                }
+                state?.merge(changes) { _, new in new }
+                state?["revision"] = revision
+                publish()
+            case "meter":
+                if let generation = msg["generation"] as? Int, let values = msg["levels"] as? [Int], values.count <= 8 {
+                    levels = (generation, values)
+                    if let page = state?["page"] as? Message, page["generation"] as? Int == generation { publish() }
+                }
+            case "result":
+                if let id = msg["id"] as? Int, let command = inflight.removeValue(forKey: id), msg["ok"] as? Bool == false {
+                    report("Live rejected " + (command["action"] as? String ?? "command"))
+                }
+            default: break
+            }
         }
         return true
+    }
+
+    private func publish() {
+        guard var current = state else { return }
+        if let levels, var page = current["page"] as? Message, page["mode"] as? String == "Mixer",
+           page["generation"] as? Int == levels.generation, var rows = page["rows"] as? [Message],
+           rows.count == levels.meters.count {
+            for index in rows.indices { rows[index]["meter"] = levels.meters[index] }
+            page["rows"] = rows
+            current["page"] = page
+        }
+        let snapshot = current
+        DispatchQueue.main.async { self.onSnapshot?(snapshot) }
     }
 
     private func write(_ msg: Message) {
@@ -158,15 +207,71 @@ public final class LiveBridge {
     }
 
     public func command(_ action: String, session expected: String?, fields: Message) {
-        queue.async {
+        queue.async { [self] in
             guard self.authenticated, let id = self.session, id == expected else { return }
-            self.nextID += 1
             var message = fields
             message["kind"] = "command"
             message["session"] = id
-            message["id"] = self.nextID
             message["action"] = action
-            self.write(message)
+            let nudge = action == "parameter.nudge" || action == "page.nudge"
+            if nudge, let last = self.outgoing.last, let merged = Self.combined(last, message) {
+                self.outgoing[self.outgoing.count-1] = merged
+                return
+            }
+            guard self.outgoing.count < 64 else {
+                self.report("Control queue full. Reconnecting to refresh Live state.")
+                self.closePeer()
+                return
+            }
+            self.outgoing.append(message)
+            if !nudge { self.flush() }
+            else if self.outgoing.count == 1 {
+                self.queue.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in
+                    if self?.session == id { self?.flush() }
+                }
+            }
+        }
+    }
+
+    static func combined(_ first: Message, _ next: Message) -> Message? {
+        guard let a = first["delta"] as? Int, let b = next["delta"] as? Int,
+              a.signum() == b.signum(), (-1024...1024).contains(a), (-1024...1024).contains(b),
+              abs(a + b) <= 1024 else { return nil }
+        var lhs = first, rhs = next
+        lhs.removeValue(forKey: "delta")
+        rhs.removeValue(forKey: "delta")
+        guard NSDictionary(dictionary: lhs).isEqual(to: rhs) else { return nil }
+        lhs["delta"] = a + b
+        return lhs
+    }
+
+    private func flush() {
+        let commands = outgoing
+        outgoing.removeAll(keepingCapacity: true)
+        guard inflight.count + commands.count <= 64 else {
+            report("Control queue full. Reconnecting to refresh Live state.")
+            closePeer()
+            return
+        }
+        for var command in commands {
+            nextID += 1
+            command["id"] = nextID
+            inflight[nextID] = command
+            write(command)
+            awaitResult(id: nextID, sessionID: session, retried: false)
+        }
+    }
+
+    private func awaitResult(id: Int, sessionID: String?, retried: Bool) {
+        queue.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+            guard let self, let sessionID, self.session == sessionID, let command = self.inflight[id] else { return }
+            if retried {
+                self.report("Live acknowledgement timed out. Reconnecting.")
+                self.closePeer()
+            } else {
+                self.write(command)
+                self.awaitResult(id: id, sessionID: sessionID, retried: true)
+            }
         }
     }
 

@@ -54,6 +54,7 @@ if __name__ == "__main__":
             transport.tick(connection.active, song)
             time.sleep(0.012)
             if song.view.selected_track.name == "Stopped from MK3":
+                assert len(transport.queue_wait_ms) == 4 and min(transport.queue_wait_ms) >= 0
                 time.sleep(0.1)
                 break
         else:

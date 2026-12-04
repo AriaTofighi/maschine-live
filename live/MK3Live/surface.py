@@ -10,6 +10,16 @@ import Live
 from _Framework.ControlSurface import ControlSurface
 
 
+def timing_summary(samples):
+    if not samples:
+        return "n=0"
+    ordered = sorted(samples)
+    n = len(ordered)
+    return "n=%d median=%.2f p95=%.2f max=%.2f" % (
+        n, (ordered[(n - 1) // 2] + ordered[n // 2]) / 2,
+        ordered[(95 * n + 99) // 100 - 1], ordered[-1])
+
+
 class HardwareBench(ControlSurface):
     def __init__(self, c_instance):
         super().__init__(c_instance)
@@ -19,6 +29,7 @@ class HardwareBench(ControlSurface):
         self._owner = threading.get_ident()
         self._previous = None
         self._intervals = deque(maxlen=512)
+        self._tick_ms = deque(maxlen=512)
         self._timer = None
         self._wrong_thread = False
         try:
@@ -43,6 +54,8 @@ class HardwareBench(ControlSurface):
             if session is not None:
                 session.closed.set()
             self.log_message("MK3Live tick error: %r" % error)
+        finally:
+            self._tick_ms.append((time.monotonic() - now) * 1000)
 
     def update_display(self):
         super().update_display()
@@ -51,13 +64,14 @@ class HardwareBench(ControlSurface):
             self._stop_timer()
             self._wrong_thread = False
         if len(self._intervals) >= 256:
-            sample = sorted(self._intervals)
-            self._intervals.clear()
             self.log_message(
-                "MK3Live timer ms n=%d median=%.2f p95=%.2f max=%.2f playing=%s"
-                % (len(sample), sample[len(sample) // 2],
-                   sample[(95 * len(sample) + 99) // 100 - 1], sample[-1], self.song().is_playing)
+                "MK3Live timer ms %s playing=%s | tick ms %s | command queue wait ms %s"
+                % (timing_summary(self._intervals), self.song().is_playing,
+                   timing_summary(self._tick_ms), timing_summary(self._transport.queue_wait_ms))
             )
+            self._intervals.clear()
+            self._tick_ms.clear()
+            self._transport.queue_wait_ms.clear()
 
     def _stop_timer(self):
         if self._timer is not None:

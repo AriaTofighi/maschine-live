@@ -7,6 +7,7 @@ import queue
 import select
 import socket
 import threading
+import time
 import uuid
 
 
@@ -93,7 +94,7 @@ class Connection(threading.Thread):
                     send(dict(v=1, kind="ready", session=sid, proof=proof(key, "live|" + sid)))
                     self.active = session
                 elif msg.get("session") == session.id and msg.get("kind") == "command":
-                    session.commands.put_nowait(msg)
+                    session.commands.put_nowait((time.monotonic(), msg))
             if len(pending) > 8192:
                 return
 

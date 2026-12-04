@@ -12,12 +12,20 @@ For the current phase, test evidence and next task, start with the [implementati
 4. For transport and feedback, copy the `live/MK3Live` folder into your configured **User Library/Remote Scripts** directory. Relaunch Live and select **MK3Live** as a Control Surface with Input and Output set to **None**. The host listens on 127.0.0.1 port 17913. Its key lives under the current user’s Application Support/MK3Live directory. Either launch order is supported by the reconnecting worker. Removing the control-surface entry and this script folder uninstalls the script.
 5. Click **Claim displays**. If NI owns them, the bench reports the error. **Release displays** hands back the interface. Play and stop from the MK3, change tempo in Live and select a different track. Turn encoder 1 while moving the fader in Live. Confirm the next turn starts from the current fader value. Disconnecting or changing track closes a touch gesture.
 
+## Test with Live before connecting the MK3
+
+1. Launch the host and leave MK3 input off. Install and select the Remote Script as described in step 4 above. The transport and volume buttons become available when the host receives a track snapshot.
+2. In a disposable Live Set, arm a MIDI track with a Drum Rack and a sound on note 36. Use the input and monitoring settings in step 3 above. Start recording an empty clip in Live, then click **Hit pad 1** ten times. Each click sends note 36 at velocity 100 with a release scheduled 100 ms later. Stop recording and count ten notes in the clip. This MIDI check also works before the Remote Script connects.
+3. Click **Play** and **Stop** in the host and watch Live’s transport. Move the selected track’s fader in Live, then click **Volume +** and **Volume −** in the host. The fader should move one step from its current position and return. Select another track and change the tempo in Live to check the left preview.
+
 ## Hardware bench
 
+- The host previews both 480 × 272 panels as soon as it opens. With the Remote Script connected, select a track and change the tempo in Live to check the left panel. Start playback and move the selected track’s volume fader to check the right panel. This works with MK3 input off and the physical displays released.
+
 - Choose **Start / stop input capture**, play the pads and turn the knobs, then stop and export the TSV. It records monotonic nanoseconds, sample kind, input index, value, and estimated knob span. The first 32,768 entries are retained. Starting a fresh capture clears the previous buffer.
-- Select **Left**, **Right** or **Both** and run the five-second panel test. It requests up to 30 frames/s and reports completed USB writes per second per panel. Film both displays to verify the visible cadence. **Send next panel test frame** advances the two markers at different rates.
+- Select **Left**, **Right** or **Both** and run the five-second panel test. It requests up to 30 frames/s and reports completed USB writes per second per panel. Film both displays to verify the visible cadence. **Send next panel test frame** also works on the desktop previews. In **Both** mode the markers move at different rates. The timed USB test requires a display claim and restores the latest Live state when it finishes.
 - With the MK3 driving Live’s audio, record a continuous tone through physical loopback while claiming and releasing the display interface ten times. Check the recording for gaps and check CoreAudio identity and handle counts across cycles. Repeat separately for actual cable removal.
-- The Remote Script samples a requested 12 ms timer, checks its thread against initialization, and writes measured median, p95 and maximum intervals to Live’s Log.txt. Compare idle and playback. Hardware-independent defaults for pad thresholds are provisional until pad recordings establish calibration.
+- The Remote Script samples a requested 12 ms timer, checks its thread against initialization, and writes measured median, p95 and maximum intervals to Live’s Log.txt. The same log entry reports callback duration and the time commands spent waiting between the socket worker and the Live thread. Each metric summarizes up to 512 recent samples per reporting window. Compare idle and playback. Hardware-independent defaults for pad thresholds are provisional until pad recordings establish calibration.
 
 ## Verification
 
@@ -30,8 +38,8 @@ python3 -B -m unittest discover -s Tests -p 'test_*.py'
 ./scripts/build-app.sh
 ```
 
-The Swift host suite checks raw pressure and wraparound, hysteresis, stuck-note cleanup, delivery of 1,000 note-on/off pairs to a separate CoreMIDI receiver, stable ID reuse and collision handling. It also starts the actual Swift listener and Python worker against a simulated Live Song and verifies a full play/stop exchange. The Python regression checks relative volume after a mouse edit, replay, target changes, timeout and disconnect. MK3Kit’s suite covers parsers, image encoding, LED reports and documented API examples.
+The Swift host suite checks raw pressure and wraparound, hysteresis, stuck-note cleanup, delivery of 1,000 note-on/off pairs to a separate CoreMIDI receiver, stable ID reuse and collision handling. It also starts the actual Swift listener and Python worker against a simulated Live Song and verifies desktop Play, relative volume up and down, and Stop. A separate receiver checks the ten note-on/off pairs produced by clicking the desktop pad button. The Python regression checks relative volume after a mouse edit, replay, target changes, timeout and disconnect. MK3Kit’s suite covers parsers, image encoding, LED reports and documented API examples.
 
 ## Current boundary
 
-Validated on Apple Silicon with macOS 27.2.1, Xcode 27.2 and Swift 6.4.2. Live 12.4.5 Suite is installed on the development Mac. Physical strikes, USB/audio handoff, runtime timer behavior inside Live and Live Set recording need a bench session. Armed-track layout discovery, calibrated velocity curves, mixer banks, Session launch, sequencing and browsing are later milestones. The current fixed Drum Rack bank keeps its routing while device selection changes.
+Validated on Apple Silicon with macOS 27.2.1, Xcode 27.2 and Swift 6.4.2. In Live 12.4.5 Suite, ten desktop pad presses recorded ten notes with the stock 808 Core Kit. Transport, relative volume, tempo and track feedback, and host reconnection passed. Live’s timer ran at about 20 ms median while idle and playing. Physical strikes, visible panel feedback, and USB/audio handoff still need the MK3. Armed-track layout discovery, calibrated velocity curves, mixer banks, Session launch, sequencing and browsing are later milestones. The current fixed Drum Rack bank keeps its routing while device selection changes.

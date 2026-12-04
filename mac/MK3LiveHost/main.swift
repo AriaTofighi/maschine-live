@@ -1,5 +1,5 @@
 import AppKit
-import CoreText
+import PanelKit
 import ControlLink
 import MK3Kit
 import PadKit
@@ -10,13 +10,10 @@ final class Host: NSObject, NSApplicationDelegate {
     var bridge: LiveBridge?
     var session: String?
     var livePlaying = false
-    var trackName = ""
     var generation = 0
     var gesture: String?
     var residual = 0.0
     var lastHeartbeat = 0.0
-    var volume = ""
-    var tempo = 0.0
     let liveStatus = NSTextField(wrappingLabelWithString: "Waiting for Live")
     let panels = MK3DisplayEngine()
     var bank = PadBank()
@@ -34,8 +31,20 @@ final class Host: NSObject, NSApplicationDelegate {
     var inputStarted = false
     var panelReady = false
     var timer: Timer?
+    private var desktopRelease: Timer?
+    private(set) lazy var hitButton = NSButton(title: "Hit pad 1", target: self, action: #selector(hitPad))
+    private(set) lazy var liveButtons: [NSButton] = [
+        NSButton(title: "Play", target: self, action: #selector(playFromDesktop)),
+        NSButton(title: "Stop", target: self, action: #selector(stopFromDesktop)),
+        NSButton(title: "Volume −", target: self, action: #selector(lowerVolume)),
+        NSButton(title: "Volume +", target: self, action: #selector(raiseVolume))
+    ]
     private let ledQueue = DispatchQueue(label: "mk3live.led")
     private let renderQueue = DispatchQueue(label: "mk3live.render")
+    let previews = [NSImageView(), NSImageView()]
+    var liveFaces: [PanelFace] = [.waiting("Waiting for Live"), .waiting("Waiting for Live")]
+    var wantedFaces: [PanelFace] = []
+    var submittedFaces: [PanelFace?] = [nil, nil]
     var renderPending = false
     let panelMode = NSSegmentedControl(labels: ["Left", "Right", "Both"], trackingMode: .selectOne, target: nil, action: nil)
     let rate = NSTextField(labelWithString: "USB frame rate · idle")
@@ -70,30 +79,14 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.generation = 0
                 self.residual = 0
                 self.session = id
-                self.trackName = ""
                 self.livePlaying = false
                 self.liveStatus.stringValue = id == nil ? "Waiting for Live" : "Live connected"
+                self.liveFaces = Array(repeating: .waiting(id == nil ? "Waiting for Live" : "Waiting for state"), count: 2)
+                self.updateDesktopControls()
                 self.updateLEDs()
                 self.refreshPanels()
             }
-            server.onSnapshot = { [weak self] msg in
-                guard let self, self.session == msg["session"] as? String,
-                      let name = msg["selected"] as? String, let bpm = msg["tempo"] as? Double,
-                      let playing = msg["playing"] as? Bool else { return }
-                let next = msg["generation"] as? Int ?? 0
-                if self.generation != next {
-                    self.gesture = nil
-                    self.residual = 0
-                    self.generation = next
-                }
-                self.volume = msg["volume"] as? String ?? ""
-                self.trackName = name
-                self.tempo = bpm
-                self.livePlaying = playing
-                self.liveStatus.stringValue = String(format: "%@ · %.1f BPM · %@", name, bpm, playing ? "Playing" : "Stopped")
-                self.updateLEDs()
-                self.refreshPanels()
-            }
+            server.onSnapshot = { [weak self] msg in self?.receiveSnapshot(msg) }
             server.onError = { [weak self] message in self?.liveStatus.stringValue = message }
             try server.start()
             bridge = server
@@ -101,8 +94,20 @@ final class Host: NSObject, NSApplicationDelegate {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 12
+        stack.spacing = 8
+        let previewRow = NSStackView(views: previews)
+        previewRow.spacing = 10
+        for (panel, preview) in previews.enumerated() {
+            preview.imageScaling = .scaleProportionallyUpOrDown
+            preview.setAccessibilityLabel(panel == 0 ? "Left MK3 panel" : "Right MK3 panel")
+            NSLayoutConstraint.activate([preview.widthAnchor.constraint(equalToConstant: 280),
+                                         preview.heightAnchor.constraint(equalToConstant: 159)])
+        }
+        stack.addArrangedSubview(previewRow)
         for view in [route, liveStatus, status, screens, events] { stack.addArrangedSubview(view) }
+        hitButton.toolTip = "Send MIDI note 36 at velocity 100 for 100 ms."
+        stack.addArrangedSubview(NSStackView(views: [hitButton] + liveButtons))
+        updateDesktopControls()
         panelMode.selectedSegment = 2
         stack.addArrangedSubview(panelMode)
         stack.addArrangedSubview(rate)
@@ -114,7 +119,7 @@ final class Host: NSObject, NSApplicationDelegate {
                                ("Export captured TSV", #selector(exportTrace))] {
             stack.addArrangedSubview(NSButton(title: name, target: self, action: action))
         }
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 550),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 720),
                           styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Maschine Live · Hardware Bench"
         let content = window.contentView!
@@ -126,13 +131,11 @@ final class Host: NSObject, NSApplicationDelegate {
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        refreshPanels()
         hid.onPadSample = { [weak self] pad, pressure in
             guard let self else { return }
             self.record("pad", pad, pressure)
-            if let note = self.bank.sample(pad, pressure: pressure) {
-                self.send(note)
-                self.updateLEDs()
-            }
+            self.samplePad(pad, pressure: pressure)
         }
         hid.onKnobDelta = { [weak self] i, delta, span in
             guard let self else { return }
@@ -157,7 +160,7 @@ final class Host: NSObject, NSApplicationDelegate {
                     } else { self?.endTouch() }
                 }
                 if down, button == .play || button == .stop {
-                    self?.bridge?.transport(button == .play ? "transport.play" : "transport.stop", session: self?.session)
+                    self?.sendTransport(playing: button == .play)
                 }
                 self?.record("button", button.rawValue, down ? 1 : 0)
             case .encoder(let step): self?.record("encoder", 0, step)
@@ -176,9 +179,15 @@ final class Host: NSObject, NSApplicationDelegate {
             self.transfers[panel] += 1
         }
         panels.onStatus = { [weak self] state in
-            self?.panelReady = state == .connected
-            self?.screens.stringValue = "Displays · \(state)"
-            if state == .connected { self?.refreshPanels() }
+            guard let self else { return }
+            self.panelReady = state == .connected
+            self.screens.stringValue = "Displays · \(state)"
+            if self.panelReady {
+                self.submittedFaces = [nil, nil]
+                self.renderPanels()
+            } else if self.benchTimer != nil {
+                self.finishBenchmark(completed: false)
+            }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -197,8 +206,10 @@ final class Host: NSObject, NSApplicationDelegate {
         } else {
             switch MK3InputMonitoringAccess.current {
             case .granted:
+                finishDesktopHit()
                 status.stringValue = "Waiting for MK3…"
                 inputStarted = true
+                updateDesktopControls()
                 hid.start()
             default:
                 _ = MK3InputMonitoringAccess.request()
@@ -208,7 +219,10 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func stopInput() {
+        finishDesktopHit()
+        endTouch()
         inputStarted = false
+        updateDesktopControls()
         ledQueue.sync { hid.push(frame: .off) }
         hid.stop()
         releaseNotes()
@@ -219,6 +233,66 @@ final class Host: NSObject, NSApplicationDelegate {
     func send(_ message: [UInt8]) {
         do { try midi?.send(message) } catch { route.stringValue = error.localizedDescription }
     }
+
+    func receiveSnapshot(_ msg: LiveBridge.Message) {
+        guard let id = msg["session"] as? String, session == id,
+              let name = msg["selected"] as? String, let bpm = msg["tempo"] as? Double,
+              let playing = msg["playing"] as? Bool else { return }
+        let next = msg["generation"] as? Int ?? 0
+        if generation != next {
+            gesture = nil
+            residual = 0
+            generation = next
+        }
+        let volume = msg["volume"] as? String ?? ""
+        liveFaces = [.track(name: name, tempo: bpm), .transport(playing: playing, volume: volume)]
+        livePlaying = playing
+        liveStatus.stringValue = String(format: "%@ · %.1f BPM · %@", name, bpm, playing ? "Playing" : "Stopped")
+        updateDesktopControls()
+        updateLEDs()
+        refreshPanels()
+    }
+
+    private func samplePad(_ pad: Int, pressure: Int) {
+        if let note = bank.sample(pad, pressure: pressure) {
+            send(note)
+            updateLEDs()
+        }
+    }
+
+    func updateDesktopControls() {
+        hitButton.isEnabled = !inputStarted && midi != nil && desktopRelease == nil
+        for button in liveButtons {
+            button.isEnabled = !inputStarted && session != nil && generation > 0
+        }
+    }
+
+    @objc private func hitPad() {
+        guard hitButton.isEnabled else { return }
+        // HID index 12 is the bottom-left printed pad.
+        samplePad(12, pressure: bank.press)
+        let release = Timer(timeInterval: 0.1, repeats: false) { [weak self] _ in self?.finishDesktopHit() }
+        desktopRelease = release
+        RunLoop.main.add(release, forMode: .common)
+        updateDesktopControls()
+    }
+
+    private func finishDesktopHit() {
+        guard let release = desktopRelease else { return }
+        release.invalidate()
+        desktopRelease = nil
+        samplePad(12, pressure: 0)
+        updateDesktopControls()
+    }
+
+    private func sendTransport(playing: Bool) {
+        bridge?.transport(playing ? "transport.play" : "transport.stop", session: session)
+    }
+
+    @objc private func playFromDesktop() { sendTransport(playing: true) }
+    @objc private func stopFromDesktop() { sendTransport(playing: false) }
+    @objc private func lowerVolume() { sendVolume("parameter.nudge", steps: -1) }
+    @objc private func raiseVolume() { sendVolume("parameter.nudge", steps: 1) }
 
     func sendVolume(_ action: String, steps: Int = 0) {
         guard session != nil, generation > 0 else { return }
@@ -258,8 +332,8 @@ final class Host: NSObject, NSApplicationDelegate {
 
     @objc func claim() { panels.claim() }
     @objc func releasePanels() {
-        if benchTimer != nil { finishBenchmark(completed: false) }
         panelReady = false
+        if benchTimer != nil { finishBenchmark(completed: false) }
         panels.release()
     }
 
@@ -285,56 +359,50 @@ final class Host: NSObject, NSApplicationDelegate {
         rate.stringValue = completed
             ? String(format: "USB frames/s over 5 s · left %.1f · right %.1f", Double(transfers[0])/5, Double(transfers[1])/5)
             : "Display measurement interrupted"
+        refreshPanels()
     }
-
-    private var refreshNeeded = false
 
     func refreshPanels() {
-        guard panelReady, benchTimer == nil else { return }
-        if renderPending { refreshNeeded = true; return }
-        refreshNeeded = false
-        renderPending = true
-        let titles = [trackName.isEmpty ? "MK3 Live" : trackName,
-                      session == nil ? "Waiting for Live" : String(format: "%.1f BPM · %@ · %@", tempo, livePlaying ? "Play" : "Stop", volume)]
-        renderQueue.async {
-            for (panel, title) in titles.enumerated() {
-                self.panels.send(display: panel) { ctx in
-                    ctx.setFillColor(gray: 0.06, alpha: 1)
-                    ctx.fill(CGRect(x: 0, y: 0, width: 480, height: 272))
-                    let font = CTFontCreateWithName("Helvetica" as CFString, 30, nil)
-                    let attr = NSAttributedString(string: title, attributes: [
-                        NSAttributedString.Key(kCTFontAttributeName as String): font,
-                        NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)])
-                    ctx.textPosition = CGPoint(x: 14, y: 116)
-                    CTLineDraw(CTLineCreateWithAttributedString(attr), ctx)
-                }
-            }
-            DispatchQueue.main.async { self.renderDone() }
-        }
+        guard benchTimer == nil else { return }
+        wantedFaces = liveFaces
+        renderPanels()
     }
 
-    private func renderDone() {
-        renderPending = false
-        if refreshNeeded { refreshPanels() }
+    func renderPanels() {
+        guard !renderPending else { return }
+        let changed = wantedFaces.indices.filter { submittedFaces[$0] != wantedFaces[$0] }
+        guard !changed.isEmpty else { return }
+        renderPending = true
+        let faces = wantedFaces
+        let sendToHardware = panelReady
+        for panel in changed { submittedFaces[panel] = faces[panel] }
+        renderQueue.async {
+            var images = [(Int, CGImage)]()
+            for panel in changed {
+                let canvas = faces[panel].render()
+                if let image = canvas.makeImage() { images.append((panel, image)) }
+                if sendToHardware {
+                    self.panels.send(display: panel, pixels565: MK3DisplayProtocol.rgb565(from: canvas))
+                }
+            }
+            let completed = images
+            DispatchQueue.main.async {
+                for (panel, image) in completed {
+                    self.previews[panel].image = NSImage(cgImage: image, size: NSSize(width: 480, height: 272))
+                }
+                self.renderPending = false
+                self.renderPanels()
+            }
+        }
     }
 
     @objc func drawTest() {
-        guard panelReady, !renderPending else { return }
         frame += 1
-        let sequence = frame
-        renderPending = true
         let selected = panelMode.selectedSegment
-        renderQueue.async {
-            for panel in 0...1 where selected == 2 || panel == selected {
-                self.panels.send(display: panel) { ctx in
-                    ctx.setFillColor(red: panel == 0 ? 0.4 : 0, green: 0.1, blue: panel == 1 ? 0.5 : 0, alpha: 1)
-                    ctx.fill(CGRect(x: 0, y: 0, width: 480, height: 272))
-                    ctx.setFillColor(gray: 1, alpha: 1)
-                    ctx.fill(CGRect(x: (sequence * (panel + 1) * 20) % 460, y: 0, width: 16, height: 272))
-                }
-            }
-            DispatchQueue.main.async { self.renderDone() }
+        for panel in wantedFaces.indices where selected == 2 || panel == selected {
+            wantedFaces[panel] = .marker(panel: panel, frame: frame)
         }
+        renderPanels()
     }
 
     func record(_ kind: String, _ index: Int, _ value: Int, _ span: Int = 0) {

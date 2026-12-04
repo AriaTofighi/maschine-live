@@ -6,18 +6,23 @@ Use the M5 MacBook Air and Live 12 Suite described in the brief as the target. R
 
 ## Current phase and handoff
 
-**Phase 0 is active. The next milestone is a physical MK3 bench run.** Phase 1 has a working software path. Its end-to-end test in an actual Live Set is pending. This file is the source of truth for the plan and project status. Update the phase table, evidence and next action here when work lands or a bench result changes a decision.
+**Phase 0 is active. The next milestone is a physical MK3 bench run.** The Phase 1 desktop recording check passed in Live 12.4.5 Suite. Physical input, visible feedback and hardware latency still need the MK3. This file is the source of truth for the plan and project status. Update the phase table, evidence and next action here when work lands or a bench result changes a decision.
 
-**Last verified implementation:** commit `55d0827` on 2026-12-03. The host was built and launched on macOS 27.2.1 with Xcode 27.2. Live 12.4.5 Suite was installed. The USB inventory showed no MK3 during that run.
+**Bench baseline:** commit `55d0827` on 2026-12-03. The host was built and launched on macOS 27.2.1 with Xcode 27.2. Live 12.4.5 Suite was installed. The USB inventory showed no MK3 during that run.
 
 ### Evidence so far
 
 - [x] Reviewed and vendored MK3Kit before requesting hardware access. Fixed USB interface cleanup and exposed raw pad pressure and signed knob movement. [Audit and pinned revision](MK3KIT-AUDIT.md)
 - [x] Built the signed bench app and verified its loopback listener. All 38 automated tests passed at the recorded commit. An independent CoreMIDI receiver got 1,000 simulated note-on/off pairs in order. Stable MIDI ID reuse and collision handling passed. [Build and test commands](../README.md#verification)
 - [x] Verified a Play/Stop round trip through the Swift host and Python worker using a simulated Live Song. Tested relative volume, duplicate requests and gesture cleanup in Python.
+- [x] Added desktop previews driven by the same two 480 × 272 canvases as USB. The renderer regression covers track selection, tempo, transport and volume and compares the preview images with the outbound RGB565 pixels. The host, vendored SDK and Python suites passed (39 tests total).
+- [x] Instrumented callback duration and command queue wait in the Remote Script. The simulated Live round trip checks that Play and Stop each produce a timing sample.
+- [x] Added desktop controls for pad 1, transport and selected-track volume. Ten desktop button presses produced ten matched note-on/off pairs at an independent CoreMIDI receiver. Play, volume up/down and Stop passed through the host and production script worker against a simulated Song. [Desktop bench](../README.md#test-with-live-before-connecting-the-mk3)
 - [ ] **Next with the MK3:** Record firmware and USB connection details. Start input in the signed app, capture soft and hard strikes and releases on all 16 pads, and turn an encoder through multiple wraps in both directions. Export the TSV and record its location and any missed events here. [Bench controls](../README.md#hardware-bench)
 - [ ] Complete Phase 0 on hardware. Measure the left, right and combined panel rates, check visible LEDs and screens, run three cable reconnects, and capture continuous audio through ten display claim/release cycles. Record the measured results and NI handback behavior.
-- [ ] **Can proceed with Live before the MK3 arrives:** Load the Remote Script in a disposable Set, inspect its timer statistics in Live’s log while idle and playing, then change tempo and track selection with the mouse and confirm the desktop host follows. When the controller is available, record ten physical hits and verify the controls and displays against the same Set. [Live setup](../README.md#run)
+- [x] **Real Live recording, 2026-12-03.** MK3Live was selected with both script ports set to None. The armed 808 Core Kit track received MK3 Performance with Monitor Auto. Inspection of the saved Session clip found exactly ten notes from ten desktop hits, all pitch 36, velocity 100, with lengths of 0.201–0.203 beats at 120 BPM. The track peak meter showed −12.7 dB. The local Set is in `dist/MK3 Desktop Bench Project/MK3 Desktop Bench.als`.
+- [x] **Controls and reconnect.** Play and Stop reached Live. A fader edited in Live to −1.0 dB moved to −1.315 dB and back with the host’s volume buttons. The host followed Live track selection and a tempo change to 121 BPM. Restarting the host restored the stopped track snapshot and endpoint ID 1296773968 with MK3 Performance still selected in the Set.
+- [x] **Live timer at 48 kHz and 64 samples.** With a requested 12 ms interval, one idle window (256 intervals) measured median 20.00 ms, p95 21.08 ms and max 23.58 ms. One playing window (258 intervals) measured median 20.07 ms, p95 20.62 ms and max 60.83 ms. These measurements cover callback cadence. Hardware-to-Live latency and visible panel timing remain open.
 
 ## Release sequence and estimates
 
@@ -26,7 +31,7 @@ These are focused engineering days for one Swift and Python developer with regul
 | Phase | Status | Deliverable | Depends on | Days |
 | --- | --- | --- | --- | --- |
 | 0 | Active · hardware checks pending | Pinned SDK, input traces, display and audio continuity tests | Physical MK3 and target Mac | 3–5 |
-| 1 | In progress · software path tested | One playable pad, timed Live controls and two-way feedback | 0 for the physical demo | 3–6 |
+| 1 | In progress · real Live desktop recording passed | One playable pad, timed Live controls and two-way feedback | 0 for the physical demo | 3–6 |
 | 2 | Planned · fixed-velocity pads available | Calibrated Drum Rack, transport and hardware shortcuts | 0–1 | 4–7 |
 | 3 | Planned | Eight-track mixer, relative device controls and Pigments Rack | 2 | 4–7 |
 | 4 | Planned | Session launcher, Live highlight and scale keyboard | 2 | 3–5 |

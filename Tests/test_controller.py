@@ -1,4 +1,5 @@
 import unittest
+import time
 from virtual_live import Song, Transport, track
 from MK3Live.connection import Session
 
@@ -21,7 +22,7 @@ class VolumeTests(unittest.TestCase):
             cid = self.cid
         command = dict(id=cid, generation=self.control.generation, target="volume", gesture="touch")
         command.update(fields)
-        self.session.commands.put(dict(command, action=action))
+        self.session.commands.put((time.monotonic(), dict(command, action=action)))
         self.tick()
 
     def test_rebase_retry_switch_and_timeout(self):

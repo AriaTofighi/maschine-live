@@ -1,4 +1,6 @@
+import AppKit
 import XCTest
+@testable import MK3LiveHost
 import ControlLink
 
 final class BridgeTests: XCTestCase {
@@ -11,12 +13,27 @@ final class BridgeTests: XCTestCase {
         let stopped = expectation(description: "Live received play and stop")
         var port: UInt16 = 0
         bridge.onListening = { port = $0; ready.fulfill() }
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.bridge = bridge
         var states = [Bool]()
+        var volumes = [String]()
+        let actions = ["Play", "Volume +", "Volume −", "Stop"]
         bridge.onSnapshot = { msg in
             guard let playing = msg["playing"] as? Bool, let name = msg["selected"] as? String else { return }
             states.append(playing)
             if name == "Stopped from MK3" { stopped.fulfill() }
-            else { bridge.transport(playing ? "transport.stop" : "transport.play", session: msg["session"] as? String) }
+            else {
+                host.session = msg["session"] as? String
+                host.generation = msg["generation"] as? Int ?? 0
+                host.updateDesktopControls()
+                let index = volumes.count
+                guard index < actions.count else { return XCTFail("Unexpected snapshot") }
+                guard let button = host.liveButtons.first(where: { $0.title == actions[index] }) else { return XCTFail("Missing desktop control") }
+                volumes.append(msg["volume"] as? String ?? "")
+                XCTAssertTrue(button.isEnabled)
+                button.performClick(nil)
+            }
         }
         try bridge.start(port: 0)
         defer { bridge.stop() }
@@ -29,6 +46,7 @@ final class BridgeTests: XCTestCase {
         wait(for: [stopped], timeout: 6)
         proc.waitUntilExit()
         XCTAssertEqual(proc.terminationStatus, 0)
-        XCTAssertEqual(states, [false, true, false])
+        XCTAssertEqual(states, [false, true, true, true, false])
+        XCTAssertEqual(volumes, ["0.5000", "0.5000", "0.5079", "0.5000"])
     }
 }

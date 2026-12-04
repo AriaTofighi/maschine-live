@@ -10,7 +10,8 @@ let package = Package(
         .target(name: "ControlLink", path: "mac/ControlLink"),
         .target(name: "PerformanceMIDI", path: "mac/PerformanceMIDI"),
         .target(name: "PadKit", path: "mac/PadKit"),
-        .executableTarget(name: "MK3LiveHost", dependencies: ["MK3Kit", "PadKit", "PerformanceMIDI", "ControlLink"], path: "mac/MK3LiveHost"),
-        .testTarget(name: "HostTests", dependencies: ["MK3Kit", "PadKit", "PerformanceMIDI", "ControlLink"], path: "Tests/HostTests")
+        .target(name: "PanelKit", dependencies: ["MK3Kit"], path: "mac/PanelKit"),
+        .executableTarget(name: "MK3LiveHost", dependencies: ["MK3Kit", "PanelKit", "PadKit", "PerformanceMIDI", "ControlLink"], path: "mac/MK3LiveHost"),
+        .testTarget(name: "HostTests", dependencies: ["MK3LiveHost", "MK3Kit", "PanelKit", "PadKit", "PerformanceMIDI", "ControlLink"], path: "Tests/HostTests")
     ]
 )

@@ -1,5 +1,5 @@
 """All Live object references belong to the control-surface thread."""
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import queue
 import time
 
@@ -15,6 +15,7 @@ class Transport:
         self.generation = 0
         self.touch = None
         self.touch_deadline = 0
+        self.queue_wait_ms = deque(maxlen=512)
 
     def end_touch(self):
         previous, self.touch = self.touch, None
@@ -90,9 +91,10 @@ class Transport:
             if time.monotonic() >= deadline or session.closed.is_set():
                 break
             try:
-                cmd = session.commands.get_nowait()
+                queued_at, cmd = session.commands.get_nowait()
             except queue.Empty:
                 break
+            self.queue_wait_ms.append((time.monotonic() - queued_at) * 1000)
             cid = cmd.get("id")
             if type(cid) is not int or cid < 1:
                 session.closed.set()

@@ -68,7 +68,17 @@ public final class MK3DisplayEngine {
     private let queue = DispatchQueue(label: "mk3kit.display", qos: .userInitiated)
     private var interface: IOUSBHostInterface?
     private var pipe: IOUSBHostPipe?
-    private var lastSent: [Int: NSMutableData] = [:]
+    private var lastSent: [Int: [UInt8]] = [:]
+    private var fullPackets: [Int: NSMutableData] = [:]
+    private var regionWrites = false
+
+    /// Enables pair-aligned partial transfers after checking placement on the attached hardware.
+    public func setRegionWrites(_ enabled: Bool) {
+        queue.async {
+            self.regionWrites = enabled
+            self.clearCache()
+        }
+    }
     private var wantsClaim = false
     private var retryScheduled = false
 
@@ -117,7 +127,7 @@ public final class MK3DisplayEngine {
     /// Forces the next frame to be sent in full, for example after switching byte order.
     public func invalidateCache() {
         queue.async { [weak self] in
-            self?.lastSent.removeAll()
+            self?.clearCache()
         }
     }
 
@@ -194,7 +204,7 @@ public final class MK3DisplayEngine {
         guard interface == nil else { return }
         do {
             try openInterface()
-            lastSent.removeAll()
+            clearCache()
             lastError = nil
             setStatus(.connected)
         } catch {
@@ -220,28 +230,46 @@ public final class MK3DisplayEngine {
         pipe = nil
         interface?.destroy()
         interface = nil
-        lastSent.removeAll()
+        clearCache()
         pendingLock.withLock { pending.removeAll() }
+    }
+
+    private func clearCache() {
+        lastSent.removeAll()
+        fullPackets.removeAll()
+    }
+
+    private func fullPacket(display: Int, pixels: [UInt8]) -> NSMutableData? {
+        if let cached = fullPackets[display] {
+            let payload = cached.mutableBytes + 20
+            return pixels.withUnsafeBytes { new in
+                guard memcmp(payload, new.baseAddress!, new.count) != 0 else { return nil }
+                memcpy(payload, new.baseAddress!, new.count)
+                return cached
+            }
+        }
+        let packet = NSMutableData(data: MK3DisplayProtocol.fullFrameTransfer(display: display, pixels565: pixels))
+        fullPackets[display] = packet
+        return packet
     }
 
     private func transmit(display: Int, pixels565: [UInt8]) {
         guard let pipe else { return }
-        let data: NSMutableData
-        if let previous = lastSent[display] {
-            let payload = previous.mutableBytes.advanced(by: 20)  // header + pixel-count command
-            let changed = pixels565.withUnsafeBytes { bytes -> Bool in
-                guard memcmp(payload, bytes.baseAddress!, bytes.count) != 0 else { return false }
-                memcpy(payload, bytes.baseAddress!, bytes.count)
-                return true
-            }
-            guard changed else { return }
-            data = previous
+        let packet: NSMutableData
+        if !regionWrites {
+            guard let full = fullPacket(display: display, pixels: pixels565) else { return }
+            packet = full
+        } else if let previous = lastSent[display] {
+            guard let region = MK3DisplayProtocol.changedRegion(previous: previous, pixels: pixels565) else { return }
+            packet = NSMutableData(data: MK3DisplayProtocol.transfer(display: display, pixels565: pixels565, x: region.x, y: region.y))
         } else {
-            data = NSMutableData(data: MK3DisplayProtocol.fullFrameTransfer(display: display, pixels565: pixels565))
-            lastSent[display] = data
+            packet = NSMutableData(data: MK3DisplayProtocol.fullFrameTransfer(display: display, pixels565: pixels565))
         }
         do {
-            try pipe.__sendIORequest(with: data, bytesTransferred: nil, completionTimeout: 3.0)
+            var written = 0
+            try pipe.__sendIORequest(with: packet, bytesTransferred: &written, completionTimeout: 3.0)
+            guard written == packet.length else { throw CocoaError(.fileWriteUnknown) }
+            if regionWrites { lastSent[display] = pixels565 }
             let completed = DispatchTime.now().uptimeNanoseconds
             DispatchQueue.main.async { self.onFrameWritten?(display, completed) }
         } catch {

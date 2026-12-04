@@ -3,6 +3,40 @@ import CoreGraphics
 @testable import MK3Kit
 
 final class DisplayProtocolTests: XCTestCase {
+    func testVectorConversionWithTailAndUnalignedSource() {
+        let rgba = (0..<77).map { UInt8(truncatingIfNeeded: $0 * 97) }
+        for bigEndian in [true, false] {
+            var expected = [UInt8]()
+            for i in 0..<19 {
+                let base = 1 + i * 4
+                let r = UInt16(rgba[base] >> 3), g = UInt16(rgba[base + 1] >> 2), b = UInt16(rgba[base + 2] >> 3)
+                let pixel = r << 11 | g << 5 | b
+                let hi = UInt8(pixel >> 8), lo = UInt8(truncatingIfNeeded: pixel)
+                expected += bigEndian ? [hi, lo] : [lo, hi]
+            }
+            let result = rgba.withUnsafeBufferPointer {
+                MK3DisplayProtocol.rgba8888ToRGB565($0.baseAddress! + 1, pixelCount: 19, bigEndian: bigEndian)
+            }
+            XCTAssertEqual(result, expected)
+        }
+    }
+
+    func testAsymmetricRegionPreservesRowOrderAndPixelPairs() throws {
+        let old = [UInt8](repeating: 0, count: MK3DisplayProtocol.payloadBytes)
+        XCTAssertNil(MK3DisplayProtocol.changedRegion(previous: old, pixels: old))
+        var new = old
+        new[(17 * 480 + 475) * 2] = 0x12
+        new[(19 * 480 + 479) * 2 + 1] = 0x34
+        let r = try XCTUnwrap(MK3DisplayProtocol.changedRegion(previous: old, pixels: new))
+        XCTAssertEqual(r.x, 474..<480)
+        XCTAssertEqual(r.y, 17..<20)
+        let packet = MK3DisplayProtocol.transfer(display: 1, pixels565: new, x: r.x, y: r.y)
+        XCTAssertEqual(Array(packet[8..<20]), [1,218, 0,17, 0,6, 0,3, 0,0,0,9])
+        XCTAssertEqual(packet.count, 28 + 36)
+        XCTAssertEqual(packet[22], 0x12)
+        XCTAssertEqual(packet[55], 0x34)
+    }
+
     func testRGB565Conversion() {
         let red: [UInt8] = [0xFF, 0, 0, 0xFF]
         let be = red.withUnsafeBufferPointer { MK3DisplayProtocol.rgba8888ToRGB565($0.baseAddress!, pixelCount: 1, bigEndian: true) }

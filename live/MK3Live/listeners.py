@@ -1,0 +1,107 @@
+"""Subscriptions owned by one control-surface session. All callbacks run on Live's thread."""
+
+
+class StateListeners:
+    def __init__(self):
+        self.subscriptions = []
+        self.drums_dirty = True
+        self.dirty = True
+        self.rebind = True
+
+    def changed(self, *args):
+        self.dirty = True
+
+    def drums_changed(self, *args):
+        self.drums_dirty = True
+        self.changed()
+
+    def structure(self, *args):
+        self.rebind = True
+        self.drums_changed()
+
+    def clear(self):
+        for remove, callback in self.subscriptions:
+            try:
+                remove(callback)
+            except (AttributeError, RuntimeError, ValueError):
+                pass  # The target can already have disappeared from the Set.
+        self.subscriptions.clear()
+
+    def watch(self, obj, names, structural=False, drum=False):
+        callback = self.structure if structural else self.drums_changed if drum else self.changed
+        for prop in names.split():
+            add = getattr(obj, "add_" + prop + "_listener", None)
+            remove = getattr(obj, "remove_" + prop + "_listener", None)
+            if add and remove:
+                try:
+                    add(callback)
+                    self.subscriptions.append((remove, callback))
+                except (RuntimeError, ValueError):
+                    pass
+
+    def bind(self, song, pages, drums):
+        self.clear()
+        self.rebind = False
+        watch = self.watch
+        track = song.view.selected_track
+        watch(song, "is_playing tempo")
+        watch(song, "tracks visible_tracks return_tracks scenes", True)
+        watch(song.view, "selected_track selected_scene highlighted_clip_slot", True)
+        watch(track, "name", drum=pages.mode in ("Drum", "Keys", "Step"))
+        watch(track.mixer_device.volume, "value")
+        mode = pages.mode
+        if mode == "Mixer":
+            for strip in pages.strips(song):
+                watch(strip, "mute solo arm")
+                if strip != track:
+                    watch(strip, "name")
+                watch(strip.mixer_device, "sends", True)
+                param = pages.mixer_param(strip)
+                if param != track.mixer_device.volume:
+                    watch(param, "value is_enabled")
+        elif mode == "Device":
+            watch(track, "devices", True)
+            watch(track.view, "selected_device", True)
+            device = pages.device(song)
+            watch(device, "name")
+            watch(device, "parameters visible_macro_count", True)
+            for param in pages.device_parameters(device):
+                watch(param, "name value is_enabled")
+        elif mode == "Session":
+            tracks, scenes, slots = pages.launcher.grid(song)
+            for item in tracks + scenes:
+                watch(item, "name")
+            for slot in slots:
+                watch(slot, "has_clip", True)
+                watch(slot, "is_triggered playing_status")
+                if slot and slot.has_clip:
+                    watch(slot.clip, "name playing_status is_triggered")
+        elif mode == "Keys":
+            watch(song, "root_note scale_mode scale_intervals")
+            for item in song.tracks:
+                if item.has_midi_input and item.can_be_armed:
+                    watch(item, "arm current_monitoring_state input_routing_type input_routing_channel", drum=True)
+                    if item != track:
+                        watch(item, "name", drum=True)
+        elif mode == "Step":
+            watch(song.view.highlighted_clip_slot, "has_clip", True)
+            watch(pages.steps.clip, "notes looping loop_start loop_end playing_status")
+        if mode in ("Drum", "Step"):
+            for item in getattr(song, "tracks", ()):
+                if item.has_midi_input:
+                    watch(item, "arm current_monitoring_state input_routing_type input_routing_channel devices", True)
+            if drums.binding:
+                target, rack, slot, clip = drums.binding[:4]
+                watch(target, "color is_frozen", drum=True)
+                if target != track:
+                    watch(target, "name", drum=True)
+                watch(rack, "visible_drum_pads", True)
+                watch(getattr(rack, "view", None), "selected_drum_pad", drum=True)
+                for pad in getattr(rack, "visible_drum_pads", ()):
+                    watch(pad, "name mute solo", drum=True)
+                    watch(pad, "chains", True)
+                    for chain in pad.chains[:1]:
+                        watch(chain, "color", drum=True)
+                watch(slot, "has_clip", True)
+                watch(slot, "is_triggered", drum=True)
+                watch(clip, "playing_status", drum=True)

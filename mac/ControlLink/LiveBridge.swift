@@ -11,8 +11,10 @@ public final class LiveBridge {
     public var onSnapshot: ((Message) -> Void)?
     public var onDecodedSnapshot: ((Message, DrumLayout?, ControlPage?) -> Void)?
     public var onMeter: ((String, Int, [Int]) -> Void)?
-    private var drums: DrumLayout?
-    private var page: ControlPage?
+    public var onState: ((String, LiveState) -> Void)?
+    private let decoder = JSONDecoder()
+    private var decoded: LiveState?
+    private var revision: Int?
     public var onClockOffset: ((Double) -> Void)?
     private var ping: UInt64?
     public var onTiming: ((Message) -> Void)?
@@ -50,7 +52,9 @@ public final class LiveBridge {
     }
 
     public func start(port: UInt16 = 17913) throws {
-        let params = NWParameters.tcp
+        let options = NWProtocolTCP.Options()
+        options.noDelay = true
+        let params = NWParameters(tls: nil, tcp: options)
         params.requiredInterfaceType = .loopback
         guard let port = NWEndpoint.Port(rawValue: port) else { throw CocoaError(.coderInvalidValue) }
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
@@ -99,8 +103,8 @@ public final class LiveBridge {
         outgoing.removeAll()
         inflight.removeAll()
         state = nil
-        drums = nil
-        page = nil
+        decoded = nil
+        revision = nil
         levels = nil
         awaitingSnapshot = false
         old?.cancel()
@@ -114,11 +118,11 @@ public final class LiveBridge {
             while let end = self.buffer.firstIndex(of: 10) {
                 let line = self.buffer.prefix(upTo: end)
                 guard line.count <= 65536,
-                      let msg = (try? JSONSerialization.jsonObject(with: line)) as? Message else {
+                      let msg = try? self.decoder.decode(WireMessage.self, from: line) else {
                     self.closePeer(); return
                 }
                 self.buffer.removeSubrange(...end)
-                guard self.handle(msg) else { self.closePeer(); return }
+                guard self.handle(msg, line: line) else { self.closePeer(); return }
             }
             if done || error != nil || self.buffer.count > 65536 { self.closePeer() }
             else { self.receive(connection) }
@@ -129,63 +133,72 @@ public final class LiveBridge {
         HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: key).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func handle(_ msg: Message) -> Bool {
-        guard msg["v"] as? Int == 1, let kind = msg["kind"] as? String else { return false }
+    private func handle(_ msg: WireMessage, line: Data) -> Bool {
+        guard msg.v == 1 else { return false }
+        let kind = msg.kind
         if session == nil {
-            guard kind == "hello", let nonce = msg["nonce"] as? String, UUID(uuidString: nonce) != nil else { return false }
+            guard kind == "hello", let nonce = msg.nonce, UUID(uuidString: nonce) != nil else { return false }
             let id = UUID().uuidString
             session = id
             write(["kind":"hello", "session":id, "features":["delta-meter"], "proof":proof("host|\(nonce)|\(id)")])
         } else if !authenticated {
-            guard let id = session, kind == "ready", msg["session"] as? String == id,
-                  msg["proof"] as? String == proof("live|\(id)") else { return false }
+            guard let id = session, kind == "ready", msg.session == id,
+                  msg.proof == proof("live|\(id)") else { return false }
             authenticated = true
             let start = DispatchTime.now().uptimeNanoseconds
             ping = start
             write(["kind":"ping", "session":id, "start":start])
             DispatchQueue.main.async { self.onSession?(id) }
         } else {
-            guard msg["session"] as? String == session else { return false }
-            if kind == "pong", let start = ping, msg["start"] as? UInt64 == start, let remote = msg["ns"] as? UInt64 {
+            guard msg.session == session else { return false }
+            if kind == "pong", let start = ping, msg.start == start, let remote = msg.ns {
                 ping = nil
                 let delta = Double(start) + Double(DispatchTime.now().uptimeNanoseconds - start) / 2 - Double(remote)
                 DispatchQueue.main.async { self.onClockOffset?(delta) }
             }
             switch kind {
             case "snapshot":
-                state = msg
+                decoded = msg.fields
+                revision = msg.revision
                 awaitingSnapshot = false
-                publish(changed: msg, full: true)
+                publish(msg, line: line)
             case "delta":
                 guard !awaitingSnapshot else { break }
-                guard let base = msg["base"] as? Int, base == state?["revision"] as? Int,
-                      let revision = msg["revision"] as? Int, revision == base + 1,
-                      let changes = msg["changes"] as? Message else {
+                guard let base = msg.base, base == self.revision, base < Int.max,
+                      let revision = msg.revision, revision == base + 1,
+                      let changes = msg.fields else {
                     awaitingSnapshot = true
                     write(["kind": "resync", "session": session!])
                     break
                 }
-                state?.merge(changes) { _, new in new }
-                state?["revision"] = revision
-                publish(changed: changes)
+                decoded?.apply(changes, drumsChanged: msg.drumsChanged, pageChanged: msg.pageChanged)
+                self.revision = revision
+                publish(msg, line: line)
             case "meter":
-                if let generation = msg["generation"] as? Int, let values = msg["levels"] as? [Int], values.count <= 8 {
+                if let generation = msg.generation, let values = msg.levels, values.count <= 8 {
                     levels = (generation, values)
-                    if let sid = session, page?.applyMeters(values, generation: generation) == true {
+                    if let sid = session, decoded?.page?.applyMeters(values, generation: generation) == true {
                         DispatchQueue.main.async { self.onMeter?(sid, generation, values) }
                     }
                     if onSnapshot != nil { publishRaw() }
                 }
             case "result":
-                if let id = msg["id"] as? Int, let command = inflight.removeValue(forKey: id) {
+                if let id = msg.id, let command = inflight.removeValue(forKey: id) {
                     let action = command["action"] as? String ?? "command"
-                    var trace = msg
+                    var trace: Message = ["kind": kind, "id": id, "v": msg.v]
+                    trace["session"] = msg.session
+                    trace["ok"] = msg.ok
+                    trace["arrivedNs"] = msg.arrivedNs
+                    trace["applyNs"] = msg.applyNs
+                    trace["finishNs"] = msg.finishNs
+                    trace["depth"] = msg.depth
                     trace["action"] = action
                     trace["sentNs"] = command["sentNs"]
                     trace["returnedNs"] = DispatchTime.now().uptimeNanoseconds
                     let result = trace
                     DispatchQueue.main.async { self.onTiming?(result) }
-                    if msg["ok"] as? Bool == false { report("Live rejected " + action) }
+                    if Self.isNudge(action), !hasInflightNudge { flush() }
+                    if msg.ok == false { report("Live rejected " + action) }
                 }
             default: break
             }
@@ -193,20 +206,21 @@ public final class LiveBridge {
         return true
     }
 
-    private func decode<T: Decodable>(_ type: T.Type, from raw: Any?) -> T? {
-        guard let raw = raw as? Message, let bytes = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
-        return try? JSONDecoder().decode(type, from: bytes)
-    }
-
-    private func publish(changed: Message, full: Bool = false) {
-        if let receiver = onDecodedSnapshot, let current = state {
-            if full || changed["drums"] != nil { drums = decode(DrumLayout.self, from: changed["drums"]) }
-            if full || changed["page"] != nil {
-                page = decode(ControlPage.self, from: changed["page"])
-                if let levels { page?.applyMeters(levels.meters, generation: levels.generation) }
-            }
-            let layout = drums, controls = page
-            DispatchQueue.main.async { receiver(current, layout, controls) }
+    private func publish(_ msg: WireMessage, line: Data) {
+        if msg.pageChanged, let levels { decoded?.page?.applyMeters(levels.meters, generation: levels.generation) }
+        if let receiver = onState, let session, let decoded {
+            DispatchQueue.main.async { receiver(session, decoded) }
+        }
+        // Legacy dictionary observers can still inspect arbitrary fields from older scripts.
+        guard onSnapshot != nil || onDecodedSnapshot != nil,
+              let raw = (try? JSONSerialization.jsonObject(with: line)) as? Message else { return }
+        if msg.kind == "snapshot" { state = raw }
+        else if let changes = raw["changes"] as? Message {
+            state?.merge(changes) { _, new in new }
+            state?["revision"] = msg.revision
+        }
+        if let receiver = onDecodedSnapshot, let state, let decoded {
+            DispatchQueue.main.async { receiver(state, decoded.drums, decoded.page) }
         }
         if onSnapshot != nil { publishRaw() }
     }
@@ -256,7 +270,7 @@ public final class LiveBridge {
             message["kind"] = "command"
             message["session"] = id
             message["action"] = action
-            let nudge = action == "parameter.nudge" || action == "page.nudge"
+            let nudge = Self.isNudge(action)
             if nudge, let last = self.outgoing.last, let merged = Self.combined(last, message) {
                 self.outgoing[self.outgoing.count-1] = merged
                 return
@@ -267,13 +281,16 @@ public final class LiveBridge {
                 return
             }
             self.outgoing.append(message)
-            if !nudge { self.flush() }
-            else if self.outgoing.count == 1 {
-                self.queue.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in
-                    if self?.session == id { self?.flush() }
-                }
-            }
+            if !nudge || !self.hasInflightNudge { self.flush() }
         }
+    }
+
+    private static func isNudge(_ action: String?) -> Bool {
+        action == "parameter.nudge" || action == "page.nudge"
+    }
+
+    private var hasInflightNudge: Bool {
+        inflight.values.contains { Self.isNudge($0["action"] as? String) }
     }
 
     static func combined(_ first: Message, _ next: Message) -> Message? {

@@ -1,6 +1,8 @@
 import unittest
 import time
-from virtual_live import Song, Transport, track
+from types import SimpleNamespace
+from unittest.mock import patch
+from virtual_live import Parameter, Song, Transport, track
 from MK3Live.connection import Session
 
 
@@ -25,6 +27,42 @@ class VolumeTests(unittest.TestCase):
         self.session.commands.put((time.monotonic(), dict(command, action=action)))
         self.tick()
 
+    def test_listener_refresh_rebind_and_idle_work(self):
+        calls = []
+        def observable(obj, key):
+            callbacks = []
+            setattr(obj, "add_" + key + "_listener", callbacks.append)
+            setattr(obj, "remove_" + key + "_listener", callbacks.remove)
+            return callbacks
+
+        view = self.song.view
+        selected = observable(view, "selected_track")
+        old = view.selected_track.mixer_device.volume
+        values = observable(old, "value")
+        original = old.str_for_value
+        old.str_for_value = lambda value: calls.append(value) or original(value)
+        self.session = Session("listeners", incremental=True)
+        self.tick()
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(len(values), 1)
+        self.session.replies.get_nowait()
+        old.value = 0.6
+        values[0]()
+        self.control.next_state = float("inf")
+        self.tick()
+        self.assertEqual(self.session.replies.get_nowait()["changes"]["volume"], "0.6000")
+        self.control.next_state = 0
+        self.tick()
+        self.assertTrue(self.session.replies.empty())
+        self.assertEqual(calls, [0.5, 0.6])
+        view.selected_track = track("Next")
+        selected[0]()
+        self.tick()
+        self.assertEqual(values, [])
+        self.assertEqual(len(selected), 1)
+        self.control.disconnect()
+        self.assertEqual(selected, [])
+
     def test_delta_resync_and_latest_meter(self):
         self.session = Session("incremental", incremental=True)
         self.tick()
@@ -43,6 +81,62 @@ class VolumeTests(unittest.TestCase):
         self.session.put_meter(2, [7])
         self.assertEqual(self.session.take_meter()["levels"], [7])
         self.assertIsNone(self.session.take_meter())
+
+    def test_keys_route_changes_without_rack_scans_or_note_rebinding(self):
+        keys, other = track("Keys"), track("Bass")
+        self.song.view = SimpleNamespace(selected_track=keys)
+        self.song.tracks = [keys, other]
+        for item in self.song.tracks:
+            item.has_midi_input = item.can_be_armed = True
+            item.arm = True
+            item.current_monitoring_state = 1
+            item.input_routing_type = SimpleNamespace(display_name="MK3 Performance")
+            item.input_routing_channel = SimpleNamespace(display_name="Ch. 1")
+        callbacks = {}
+        for prop in ("arm", "current_monitoring_state", "input_routing_type", "input_routing_channel", "name"):
+            listeners = callbacks[prop] = []
+            setattr(other, "add_" + prop + "_listener", listeners.append)
+            setattr(other, "remove_" + prop + "_listener", listeners.remove)
+        with patch.object(self.control.drum_controls, "snapshot", side_effect=AssertionError("Rack scan in Keys")):
+            self.command("page.mode", mode="Keys")
+            page = self.control.previous["page"]
+            self.assertEqual(page["routingNotice"], "2 armed MK3 tracks")
+            self.control.reconcile_at = float("inf")
+            def edit(prop, value, notice):
+                setattr(other, prop, value)
+                callbacks[prop][0]()
+                self.control.next_state = float("inf")
+                self.tick()
+                self.assertEqual(self.control.previous["page"], dict(page, routingNotice=notice))
+            edit("arm", False, "")
+            edit("current_monitoring_state", 0, "Monitor In: Bass")
+            edit("input_routing_channel", SimpleNamespace(display_name="Ch. 2"), "")
+            edit("input_routing_channel", SimpleNamespace(display_name="Ch. 1"), "Monitor In: Bass")
+            edit("name", "Synth", "Monitor In: Synth")
+            edit("input_routing_type", SimpleNamespace(display_name="Other"), "")
+        self.control.disconnect()
+        self.assertTrue(all(not listeners for listeners in callbacks.values()))
+
+    def test_deleted_cached_parameter_cannot_interrupt_volume_snapshot(self):
+        class RevocableParameter(Parameter):
+            valid = True
+
+            def __eq__(self, other):
+                if not self.valid:
+                    raise RuntimeError("Live object is no longer valid")
+                return self is other
+
+        stale = RevocableParameter()
+        self.control.pages.format_value(stale)
+        stale.valid = False
+        volume = self.song.view.selected_track.mixer_device.volume
+        volume.value = 0.75
+        self.control.listeners.changed()
+        self.tick()
+        self.assertEqual(self.control.previous["volume"], "0.7500")
+        self.assertFalse(any(entry[0] is stale for entry in self.control.pages.formatted))
+        with patch.object(volume, "str_for_value", side_effect=AssertionError("lost cache hit")):
+            self.assertEqual(self.control.pages.format_value(volume), "0.7500")
 
     def test_rebase_retry_switch_and_timeout(self):
         old = self.song.view.selected_track.mixer_device.volume

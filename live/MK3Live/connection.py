@@ -83,6 +83,7 @@ class Connection(threading.Thread):
                 if len(key) != 32:
                     raise ValueError("bad key size")
                 with socket.create_connection(("127.0.0.1", self.port), timeout=0.4) as sock:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     self.exchange(sock, key, reader)
             except (OSError, ValueError, KeyError, TypeError, queue.Full):
                 pass
@@ -94,8 +95,11 @@ class Connection(threading.Thread):
             self.quit.wait(0.5)
 
     def exchange(self, sock, key, reader):
+        def encode_line(msg):
+            return json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+
         def send(msg):
-            sock.sendall(json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
+            sock.sendall(encode_line(msg))
 
         nonce = str(uuid.uuid4())
         send(dict(v=1, kind="hello", nonce=nonce))
@@ -103,14 +107,17 @@ class Connection(threading.Thread):
         session = None
         while not self.quit.is_set() and not (session and session.closed.is_set()):
             if session:
+                batch = []
                 for _ in range(32):
                     try:
-                        send(session.replies.get_nowait())
+                        batch.append(encode_line(session.replies.get_nowait()))
                     except queue.Empty:
                         break
                 meter = session.take_meter()
                 if meter is not None:
-                    send(meter)
+                    batch.append(encode_line(meter))
+                if batch:
+                    sock.sendall(b"".join(batch))
             timeout = 0.4 if session is None else (0 if not session.replies.empty() else None)
             ready, _, _ = select.select([sock, reader], [], [], timeout)
             if reader in ready:

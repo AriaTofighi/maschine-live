@@ -1,10 +1,29 @@
 import AppKit
+import ControlLink
 import XCTest
 import MK3Kit
 import PanelKit
 @testable import MK3LiveHost
 
 final class ControllerFeedbackTests: XCTestCase {
+    func testKeysRoutingNoticeOverridesCachedDrumFeedbackAndClears() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "test"
+        for notice in ["2 armed MK3 tracks", ""] {
+            let payload: [String: Any] = [
+                "selected": "Keys", "tempo": 120, "playing": false,
+                "drums": ["target": "Old rack", "status": "Old warning", "pads": []] as [String: Any],
+                "page": ["mode": "Keys", "generation": 1, "notes": Array(60..<76), "routingNotice": notice] as [String: Any]
+            ]
+            let bytes = try JSONSerialization.data(withJSONObject: payload)
+            host.receiveSnapshot("test", state: try JSONDecoder().decode(LiveState.self, from: bytes))
+            XCTAssertEqual(host.liveStatus.stringValue, notice)
+            XCTAssertEqual(host.liveStatus.isHidden, notice.isEmpty)
+            XCTAssertEqual(host.bank.notes, Array(60..<76))
+        }
+    }
+
     private func page(_ mode: String, _ generation: Int) throws -> ControlPage {
         let bytes = try JSONSerialization.data(withJSONObject: [
             "mode": mode, "generation": generation, "lights": Array(repeating: "empty", count: 16)

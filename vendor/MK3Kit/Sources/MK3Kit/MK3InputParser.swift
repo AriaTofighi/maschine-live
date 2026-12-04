@@ -74,36 +74,39 @@ public struct MK3InputParser {
     /// The prefix is detected by length, because checking the first byte would collide with button bits.
     /// Returns an empty array for an unknown report ID.
     public mutating func parse(reportID id: UInt8, bytes: [UInt8]) -> [MK3Event] {
-        let bareLength: Int
-        switch id {
-        case 0x01: bareLength = Self.bareLength01
-        case 0x02: bareLength = Self.bareLength02
-        default: return []
-        }
-        var data = bytes
-        if data.count == bareLength {
-            data.insert(id, at: 0)
-        } else if data.count == bareLength + 1 {
-            // Already includes the report ID.
-        } else if data.first != id {
-            data.insert(id, at: 0)
-        }
-        switch id {
-        case 0x01: return parseReport01(data)
-        case 0x02: return parseReport02(data)
-        default: return []
-        }
+        var events: [MK3Event] = []
+        bytes.withUnsafeBufferPointer { parse(reportID: id, bytes: $0, into: &events) }
+        return events
     }
 
-    /// Parses report 0x01; `data` is the complete buffer including the report ID (`data[0] == 0x01`).
-    public mutating func parseReport01(_ data: [UInt8]) -> [MK3Event] {
-        guard data.count >= 34, data[0] == 0x01 else { return [] }
-        var out: [MK3Event] = []
+    mutating func parse(reportID id: UInt8, bytes: UnsafeBufferPointer<UInt8>, into events: inout [MK3Event]) {
+        let length: Int
+        switch id {
+        case 1: length = Self.bareLength01
+        case 2: length = Self.bareLength02
+        default: return
+        }
+        let prefixed = bytes.count == length + 1 || (bytes.count != length && bytes.first == id)
+        guard !prefixed || bytes.first == id else { return }
+        let payload = UnsafeBufferPointer(rebasing: bytes.dropFirst(prefixed ? 1 : 0))
+        if id == 1 { buttons(payload, into: &events) }
+        else { pads(payload, into: &events) }
+    }
 
+    /// Parses an explicitly prefixed button report.
+    public mutating func parseReport01(_ data: [UInt8]) -> [MK3Event] {
+        guard data.first == 1 else { return [] }
+        var events: [MK3Event] = []
+        data.withUnsafeBufferPointer { buttons(UnsafeBufferPointer(rebasing: $0.dropFirst()), into: &events) }
+        return events
+    }
+
+    private mutating func buttons(_ data: UnsafeBufferPointer<UInt8>, into out: inout [MK3Event]) {
+        guard data.count >= 33 else { return }
         // Button bitmap (the first frame only records the baseline and emits no events, to avoid spurious triggers on connect).
         for byteAddr in 1...10 {
             let old = buttonBytes[byteAddr]
-            let new = data[byteAddr]
+            let new = data[byteAddr - 1]
             if buttonsSeeded, old != new {
                 for bit in 0..<8 where (old ^ new) & (1 << bit) != 0 {
                     let id = (byteAddr - 1) * 8 + bit
@@ -121,7 +124,7 @@ public struct MK3InputParser {
         // The shortest path mod 16 is the real step count (a fast turn can skip 2+ steps in one
         // report); emit one ±1 per step. A difference of exactly 8 has no discernible direction,
         // so it follows the sign of the raw difference (extremely rare).
-        let step = Int(data[11] & 0x0F)
+        let step = Int(data[10] & 0x0F)
         if let prev = stepperValue, prev != step {
             var delta = step - prev
             if delta > 8 { delta -= 16 } else if delta < -8 { delta += 16 }
@@ -133,7 +136,7 @@ public struct MK3InputParser {
         // The eight knobs below the displays + the three small top knobs: 16-bit LE, wrapping range
         // (span learned dynamically); one full turn ≈ the full CC range.
         for i in 0..<11 {
-            let lsb = i < 8 ? (12 + i * 2) : (36 + (i - 8) * 2)
+            let lsb = i < 8 ? (11 + i * 2) : (35 + (i - 8) * 2)
             guard lsb + 1 < data.count else { break }
             let raw = Int(data[lsb]) | (Int(data[lsb + 1]) << 8)
             guard raw < 4096 else { continue }
@@ -157,7 +160,7 @@ public struct MK3InputParser {
         }
 
         // Touch strip (first touch point): 0 = no touch; the range is calibrated dynamically and normalized to 14 bits.
-        let raw = Int(data[30]) | (Int(data[31]) << 8)
+        let raw = Int(data[29]) | (Int(data[30]) << 8)
         if raw != stripRaw, raw == 0 || stripRaw == 0 || abs(raw - stripRaw) >= 3 {
             stripRaw = raw
             if raw == 0 {
@@ -170,14 +173,18 @@ public struct MK3InputParser {
             }
         }
 
-        return out
     }
 
-    /// Parses report 0x02; `data` is the complete buffer including the report ID (`data[0] == 0x02`).
+    /// Parses an explicitly prefixed pad report.
     public mutating func parseReport02(_ data: [UInt8]) -> [MK3Event] {
-        guard data.count >= 4, data[0] == 0x02 else { return [] }
-        var out: [MK3Event] = []
-        var offset = 1
+        guard data.first == 2 else { return [] }
+        var events: [MK3Event] = []
+        data.withUnsafeBufferPointer { pads(UnsafeBufferPointer(rebasing: $0.dropFirst()), into: &events) }
+        return events
+    }
+
+    private mutating func pads(_ data: UnsafeBufferPointer<UInt8>, into out: inout [MK3Event]) {
+        var offset = 0
         var rep = 0
         while rep < 21, offset + 2 < data.count {
             let index = Int(data[offset])
@@ -201,6 +208,5 @@ public struct MK3InputParser {
             offset += 3
             rep += 1
         }
-        return out
     }
 }

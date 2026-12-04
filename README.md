@@ -98,5 +98,5 @@ python3 -B -m unittest discover -s Tests -p 'test_*.py'
 
 - `python3 scripts/build-fixtures.py` builds test Live Sets from the Core Library.
 - Set `MK3_SIGN_IDENTITY` to sign builds with your own identity.
-- Window › Diagnostics (⌥⌘D) has display timing and input capture tools.
+- Window › Diagnostics (⌥⌘D) has display timing and input capture tools. To check partial USB writes, select **Both** and use **Send Frame** twice with **Use region writes** off, then repeat with it on. Compare both moving markers with their desktop previews, including the cleared pixels behind each marker. The left marker sits lower than the right. Toggling the option sends a full frame first. Full-frame writes are the default at launch.
 - See the [implementation plan](docs/IMPLEMENTATION-PLAN.md) and the [MK3Kit audit](docs/MK3KIT-AUDIT.md) for project history.

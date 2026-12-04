@@ -5,7 +5,7 @@ import PadKit
 
 final class PageControls: NSObject {
     unowned let host: Host
-    private(set) var page: ControlPage?
+    private(set) var page: ControlPage? { didSet { updatePadRouting() } }
     private let waveforms = WaveformCache()
     private var requestedFile: String?
     private(set) var waveform: Waveform?
@@ -64,11 +64,14 @@ final class PageControls: NSObject {
     var recordHeld = false
     var eraseHeld = false
     var swingHeld = false
-    private(set) var controlPads = Set<Int>()
+    private(set) var controlPads = Set<Int>() { didSet { updatePadRouting() } }
     private var touched = Set<Int>()
     private var blockedTouches = Set<Int>()
     private var remainder = Array(repeating: 0.0, count: 8)
-    private var pendingMode: String?
+    private var pendingMode: String? { didSet { updatePadRouting() } }
+    private func updatePadRouting() {
+        host.input.setControlPage(pendingMode != nil || !controlPads.isEmpty || page?.mode == "Step" || page?.mode == "Session")
+    }
     private var lastHeartbeat = 0.0
 
     init(host: Host) { self.host = host }
@@ -132,6 +135,7 @@ final class PageControls: NSObject {
 
     func select(_ mode: String) {
         guard host.session != nil, modes.contains(mode) else { reset(); return }
+        host.input.setControlPage(true)
         if mode != page?.mode { host.panicNotes(); recordHeld = false }
         host.endTouch()
         cancelTouches()
@@ -211,7 +215,7 @@ final class PageControls: NSObject {
         }
         guard pendingMode != nil || ["Session", "Step"].contains(page?.mode ?? "") else { return false }
         if host.bank.isDown(index) {
-            if pressure <= host.bank.release { _ = host.bank.sample(index, pressure: 0) }
+            if pressure <= host.bank.release { host.performance.sample(index, pressure: 0) }
         } else if pressure >= host.bank.press {
             controlPads.insert(index)
             host.schedulePadFeedback()

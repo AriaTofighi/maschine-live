@@ -26,6 +26,8 @@ public struct PadBank {
 
     public static func note(_ pad: Int) -> UInt8 { UInt8(36 + printedIndex(pad)) }
 
+    public func isSounding(_ pad: Int) -> Bool { sounding[pad] != nil }
+
     public func isDown(_ pad: Int) -> Bool { sounding[pad] != nil || consumed.contains(pad) }
 
     public mutating func suppressUntilRelease(_ pads: [Int]) { consumed.formUnion(pads) }

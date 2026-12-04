@@ -19,14 +19,59 @@ public enum MK3DisplayProtocol {
     /// `pixels565` is RGB565 data already in the target byte order and must be exactly
     /// `payloadBytes` bytes long.
     public static func fullFrameTransfer(display: Int, pixels565: [UInt8]) -> Data {
-        precondition(pixels565.count == payloadBytes, "MK3DisplayProtocol: 像素数据必须为 \(payloadBytes) 字节")
-        var d = Data(capacity: 16 + 4 + payloadBytes + 8)
+        transfer(display: display, pixels565: pixels565, x: 0..<width, y: 0..<height)
+    }
+
+    // Compare rows in wire order, including both bytes of each pixel. The command counts
+    // pixel pairs, so expand left and right edges to an even boundary.
+    static func changedRegion(previous: [UInt8], pixels: [UInt8]) -> (x: Range<Int>, y: Range<Int>)? {
+        precondition(previous.count == payloadBytes && pixels.count == payloadBytes)
+        return previous.withUnsafeBytes { old in
+            pixels.withUnsafeBytes { new in
+                var left = width, right = 0, top = height, bottom = 0
+                let stride = width * 2
+                for y in 0..<height {
+                    let a = old.baseAddress! + y * stride, b = new.baseAddress! + y * stride
+                    guard memcmp(a, b, stride) != 0 else { continue }
+                    top = min(top, y)
+                    bottom = y + 1
+                    // All rows are four-byte aligned in length, but the array base need not be.
+                    var x = 0
+                    while x < left {
+                        if a.loadUnaligned(fromByteOffset: x * 2, as: UInt32.self) !=
+                            b.loadUnaligned(fromByteOffset: x * 2, as: UInt32.self) { left = x; break }
+                        x += 2
+                    }
+                    x = width
+                    while x > right {
+                        if a.loadUnaligned(fromByteOffset: (x - 2) * 2, as: UInt32.self) !=
+                            b.loadUnaligned(fromByteOffset: (x - 2) * 2, as: UInt32.self) { right = x; break }
+                        x -= 2
+                    }
+                }
+                return top < bottom ? (left..<right, top..<bottom) : nil
+            }
+        }
+    }
+
+    static func transfer(display: Int, pixels565: [UInt8], x: Range<Int>, y: Range<Int>) -> Data {
+        precondition(pixels565.count == payloadBytes)
+        let count = x.count * y.count
+        var d = Data(capacity: 28 + count * 2)
         d.append(contentsOf: [0x84, 0x00, UInt8(display & 1), 0x60, 0, 0, 0, 0])
         func put16(_ v: Int) { d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF)) }
-        put16(0); put16(0); put16(width); put16(height)
-        let half = pixelCount / 2
+        put16(x.lowerBound); put16(y.lowerBound); put16(x.count); put16(y.count)
+        let half = count / 2
         d.append(contentsOf: [0x00, UInt8((half >> 16) & 0xFF), UInt8((half >> 8) & 0xFF), UInt8(half & 0xFF)])
-        d.append(contentsOf: pixels565)
+        pixels565.withUnsafeBufferPointer { pixels in
+            if x.count == width {
+                d.append(pixels.baseAddress! + y.lowerBound * width * 2, count: count * 2)
+            } else {
+                for row in y {
+                    d.append(pixels.baseAddress! + (row * width + x.lowerBound) * 2, count: x.count * 2)
+                }
+            }
+        }
         d.append(contentsOf: [0x03, 0, 0, 0])   // blit
         d.append(contentsOf: [0x40, 0, 0, 0])   // end
         return d
@@ -44,7 +89,19 @@ public enum MK3DisplayProtocol {
 
     private static func convert(_ rgba: UnsafePointer<UInt8>, pixelCount: Int, bigEndian: Bool, into out: inout [UInt8]) {
         out.withUnsafeMutableBufferPointer { buf in
-            for i in 0..<pixelCount {
+            // Native little-endian words hold 0xAABBGGRR on supported Macs.
+            var i = 0
+            while i + 8 <= pixelCount {
+                let words = UnsafeRawPointer(rgba + i * 4).loadUnaligned(as: SIMD8<UInt32>.self)
+                let red = (words & 0xf8) &<< 8
+                let green = (words & 0xfc00) &>> 5
+                let blue = (words & 0xf80000) &>> 19
+                let packed = SIMD8<UInt16>(truncatingIfNeeded: red | green | blue)
+                let ordered = bigEndian ? ((packed &<< 8) | (packed &>> 8)) : packed
+                UnsafeMutableRawPointer(buf.baseAddress! + i * 2).storeBytes(of: ordered, as: SIMD8<UInt16>.self)
+                i += 8
+            }
+            for i in i..<pixelCount {
                 let r = Int(rgba[i * 4])
                 let g = Int(rgba[i * 4 + 1])
                 let b = Int(rgba[i * 4 + 2])

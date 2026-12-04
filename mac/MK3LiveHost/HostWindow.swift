@@ -244,6 +244,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         let display = Card("Display Test", rows: [
             Controls.row("Panels", [panelMode]),
             Controls.row("Frame rate", [frameRate]),
+            NSButton(checkboxWithTitle: "Use region writes", target: self, action: #selector(toggleRegionWrites(_:))),
             Controls.hstack([Controls.push("Send Frame", target: self, action: #selector(drawTest)),
                              Controls.push("Measure 5 s", target: self, action: #selector(startBenchmark))]),
             rate

@@ -37,6 +37,7 @@ class Pages:
         self.binding = None
         self.generation = 0
         self.gestures = {}
+        self.formatted = []
 
     def set_ring(self, rect):
         if self.ring != rect:
@@ -59,6 +60,7 @@ class Pages:
                 self.end(index)
 
     def close(self):
+        self.formatted.clear()
         self.launcher.close()
         self.places.close()
         for index in list(self.gestures):
@@ -118,6 +120,31 @@ class Pages:
         self.set_ring(None)
         return [], params
 
+    def format_value(self, param):
+        value = param.value
+        for i in reversed(range(len(self.formatted))):
+            other, previous, text = self.formatted[i]
+            try:
+                same = other == param
+            except RuntimeError:
+                # Live can delete the device while its formatted value is cached.
+                self.formatted.pop(i)
+                continue
+            if same:
+                if previous == value:
+                    return text
+                self.formatted.pop(i)
+                break
+        text = str(param.str_for_value(value))
+        if len(self.formatted) >= 16:
+            self.formatted.pop(0)
+        self.formatted.append((param, value, text))
+        return text
+
+    @staticmethod
+    def meter(track):
+        return max(0, min(8, round(float(getattr(track, "output_meter_level", 0)) * 8))) if track.has_audio_output else 0
+
     def snapshot(self, song):
         mode = self.mode
         if mode == "Browser":
@@ -139,18 +166,18 @@ class Pages:
                 title += " " + name(song.return_tracks[self.send])
             for track, param in zip(strips, params):
                 if param is not None:
-                    value = param.str_for_value(param.value) if param.is_enabled else "Disabled"
+                    value = self.format_value(param) if param.is_enabled else "Disabled"
                 elif layer in ("Mute", "Solo", "Arm") and self.switch_available(song, track):
                     value = "On" if getattr(track, layer.lower()) else "Off"
                 else:
                     value = "—"
-                meter = max(0, min(8, round(float(getattr(track, "output_meter_level", 0)) * 8))) if track.has_audio_output else 0
+                meter = self.meter(track)
                 rows.append(dict(label=name(track), value=str(value)[:32], selected=track == song.view.selected_track, meter=meter))
             footer = "Arrows: bank · 4D: layer · Push: returns · Up/down: send"
         else:
             device = self.device(song)
             title = "Device · " + (name(device) if device else "None")
-            rows = [dict(label=name(p), value=str(p.str_for_value(p.value))[:32] if p.is_enabled else "Disabled") for p in params]
+            rows = [dict(label=name(p), value=self.format_value(p)[:32] if p.is_enabled else "Disabled") for p in params]
             footer = "Arrows: parameters · 4D: device · Shift: fine"
         return dict(mode=mode, generation=self.generation, title=title, rows=rows, footer=footer)
 

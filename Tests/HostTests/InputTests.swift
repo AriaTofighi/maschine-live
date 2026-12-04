@@ -1,8 +1,30 @@
 import XCTest
 import MK3Kit
 import PadKit
+@testable import MK3LiveHost
 
 final class InputTests: XCTestCase {
+    func testPeakExpiresWithoutServicingMainAndDefersBankUntilRelease() {
+        let pads = PerformancePads()
+        pads.setVelocity(.peak4ms)
+        let edge = DispatchSemaphore(value: 0)
+        pads.onEdge = { _, held in if held { edge.signal() } }
+        pads.sample(12, pressure: 1000)
+        XCTAssertFalse(pads.bind(Array(repeating: 42, count: 16), deferWhileHeld: true))
+        XCTAssertEqual(edge.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(pads.snapshot.notes[12], 36)
+        pads.sample(12, pressure: 0)
+        XCTAssertEqual(pads.snapshot.notes[12], 42)
+        pads.sample(13, pressure: 1500)
+        pads.release(waitForRelease: true)
+        pads.sample(13, pressure: 1800)
+        XCTAssertFalse(pads.busy)
+        pads.sample(13, pressure: 0)
+        pads.setVelocity(.fixed)
+        pads.sample(13, pressure: 500)
+        XCTAssertTrue(pads.snapshot.isSounding(13))
+    }
+
     func testShortcutConsumptionAndSharedNoteOwnership() {
         var bank = PadBank()
         XCTAssertEqual(bank.input(12, pressure: 1400, shift: true), .undo)

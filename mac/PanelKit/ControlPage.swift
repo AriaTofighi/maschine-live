@@ -16,6 +16,7 @@ public struct ControlPage: Decodable, Equatable {
     public let preview: String?
     public let localFile: String?
     public let notes: [Int]?
+    public let routingNotice: String?
     public let lights: [String]?
     public let columns: [String]?
     public let scenes: [String]?

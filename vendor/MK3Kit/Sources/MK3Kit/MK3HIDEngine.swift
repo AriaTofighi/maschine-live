@@ -16,12 +16,11 @@ import IOKit.hid
 /// ```
 ///
 /// Threading model:
-/// - The IOHIDManager is scheduled on the main run loop; `onEvent` and `onConnected` are called
-///   on the **main thread**.
-/// - Call `start()`, `stop()`, and `setKnobValue` on the main thread.
+/// - The IOHIDManager is scheduled on the run loop of the thread calling `start()`. Callbacks run there.
+/// - Call `start()`, `stop()`, and `setKnobValue` on the same owning thread.
 /// - `push(frame:)` can be called from any thread. It writes synchronously under an internal lock;
 ///   a frame is about 100 bytes and takes on the order of milliseconds.
-/// - Keep the engine alive until the app exits, and release it on the main thread.
+/// - Keep the engine alive until the app exits, and release it on the same owning thread.
 ///
 /// Only one MK3 is supported; a second device is ignored.
 /// ⚠ Requires the Input Monitoring permission; see `MK3InputMonitoringAccess`.
@@ -40,8 +39,10 @@ public final class MK3HIDEngine {
     /// The `IOReturn` results of the two reports in the most recent push (diagnostics).
     public var lastPushResults: (report80: IOReturn, report81: IOReturn) { lock.withLock { _lastPushResults } }
 
+    private var inputRunLoop: CFRunLoop = CFRunLoopGetMain()
     private var manager: IOHIDManager?
     private var parser = MK3InputParser()
+    private var events = [MK3Event]()
     private var knobTurns: [(Int, Int, Int)] = []
     // IOKit keeps writing into this buffer, so it must outlive the whole registration
     // (allocated once for the engine's lifetime).
@@ -49,16 +50,21 @@ public final class MK3HIDEngine {
     private var loggedReportIDs = Set<UInt8>()
     private var started = false
 
-    // The state below is shared across threads (device lifecycle on the main thread vs. push from
+    // The state below is shared across threads (device lifecycle on the input thread vs. push from
     // any thread) and is protected by `lock`.
     private let lock = NSLock()
     private var device: IOHIDDevice?
-    private var lastFrame: MK3LEDFrame?
+    private var lastButtons: [UInt8]?
+    private var lastPads: [UInt8]?
     private var _pushCount = 0
     private var _lastPushResults: (report80: IOReturn, report81: IOReturn) = (0, 0)
     private var ledLogState = 0   // 0 = not logged yet / 1 = success logged / 2 = failure logged
 
-    public init() {}
+    public init() {
+        // 80 button bits, up to 8 encoder steps, 11 knobs and the strip in one report.
+        events.reserveCapacity(100)
+        knobTurns.reserveCapacity(11)
+    }
 
     deinit {
         // Unregister callbacks before closing: the callback context is passUnretained(self).
@@ -69,7 +75,7 @@ public final class MK3HIDEngine {
         if let m = manager {
             IOHIDManagerRegisterDeviceMatchingCallback(m, nil, nil)
             IOHIDManagerRegisterDeviceRemovalCallback(m, nil, nil)
-            IOHIDManagerUnscheduleFromRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+            IOHIDManagerUnscheduleFromRunLoop(m, inputRunLoop, CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
         }
         reportBuffer.deallocate()
@@ -82,6 +88,7 @@ public final class MK3HIDEngine {
     public func start() {
         guard !started else { return }
         started = true
+        inputRunLoop = CFRunLoopGetCurrent()
 
         let access = MK3InputMonitoringAccess.current
         MK3Log.info("输入监控权限 = \(access)")
@@ -107,7 +114,7 @@ public final class MK3HIDEngine {
             Unmanaged<MK3HIDEngine>.fromOpaque(ctx).takeUnretainedValue().deviceRemoved(device)
         }, ctx)
 
-        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+        IOHIDManagerScheduleWithRunLoop(m, inputRunLoop, CFRunLoopMode.commonModes.rawValue)
         let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
         if r != kIOReturnSuccess {
             MK3Log.info(String(format: "IOHIDManagerOpen 失败 0x%08x(设备匹配仍会继续尝试)", r))
@@ -123,7 +130,8 @@ public final class MK3HIDEngine {
         let d = lock.withLock { () -> IOHIDDevice? in
             let d = device
             device = nil
-            lastFrame = nil
+            lastButtons = nil
+            lastPads = nil
             return d
         }
         if let d {
@@ -133,7 +141,7 @@ public final class MK3HIDEngine {
         if let m = manager {
             IOHIDManagerRegisterDeviceMatchingCallback(m, nil, nil)
             IOHIDManagerRegisterDeviceRemovalCallback(m, nil, nil)
-            IOHIDManagerUnscheduleFromRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+            IOHIDManagerUnscheduleFromRunLoop(m, inputRunLoop, CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
         }
         manager = nil
@@ -148,11 +156,11 @@ public final class MK3HIDEngine {
     /// The current virtual absolute values of all 11 knobs.
     ///
     /// Indices 0-7 are the eight knobs below the displays; 8-10 are the three small top knobs.
-    /// Read on the main thread.
+    /// Read on the same owning thread.
     public var knobValues: [Int] { parser.knobValues }
 
     /// Sets the virtual absolute value of knob `i` to `value` (0-127); subsequent turns accumulate
-    /// from there. Call on the main thread.
+    /// from there. Call on the same owning thread.
     ///
     /// Typical use: before a knob takes over the system volume, set it to the current volume so the
     /// value doesn't jump the moment the knob is touched.
@@ -176,7 +184,8 @@ public final class MK3HIDEngine {
         }
         lock.withLock {
             device = d
-            lastFrame = nil
+            lastButtons = nil
+            lastPads = nil
         }
 
         let ctx = Unmanaged.passUnretained(self).toOpaque()
@@ -184,7 +193,7 @@ public final class MK3HIDEngine {
             guard let ctx, result == kIOReturnSuccess, type == kIOHIDReportTypeInput,
                   (1...256).contains(length), reportID == 1 || reportID == 2 else { return }
             let engine = Unmanaged<MK3HIDEngine>.fromOpaque(ctx).takeUnretainedValue()
-            let bytes = Array(UnsafeBufferPointer(start: report, count: length))
+            let bytes = UnsafeBufferPointer(start: UnsafePointer(report), count: length)
             engine.handleReport(id: UInt8(reportID), bytes: bytes)
         }, ctx)
 
@@ -196,7 +205,8 @@ public final class MK3HIDEngine {
         let removed = lock.withLock { () -> Bool in
             guard d === device else { return false }
             device = nil
-            lastFrame = nil
+            lastButtons = nil
+            lastPads = nil
             return true
         }
         guard removed else { return }
@@ -206,14 +216,15 @@ public final class MK3HIDEngine {
         onConnected?(false)
     }
 
-    private func handleReport(id: UInt8, bytes: [UInt8]) {
+    private func handleReport(id: UInt8, bytes: UnsafeBufferPointer<UInt8>) {
         if !loggedReportIDs.contains(id) {
             loggedReportIDs.insert(id)
             let head = bytes.prefix(8).map { String(format: "%02X", $0) }.joined(separator: " ")
             MK3Log.info("HID report 0x\(String(format: "%02X", id)) 长度 \(bytes.count) 首帧 [\(head)]")
         }
-        let events = parser.parse(reportID: id, bytes: bytes)
-        // The HID manager runs on the main run loop. Bind a new touch or mode before its
+        events.removeAll(keepingCapacity: true)
+        parser.parse(reportID: id, bytes: bytes, into: &events)
+        // Bind a new touch or mode before its
         // first turn and keep the original gesture alive through its final turn.
         func isTouchRelease(_ event: MK3Event) -> Bool {
             if case .button(let button, false) = event { return button.knobTouchIndex != nil }
@@ -240,18 +251,20 @@ public final class MK3HIDEngine {
     public func push(frame: MK3LEDFrame) {
         lock.lock()
         defer { lock.unlock() }
-        guard let d = device, frame != lastFrame else { return }
+        guard let d = device else { return }
+        let buttonsChanged = frame.report80 != lastButtons
+        let padsChanged = frame.report81 != lastPads
+        guard buttonsChanged || padsChanged else { return }
         _pushCount += 1
-        var r1: IOReturn = 0, r2: IOReturn = 0
-        let b80 = frame.report80
-        let b81 = frame.report81
-        b80.withUnsafeBufferPointer { buf in
-            r1 = IOHIDDeviceSetReport(d, kIOHIDReportTypeOutput, 0x80, buf.baseAddress!, buf.count)
+        func write(_ report: [UInt8]) -> IOReturn {
+            report.withUnsafeBufferPointer {
+                IOHIDDeviceSetReport(d, kIOHIDReportTypeOutput, CFIndex(report[0]), $0.baseAddress!, $0.count)
+            }
         }
-        b81.withUnsafeBufferPointer { buf in
-            r2 = IOHIDDeviceSetReport(d, kIOHIDReportTypeOutput, 0x81, buf.baseAddress!, buf.count)
-        }
-        lastFrame = r1 == kIOReturnSuccess && r2 == kIOReturnSuccess ? frame : nil
+        let r1 = buttonsChanged ? write(frame.report80) : kIOReturnSuccess
+        let r2 = padsChanged ? write(frame.report81) : kIOReturnSuccess
+        lastButtons = r1 == kIOReturnSuccess ? frame.report80 : nil
+        lastPads = r2 == kIOReturnSuccess ? frame.report81 : nil
         _lastPushResults = (r1, r2)
         if r1 != kIOReturnSuccess || r2 != kIOReturnSuccess {
             if ledLogState != 2 {
@@ -268,6 +281,9 @@ public final class MK3HIDEngine {
     /// Forces the next frame to be sent, for example when the device state may be out of sync with
     /// the cache.
     public func invalidateLEDCache() {
-        lock.withLock { lastFrame = nil }
+        lock.withLock {
+            lastButtons = nil
+            lastPads = nil
+        }
     }
 }

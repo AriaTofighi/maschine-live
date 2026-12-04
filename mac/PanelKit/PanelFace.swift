@@ -14,15 +14,26 @@ public enum PanelFace: Equatable {
     case drumDetail(pad: DrumLayout.Pad?, editTrack: String, tempo: Double, playing: Bool, volume: String, recordTarget: String)
     case marker(panel: Int, frame: Int)
 
-    private static let fonts = NSCache<NSNumber, CTFont>()
+    private final class TextStyle {
+        let attributes: [NSAttributedString.Key: Any]
+        init(size: CGFloat) {
+            let font = CTFontCreateUIFontForLanguage(size >= 30 ? .emphasizedSystem : .system, size, nil)
+                ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+            attributes = [NSAttributedString.Key(kCTFontAttributeName as String): font,
+                          NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true]
+        }
+        func line(_ text: String) -> CTLine {
+            CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        }
+    }
 
-    private static func font(at size: CGFloat) -> CTFont {
+    private static let styles = NSCache<NSNumber, TextStyle>()
+    private static func style(at size: CGFloat) -> TextStyle {
         let key = NSNumber(value: Double(size))
-        if let font = fonts.object(forKey: key) { return font }
-        let system = CTFontCreateUIFontForLanguage(size >= 30 ? .emphasizedSystem : .system, size, nil)
-            ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
-        fonts.setObject(system, forKey: key)
-        return system
+        if let style = styles.object(forKey: key) { return style }
+        let style = TextStyle(size: size)
+        styles.setObject(style, forKey: key)
+        return style
     }
 
     public func rendersSame(as previous: PanelFace?) -> Bool {
@@ -36,22 +47,42 @@ public enum PanelFace: Equatable {
         return self == previous
     }
 
-    public func render(into canvas: CGContext = MK3DisplayProtocol.makeCanvas(antialias: true)) -> CGContext {
+    private func renderMeterChanges(after previous: PanelFace?, into canvas: CGContext) -> Bool {
+        guard case let .controls(page, panel) = self, page.mode == "Mixer",
+              case let .controls(old, oldPanel) = previous, oldPanel == panel, old.mode == "Mixer",
+              let rows = page.rows, let prior = old.rows, rows.count == prior.count else { return false }
+        var comparable = old
+        comparable.applyMeters(rows.map { $0.meter ?? 0 }, generation: page.generation)
+        guard rendersSame(as: .controls(comparable, panel: panel)) else { return false }
+        for index in rows.indices where index / 4 == panel && rows[index].meter != prior[index].meter {
+            let y = CGFloat(174 - (index % 4) * 46)
+            canvas.setFillColor(gray: 0.07, alpha: 1)
+            canvas.fill(CGRect(x: 15, y: y, width: 176, height: 3))
+            Self.drawMeter(rows[index].meter, y: y, into: canvas)
+        }
+        return true
+    }
+
+    private static func drawMeter(_ level: Int?, y: CGFloat, into canvas: CGContext) {
+        guard let level, level > 0 else { return }
+        canvas.setFillColor(red: 0.3, green: 0.8, blue: 0.5, alpha: 1)
+        canvas.fill(CGRect(x: 15, y: y, width: CGFloat(min(level, 8) * 22), height: 3))
+    }
+
+    public func render(into canvas: CGContext = MK3DisplayProtocol.makeCanvas(antialias: true),
+                       replacing previous: PanelFace? = nil) -> CGContext {
         canvas.saveGState()
         defer { canvas.restoreGState() }
+        if renderMeterChanges(after: previous, into: canvas) { return canvas }
         let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
         canvas.setFillColor(gray: 0.07, alpha: 1)
         canvas.fill(bounds)
         func draw(_ text: String, size: CGFloat, y: CGFloat, gray: CGFloat, x: CGFloat = 24, width: CGFloat = 432) {
-            let attributes: [NSAttributedString.Key: Any] = [
-                NSAttributedString.Key(kCTFontAttributeName as String): Self.font(at: size),
-                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: gray, alpha: 1)
-            ]
-            func line(_ string: String) -> CTLine {
-                CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attributes))
-            }
-            let original = line(text)
-            let fitted = CTLineCreateTruncatedLine(original, width, .end, line("…")) ?? original
+            let style = Self.style(at: size)
+            let original = style.line(text)
+            let fitted = CTLineGetTypographicBounds(original, nil, nil, nil) > width
+                ? CTLineCreateTruncatedLine(original, width, .end, style.line("…")) ?? original : original
+            canvas.setFillColor(gray: gray, alpha: 1)
             canvas.textPosition = CGPoint(x: x, y: y)
             CTLineDraw(fitted, canvas)
         }
@@ -90,10 +121,7 @@ public enum PanelFace: Equatable {
                 let y = CGFloat(184 - offset * 46)
                 draw((row.selected == true ? "› " : "") + row.label, size: 20, y: y, gray: 1, x: 14, width: 245)
                 draw(row.value, size: 19, y: y, gray: 0.86, x: 265, width: 202)
-                if let level = row.meter, level > 0 {
-                    canvas.setFillColor(red: 0.3, green: 0.8, blue: 0.5, alpha: 1)
-                    canvas.fill(CGRect(x: 15, y: y - 7, width: CGFloat(min(level, 8) * 22), height: 3))
-                }
+                Self.drawMeter(row.meter, y: y - 10, into: canvas)
             }
             draw(page.footer ?? "", size: 14, y: 12, gray: 0.8, x: 12, width: 456)
             return canvas
@@ -156,7 +184,7 @@ public enum PanelFace: Equatable {
             canvas.setFillColor(red: panel == 0 ? 0.4 : 0, green: 0.1, blue: panel == 1 ? 0.5 : 0, alpha: 1)
             canvas.fill(bounds)
             canvas.setFillColor(gray: 1, alpha: 1)
-            canvas.fill(CGRect(x: (frame * (panel + 1) * 20) % 460, y: 0, width: 16, height: 272))
+            canvas.fill(CGRect(x: (frame * (panel + 1) * 20) % 460, y: panel == 0 ? 41 : 173, width: 16, height: 37))
             return canvas
         }
         draw(label, size: 19, y: 216, gray: 0.76)

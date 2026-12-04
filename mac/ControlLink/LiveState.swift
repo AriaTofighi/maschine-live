@@ -1,0 +1,81 @@
+import Foundation
+import PadKit
+import PanelKit
+
+/// State fields shared by full snapshots and partial revisions.
+public struct LiveState: Decodable {
+    public var selected: String?
+    public var playing: Bool?
+    public var tempo: Double?
+    public var generation: Int?
+    public var volume: String?
+    public var timing: String?
+    public var scriptVersion: String?
+    public var drums: DrumLayout?
+    public var page: ControlPage?
+
+    mutating func apply(_ patch: Self, drumsChanged: Bool, pageChanged: Bool) {
+        if let value = patch.selected { selected = value }
+        if let value = patch.playing { playing = value }
+        if let value = patch.tempo { tempo = value }
+        if let value = patch.generation { generation = value }
+        if let value = patch.volume { volume = value }
+        if let value = patch.timing { timing = value }
+        if let value = patch.scriptVersion { scriptVersion = value }
+        if drumsChanged { drums = patch.drums }
+        if pageChanged { page = patch.page }
+    }
+}
+
+struct WireMessage: Decodable {
+    let v: Int
+    let kind: String
+    let session, nonce, proof: String?
+    let start, ns, arrivedNs, applyNs, finishNs: UInt64?
+    let generation, revision, base, id, depth: Int?
+    let ok: Bool?
+    let levels: [Int]?
+    let fields: LiveState?
+    let drumsChanged, pageChanged: Bool
+
+    private enum Keys: String, CodingKey {
+        case v, kind, session, nonce, proof, start, ns, arrivedNs, applyNs, finishNs
+        case generation, revision, base, id, depth, ok, levels, drums, page, changes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        v = try c.decode(Int.self, forKey: .v)
+        kind = try c.decode(String.self, forKey: .kind)
+        session = try c.decodeIfPresent(String.self, forKey: .session)
+        nonce = try c.decodeIfPresent(String.self, forKey: .nonce)
+        proof = try c.decodeIfPresent(String.self, forKey: .proof)
+        start = try c.decodeIfPresent(UInt64.self, forKey: .start)
+        ns = try c.decodeIfPresent(UInt64.self, forKey: .ns)
+        arrivedNs = try c.decodeIfPresent(UInt64.self, forKey: .arrivedNs)
+        applyNs = try c.decodeIfPresent(UInt64.self, forKey: .applyNs)
+        finishNs = try c.decodeIfPresent(UInt64.self, forKey: .finishNs)
+        generation = try c.decodeIfPresent(Int.self, forKey: .generation)
+        revision = try c.decodeIfPresent(Int.self, forKey: .revision)
+        base = try c.decodeIfPresent(Int.self, forKey: .base)
+        id = try c.decodeIfPresent(Int.self, forKey: .id)
+        depth = try c.decodeIfPresent(Int.self, forKey: .depth)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
+        levels = try c.decodeIfPresent([Int].self, forKey: .levels)
+        if kind == "snapshot" {
+            fields = try LiveState(from: decoder)
+            drumsChanged = true
+            pageChanged = true
+        } else if kind == "delta", c.contains(.changes), !(try c.decodeNil(forKey: .changes)) {
+            let patch = try c.superDecoder(forKey: .changes)
+            fields = try LiveState(from: patch)
+            let keys = try patch.container(keyedBy: Keys.self)
+            drumsChanged = keys.contains(.drums)
+            pageChanged = keys.contains(.page)
+        } else {
+            fields = nil
+            drumsChanged = false
+            pageChanged = false
+        }
+    }
+}

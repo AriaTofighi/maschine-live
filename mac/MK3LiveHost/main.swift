@@ -6,9 +6,14 @@ import PadKit
 import PerformanceMIDI
 
 final class Host: NSObject, NSApplicationDelegate {
-    let hid = MK3HIDEngine()
+    let input = HardwareInput()
+    var hid: MK3HIDEngine { input.hid }
+    let performance = PerformancePads()
+    var bank: PadBank { performance.snapshot }
+    let inputTrace = InputTrace()
     var bridge: LiveBridge?
-    var session: String?
+    private var activity: NSObjectProtocol?
+    var session: String? { didSet { updateActivity() } }
     var livePlaying = false
     var generation = 0
     var gesture: String?
@@ -16,7 +21,6 @@ final class Host: NSObject, NSApplicationDelegate {
     var lastHeartbeat = 0.0
     let liveStatus = Text.label("", size: 12, color: Theme.secondaryText)
     let panels = MK3DisplayEngine()
-    var bank = PadBank()
     let velocityChoice = NSPopUpButton()
     var mk3Connected = false
     var displaysWanted = false
@@ -36,17 +40,15 @@ final class Host: NSObject, NSApplicationDelegate {
     lazy var captureButton = Controls.push("Start Capture", target: self, action: #selector(toggleCapture))
     var benchWindow: NSWindow?
     var velocityMode = VelocityMode.fixed
-    private var peaks = [Int: (pressure: Int, deadline: UInt64, timer: DispatchSourceTimer)]()
     lazy var controls = PageControls(host: self)
-    var shiftHeld = false
-    private var layoutDeferred = false
+    var shiftHeld = false { didSet { performance.setShift(shiftHeld) } }
     private var nextLayout: DrumLayout?
     private var layout: DrumLayout?
     private var lastPad: Int?
     private var selectedTrack = ""
     private var tempo = 0.0
     var volume = ""
-    var midi: PerformancePort?
+    var midi: PerformancePort? { didSet { performance.setPort(midi) } }
     let status = NSTextField(labelWithString: "Hardware input is off.")
     let screens = NSTextField(labelWithString: "Displays · off")
     let events = Text.caption("No input yet")
@@ -56,12 +58,8 @@ final class Host: NSObject, NSApplicationDelegate {
     private var frameTimes = [UInt64](repeating: 0, count: 2)
     let route = Text.label("", size: 11, color: Theme.tertiaryText)
     var window: NSWindow!
-    var trace = [String]()
-    var capturing = false
-    var traceFull = false
-    var latest = ""
     var frame = 0
-    var inputStarted = false
+    var inputStarted = false { didSet { updateActivity() } }
     var panelReady = false
     var timer: Timer?
     private var desktopRelease: Timer?
@@ -87,6 +85,9 @@ final class Host: NSObject, NSApplicationDelegate {
     private lazy var canvases = (0..<2).map { _ in MK3DisplayProtocol.makeCanvas(antialias: true) }
     private var pixels = (0..<2).map { _ in [UInt8](repeating: 0, count: MK3DisplayProtocol.payloadBytes) }
     private var nextRender = DispatchTime.now()
+    private var drawnFaces: [PanelFace?] = [nil, nil] // renderQueue only
+    private var urgentRender = false
+    private var scheduledRender: DispatchWorkItem?
     var renderPending = false
     private var padFeedbackPending = false
     let frameRate = NSSegmentedControl(labels: ["20 fps", "25 fps", "30 fps"], trackingMode: .selectOne, target: nil, action: nil)
@@ -98,6 +99,18 @@ final class Host: NSObject, NSApplicationDelegate {
     var ledPending = false
     var ledDirty = false
     var lockFD: Int32 = -1
+
+    private func updateActivity() {
+        if inputStarted || session != nil {
+            if activity == nil {
+                activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
+                                                                 reason: "Maschine MK3 live controller")
+            }
+        } else if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
+    }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let lockURL = FileManager.default.temporaryDirectory.appendingPathComponent("mk3live-performance.lock")
@@ -148,12 +161,12 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.commandTimings.append(trace)
             }
             server.onClockOffset = { [weak self] offset in self?.controls.clockOffset = offset }
-            server.onDecodedSnapshot = { [weak self] msg, drums, page in self?.receiveSnapshot(msg, drums: drums, page: page) }
+            server.onState = { [weak self] id, state in self?.receiveSnapshot(id, state: state) }
             server.onMeter = { [weak self] id, generation, levels in
                 guard let self, self.session == id, self.controls.applyMeters(levels, generation: generation),
                       let page = self.controls.page else { return }
                 self.liveFaces = [.controls(page, panel: 0), .controls(page, panel: 1)]
-                self.refreshPanels()
+                self.refreshPanels(continuous: true)
             }
             server.onError = { [weak self] message in
                 self?.bridgeError = message
@@ -163,76 +176,60 @@ final class Host: NSObject, NSApplicationDelegate {
             bridge = server
         } catch { bridgeError = error.localizedDescription }
         buildInterface()
+        NotificationCenter.default.addObserver(self, selector: #selector(previewVisibilityChanged),
+            name: NSWindow.didChangeOcclusionStateNotification, object: window)
         refreshPanels()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep),
             name: NSWorkspace.willSleepNotification, object: nil)
+        performance.onEdge = { [weak self] pad, held in
+            DispatchQueue.main.async {
+                if held { self?.lastPad = pad }
+                self?.schedulePadFeedback()
+            }
+        }
+        performance.onSend = { [inputTrace] message in
+            inputTrace.record(.midiSent, Int(message[1]), Int(message[2]), Int(message[0]), captureOnly: true)
+        }
+        performance.onShortcut = { [weak self] event in
+            DispatchQueue.main.async { self?.liveAction(event == .undo ? "edit.undo" : "edit.redo") }
+        }
+        performance.onError = { [weak self] error in
+            DispatchQueue.main.async { self?.route.stringValue = error.localizedDescription }
+        }
         hid.onPadSample = { [weak self] pad, pressure in
             guard let self else { return }
-            self.record("pad", pad, pressure)
-            self.samplePad(pad, pressure: pressure)
+            self.inputTrace.record(.pad, pad, pressure)
+            let delivered = self.input.deliverPerformance { self.performance.sample(pad, pressure: pressure) }
+            if !delivered {
+                self.input.deliverControl { self.samplePad(pad, pressure: pressure) }
+            }
         }
         hid.onKnobDelta = { [weak self] i, delta, span in
             guard let self else { return }
-            self.record("knob", i, delta, span)
-            if self.controls.turn(i, delta: delta, span: span) { return }
-            if i == 0, self.session != nil, self.generation > 0 {
-                self.residual += Double(delta) * 127 / Double(span)
-                let steps = Int(self.residual)
-                if steps != 0 {
-                    self.residual -= Double(steps)
-                    self.sendVolume("parameter.nudge", steps: steps)
-                }
-            }
+            self.inputTrace.record(.knob, i, delta, span)
+            self.input.deliverControl(affectsPads: false) { self.turnKnob(i, delta: delta, span: span) }
         }
         hid.onEvent = { [weak self] event in
+            guard let self else { return }
             switch event {
             case .button(let button, let down):
-                if down && button == .fixedVel {
-                    guard let self else { return }
-                    self.velocityChoice.selectItem(at: self.velocityMode == .fixed ? 1 : 0)
-                    self.changeVelocity()
-                }
-                if self?.controls.button(button, down: down) == true {
-                    self?.record("button", button.rawValue, down ? 1 : 0)
-                    return
-                }
-                if button == .shift { self?.shiftHeld = down; self?.updateLEDs() }
-                if down && button == .rec { self?.recordSlot() }
-                if down && button == .arrowLeft { self?.bankDown() }
-                if down && button == .arrowRight { self?.bankUp() }
-                if down && button == .tap { self?.liveAction("transport.tap") }
-                if button == .knobTouch1 {
-                    if down, self?.session != nil, self?.generation != 0 {
-                        self?.gesture = UUID().uuidString
-                        self?.lastHeartbeat = ProcessInfo.processInfo.systemUptime
-                        self?.sendVolume("gesture.begin")
-                    } else { self?.endTouch() }
-                }
-                if down, button == .play || button == .stop {
-                    self?.sendTransport(playing: button == .play)
-                }
-                self?.record("button", button.rawValue, down ? 1 : 0)
-            case .encoder(let step): self?.controls.axis(step); self?.record("encoder", 0, step)
-            case .strip(let position): self?.record("strip", 0, position ?? -1)
+                self.inputTrace.record(.button, button.rawValue, down ? 1 : 0)
+                self.input.deliverControl { self.handleButton(button, down: down) }
+            case .encoder(let step):
+                self.inputTrace.record(.encoder, 0, step)
+                self.input.deliverControl(affectsPads: false) { self.controls.axis(step) }
+            case .strip(let position): self.inputTrace.record(.strip, 0, position ?? -1)
             default: break
             }
         }
         hid.onConnected = { [weak self] connected in
             guard let self else { return }
-            self.status.stringValue = connected ? "MK3 connected" : "MK3 disconnected"
-            self.mk3Connected = connected
-            self.updateIndicators()
-            if connected { self.updateLEDs() } else {
-                if self.controls.page?.mode != "Drum", self.session != nil { self.controls.select("Drum") }
-                self.endTouch()
-                self.releaseNotes()
-                self.releasePanels()
-            }
+            self.input.deliverControl { self.connectionChanged(connected) }
         }
         panels.onFrameWritten = { [weak self] panel, time in
             guard let self else { return }
             self.frameTimes[panel] = time
-            if self.capturing { self.record("frameWritten", panel, 1) }
+            self.inputTrace.record(.frameWritten, panel, 1, captureOnly: true)
             guard self.benchTimer != nil, time >= self.benchStart,
                   time - self.benchStart < 5_000_000_000 else { return }
             self.transfers[panel] += 1
@@ -257,10 +254,61 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.lastHeartbeat = now
                 self.sendVolume("gesture.held")
             }
-            self.events.stringValue = (self.latest.isEmpty ? "No input yet" : self.latest) +
-                "  ·  \(self.trace.count) captured" + (self.traceFull ? " (buffer full)" : "")
+            if self.benchWindow?.occlusionState.contains(.visible) == true,
+               let (sample, count, full) = self.inputTrace.takeStatus() {
+                let label = sample.map { "\($0.kind) \($0.index) · \($0.value)" } ?? "No input yet"
+                self.events.stringValue = label + "  ·  \(count) captured" + (full ? " (buffer full)" : "")
+                if full { self.captureButton.title = "Start Capture" }
+            }
         }
         if let timer { RunLoop.main.add(timer, forMode: .common) }
+    }
+
+    private func turnKnob(_ i: Int, delta: Int, span: Int) {
+        if self.controls.turn(i, delta: delta, span: span) { return }
+        if i == 0, self.session != nil, self.generation > 0 {
+            self.residual += Double(delta) * 127 / Double(span)
+            let steps = Int(self.residual)
+            if steps != 0 {
+                self.residual -= Double(steps)
+                self.sendVolume("parameter.nudge", steps: steps)
+            }
+        }
+    }
+
+    private func handleButton(_ button: MK3Button, down: Bool) {
+        if down && button == .fixedVel {
+            self.velocityChoice.selectItem(at: self.velocityMode == .fixed ? 1 : 0)
+            self.changeVelocity()
+        }
+        if self.controls.button(button, down: down) { return }
+        if button == .shift { self.shiftHeld = down; self.updateLEDs() }
+        if down && button == .rec { self.recordSlot() }
+        if down && button == .arrowLeft { self.bankDown() }
+        if down && button == .arrowRight { self.bankUp() }
+        if down && button == .tap { self.liveAction("transport.tap") }
+        if button == .knobTouch1 {
+            if down, self.session != nil, self.generation != 0 {
+                self.gesture = UUID().uuidString
+                self.lastHeartbeat = ProcessInfo.processInfo.systemUptime
+                self.sendVolume("gesture.begin")
+            } else { self.endTouch() }
+        }
+        if down, button == .play || button == .stop {
+            self.sendTransport(playing: button == .play)
+        }
+    }
+
+    private func connectionChanged(_ connected: Bool) {
+        self.status.stringValue = connected ? "MK3 connected" : "MK3 disconnected"
+        self.mk3Connected = connected
+        self.updateIndicators()
+        if connected { self.updateLEDs() } else {
+            if self.controls.page?.mode != "Drum", self.session != nil { self.controls.select("Drum") }
+            self.endTouch()
+            self.releaseNotes()
+            self.releasePanels()
+        }
     }
 
     @objc func toggleInput() {
@@ -274,7 +322,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 inputNotice.stringValue = ""
                 inputStarted = true
                 updateDesktopControls()
-                hid.start()
+                input.start()
             default:
                 _ = MK3InputMonitoringAccess.request()
                 status.stringValue = "Input Monitoring is off"
@@ -290,7 +338,8 @@ final class Host: NSObject, NSApplicationDelegate {
         inputStarted = false
         updateDesktopControls()
         ledQueue.sync { hid.push(frame: .off) }
-        hid.stop()
+        input.stop()
+        if mk3Connected, controls.page?.mode != "Drum", session != nil { controls.select("Drum") }
         releaseNotes()
         releasePanels()
         mk3Connected = false
@@ -298,32 +347,24 @@ final class Host: NSObject, NSApplicationDelegate {
         updateIndicators()
     }
 
-    func send(_ message: [UInt8]) {
-        do {
-            try midi?.send(message)
-            if capturing && message.count == 3 { record("midiSent", Int(message[1]), Int(message[2]), Int(message[0])) }
-        } catch { route.stringValue = error.localizedDescription }
-    }
-
-    func receiveSnapshot(_ msg: LiveBridge.Message, drums: DrumLayout?, page: ControlPage?) {
-        guard let id = msg["session"] as? String, session == id,
-              let name = msg["selected"] as? String, let bpm = msg["tempo"] as? Double,
-              let playing = msg["playing"] as? Bool else { return }
-        let next = msg["generation"] as? Int ?? 0
+    func receiveSnapshot(_ id: String, state: LiveState) {
+        guard session == id, let name = state.selected, let bpm = state.tempo,
+              let playing = state.playing else { return }
+        let next = state.generation ?? 0
         if generation != next {
             gesture = nil
             residual = 0
             generation = next
         }
-        timing = msg["timing"] as? String ?? ""
-        showVersions(script: msg["scriptVersion"] as? String ?? "0.1")
+        timing = state.timing ?? ""
+        showVersions(script: state.scriptVersion ?? "0.1")
         selectedTrack = name
         tempo = bpm
         livePlaying = playing
-        volume = msg["volume"] as? String ?? ""
+        volume = state.volume ?? ""
         volumeValue.stringValue = volume
-        nextLayout = drums
-        if let page, controls.page != page || controls.waitingForMode { controls.receive(page) }
+        nextLayout = state.drums
+        if let page = state.page, controls.page != page || controls.waitingForMode { controls.receive(page) }
         applyLayout()
         updateDesktopControls()
         updateLiveFaces()
@@ -335,19 +376,16 @@ final class Host: NSObject, NSApplicationDelegate {
         if controls.page?.mode == "Keys", let keys = controls.page?.notes, keys.count == 16 {
             notes = keys.map { (0...127).contains($0) ? UInt8($0) : 128 }
         } else { notes = nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note) }
-        layoutDeferred = false
-        guard nextLayout != layout || notes != bank.notes else { return }
         let rebind = notes != bank.notes || nextLayout?.target != layout?.target
-        if rebind && (!bank.held.isEmpty || !peaks.isEmpty) { layoutDeferred = true; return }
+        guard performance.bind(notes, deferWhileHeld: rebind) else { return }
         if rebind { lastPad = nil }
-        bank.setNotes(notes)
         if nextLayout?.pads.first(where: \.selected)?.note != layout?.pads.first(where: \.selected)?.note {
             lastPad = nil
         }
         layout = nextLayout
     }
 
-    func updateLiveFaces() {
+    func updateLiveFaces(continuous: Bool = false) {
         guard session != nil, !selectedTrack.isEmpty else { return }
         var notes = [String]()
         if let layout, !layout.target.isEmpty || layout.hasRack {
@@ -366,70 +404,26 @@ final class Host: NSObject, NSApplicationDelegate {
                 liveFaces = [.browser(page, detail: false, waveform: nil), .browser(page, detail: true, waveform: controls.waveform)]
             } else { liveFaces = [.controls(page, panel: 0), .controls(page, panel: 1)] }
         }
-        if let target = nextLayout?.target, !target.isEmpty && target != selectedTrack { notes.append("Pads play " + target) }
-        if let status = nextLayout?.status, !status.isEmpty { notes.append(status) }
+        if let page = controls.page, page.mode == "Keys", let notice = page.routingNotice {
+            if !notice.isEmpty { notes.append(notice) }
+        } else {
+            if let target = nextLayout?.target, !target.isEmpty && target != selectedTrack { notes.append("Pads play " + target) }
+            if let status = nextLayout?.status, !status.isEmpty { notes.append(status) }
+        }
         if nextLayout != layout { notes.append("Release the pads to switch bank") }
         liveStatus.stringValue = notes.joined(separator: "  ·  ")
         setVisible(liveStatus, !notes.isEmpty)
-        refreshPanels()
+        refreshPanels(continuous: continuous)
     }
 
     @objc func changeVelocity() {
-        for pad in Array(peaks.keys) { finishPeak(pad) }
         velocityMode = VelocityMode(rawValue: velocityChoice.indexOfSelectedItem) ?? .fixed
+        performance.setVelocity(velocityMode)
         updateLEDs()
     }
 
-    private func finishPeak(_ pad: Int) {
-        guard let peak = peaks.removeValue(forKey: pad) else { return }
-        peak.timer.cancel()
-        emitPad(pad, pressure: peak.pressure, shift: false)
-    }
-
     func samplePad(_ pad: Int, pressure: Int) {
-        if controls.pad(pad, pressure: pressure) { return }
-        let now = DispatchTime.now().uptimeNanoseconds
-        if let peak = peaks[pad] {
-            if now < peak.deadline && pressure > bank.release {
-                peaks[pad]?.pressure = max(pressure, peak.pressure)
-                return
-            }
-            finishPeak(pad)
-        }
-        let shortcut = shiftHeld && (pad == 12 || pad == 13)
-        if velocityMode.windowMS > 0 && pressure >= bank.press && !bank.isDown(pad) && !shortcut {
-            let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
-            timer.setEventHandler { [weak self] in self?.finishPeak(pad) }
-            let deadline = now + UInt64(velocityMode.windowMS) * 1_000_000
-            peaks[pad] = (pressure, deadline, timer)
-            timer.schedule(deadline: DispatchTime(uptimeNanoseconds: deadline), leeway: .nanoseconds(0))
-            timer.resume()
-            return
-        }
-        emitPad(pad, pressure: pressure, shift: shiftHeld)
-    }
-
-    private func discardPeaks() {
-        bank.suppressUntilRelease(Array(peaks.keys))
-        for peak in peaks.values { peak.timer.cancel() }
-        peaks.removeAll()
-    }
-
-    private func emitPad(_ pad: Int, pressure: Int, shift: Bool) {
-        let wasHeld = bank.held.contains(pad)
-        switch bank.input(pad, pressure: pressure, shift: shift, velocity: velocityMode.velocity(peak: pressure, threshold: bank.press)) {
-        case .midi(let message): send(message)
-        case .undo: liveAction("edit.undo")
-        case .redo: liveAction("edit.redo")
-        case nil: break
-        }
-        let held = bank.held.contains(pad)
-        if held != wasHeld {
-            if held { lastPad = pad }
-            // Apply a deferred note binding before the next strike, including in the same report.
-            if layoutDeferred && bank.held.isEmpty && peaks.isEmpty { applyLayout() }
-            schedulePadFeedback()
-        }
+        if !controls.pad(pad, pressure: pressure) { performance.sample(pad, pressure: pressure) }
     }
 
     func schedulePadFeedback() {
@@ -440,7 +434,7 @@ final class Host: NSObject, NSApplicationDelegate {
             self.padFeedbackPending = false
             self.applyLayout()
             self.updateDesktopControls()
-            self.updateLiveFaces()
+            self.updateLiveFaces(continuous: true)
             self.updateLEDs()
         }
     }
@@ -458,9 +452,8 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     @objc func panicNotes() {
-        discardPeaks()
         finishDesktopHit()
-        for message in bank.releaseAll(waitForRelease: true) { send(message) }
+        performance.release(waitForRelease: true)
         applyLayout()
         updateDesktopControls()
         updateLiveFaces()
@@ -471,10 +464,10 @@ final class Host: NSObject, NSApplicationDelegate {
         hitButton.toolTip = "Send MIDI note \(bank.notes[12]) for 100 ms."
         hitButton.isEnabled = !inputStarted && midi != nil && desktopRelease == nil
         let bound = session != nil && layout == nextLayout
-        previousBank.isEnabled = bound && layout?.hasRack == true && bank.held.isEmpty && peaks.isEmpty
+        previousBank.isEnabled = bound && layout?.hasRack == true && !performance.busy
         nextBank.isEnabled = previousBank.isEnabled
         setVisible(reference, bound && layout?.canReference == true)
-        reference.isEnabled = bank.held.isEmpty && peaks.isEmpty
+        reference.isEnabled = !performance.busy
         sessionRecord.isEnabled = bound && (layout?.record == "start" || layout?.record == "finish")
         let finishing = layout?.record == "finish"
         let action = finishing ? "Finish Recording" : "Session Record"
@@ -553,8 +546,7 @@ final class Host: NSObject, NSApplicationDelegate {
         controls.resetHardwareTouches()
         controls.resetPads()
         shiftHeld = false
-        discardPeaks()
-        for message in bank.releaseAll() { send(message) }
+        performance.release()
         applyLayout()
         updateDesktopControls()
         updateLiveFaces()
@@ -562,7 +554,7 @@ final class Host: NSObject, NSApplicationDelegate {
 
     func updateLEDs() {
         ledDirty = true
-        guard !ledPending, hid.isConnected else { return }
+        guard !ledPending, mk3Connected else { return }
         ledDirty = false
         ledPending = true
         let value = ledFrame()
@@ -670,53 +662,77 @@ final class Host: NSObject, NSApplicationDelegate {
         refreshPanels()
     }
 
-    func refreshPanels() {
-        guard benchTimer == nil else { return }
-        wantedFaces = liveFaces
+    @objc private func previewVisibilityChanged() {
+        if window.occlusionState.contains(.visible) {
+            submittedFaces = [nil, nil]
+            renderPanels()
+        }
+    }
+
+    @objc func toggleRegionWrites(_ sender: NSButton) {
+        panels.setRegionWrites(sender.state == .on)
+        submittedFaces = [nil, nil]
         renderPanels()
     }
 
-    func renderPanels() {
-        guard !renderPending else { return }
+    func refreshPanels(continuous: Bool = false) {
+        guard benchTimer == nil else { return }
+        wantedFaces = liveFaces
+        renderPanels(continuous: continuous)
+    }
+
+    func renderPanels(continuous: Bool = false) {
         let changed = wantedFaces.indices.filter { !wantedFaces[$0].rendersSame(as: submittedFaces[$0]) }
         guard !changed.isEmpty else { return }
-        renderPending = true
-        if DispatchTime.now() < nextRender {
-            DispatchQueue.main.asyncAfter(deadline: nextRender) {
-                self.renderPending = false
-                self.renderPanels()
+        if !continuous { urgentRender = true }
+        guard !renderPending else { return }
+        let preview = window?.occlusionState.contains(.visible) == true
+        guard preview || panelReady else { return }
+        if !urgentRender && DispatchTime.now() < nextRender {
+            if scheduledRender == nil {
+                let work = DispatchWorkItem { [weak self] in
+                    self?.scheduledRender = nil
+                    self?.renderPanels(continuous: true)
+                }
+                scheduledRender = work
+                DispatchQueue.main.asyncAfter(deadline: nextRender, execute: work)
             }
             return
         }
+        scheduledRender?.cancel()
+        scheduledRender = nil
+        urgentRender = false
+        renderPending = true
         nextRender = .now() + .milliseconds(33)
         let faces = wantedFaces
         let sendToHardware = panelReady
         for panel in changed {
             submittedFaces[panel] = faces[panel]
-            if capturing && sendToHardware { record("frameQueued", panel, 1) }
+            if sendToHardware { inputTrace.record(.frameQueued, panel, 1, captureOnly: true) }
         }
         renderQueue.async {
             var images = [(Int, CGImage)]()
             for panel in changed {
-                let canvas = faces[panel].render(into: self.canvases[panel])
-                if let image = canvas.makeImage() { images.append((panel, image)) }
+                let canvas = faces[panel].render(into: self.canvases[panel], replacing: self.drawnFaces[panel])
+                self.drawnFaces[panel] = faces[panel]
+                if preview, let image = canvas.makeImage() { images.append((panel, image)) }
                 if sendToHardware {
                     MK3DisplayProtocol.rgb565(from: canvas, into: &self.pixels[panel])
                     self.panels.send(display: panel, pixels565: self.pixels[panel])
                 }
             }
             let completed = images
-            DispatchQueue.main.async {
-                for (panel, image) in completed {
-                    self.previews[panel].image = NSImage(cgImage: image, size: NSSize(width: 480, height: 272))
+            let finish = {
+                if self.window?.occlusionState.contains(.visible) == true {
+                    for (panel, image) in completed {
+                        self.previews[panel].image = NSImage(cgImage: image, size: NSSize(width: 480, height: 272))
+                    }
                 }
-                let finish = {
-                    self.renderPending = false
-                    self.renderPanels()
-                }
-                if sendToHardware { self.panels.afterPendingTransfers(finish) }
-                else { finish() }
+                self.renderPending = false
+                self.renderPanels(continuous: true)
             }
+            if sendToHardware { self.panels.afterPendingTransfers(finish) }
+            else { DispatchQueue.main.async(execute: finish) }
         }
     }
 
@@ -729,17 +745,8 @@ final class Host: NSObject, NSApplicationDelegate {
         renderPanels()
     }
 
-    func record(_ kind: String, _ index: Int, _ value: Int, _ span: Int = 0) {
-        latest = "\(kind) \(index) · \(value)"
-        guard capturing else { return }
-        if trace.count >= 32768 { capturing = false; traceFull = true; captureButton.title = "Start Capture"; return }
-        trace.append("\(DispatchTime.now().uptimeNanoseconds)\t\(kind)\t\(index)\t\(value)\t\(span)")
-    }
-
     @objc func toggleCapture() {
-        capturing.toggle()
-        if capturing { trace.removeAll(keepingCapacity: true); traceFull = false }
-        captureButton.title = capturing ? "Stop Capture" : "Start Capture"
+        captureButton.title = inputTrace.toggle() ? "Stop Capture" : "Start Capture"
     }
 
     @objc func exportDiagnostics() {
@@ -752,7 +759,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 "live": self.session == nil ? (self.bridgeError ?? "Waiting for Live") : self.liveStatus.stringValue, "page": self.controls.page?.mode ?? "Drum",
                 "commandTimings": self.commandTimings, "lastPanelWriteNs": self.frameTimes,
                 "clockOffsetNs": self.controls.clockOffset.map { $0 as Any } ?? NSNull(),
-                "timer_ms": self.timing, "captured_samples": self.trace.count, "capture_full": self.traceFull,
+                "timer_ms": self.timing, "captured_samples": self.inputTrace.counts.count, "capture_full": self.inputTrace.counts.full,
                 "system": ProcessInfo.processInfo.operatingSystemVersionString]
             do { try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted,.sortedKeys]).write(to: url, options: .atomic) }
             catch { self.status.stringValue = error.localizedDescription }
@@ -764,7 +771,7 @@ final class Host: NSObject, NSApplicationDelegate {
         panel.nameFieldStringValue = "mk3-input.tsv"
         panel.beginSheetModal(for: window) { result in
             guard result == .OK, let url = panel.url else { return }
-            let lines = ["uptime_ns\tkind\tindex\tvalue\tspan"] + self.trace
+            let lines = ["uptime_ns\tkind\tindex\tvalue\tspan"] + self.inputTrace.captured.map(\.line)
             do { try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8) }
             catch { self.status.stringValue = error.localizedDescription }
         }
@@ -773,6 +780,8 @@ final class Host: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ note: Notification) {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        session = nil
+        NotificationCenter.default.removeObserver(self)
         bridge?.stop()
         timer?.invalidate()
         stopInput()

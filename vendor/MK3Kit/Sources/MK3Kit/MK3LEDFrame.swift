@@ -29,9 +29,15 @@ public enum MK3Brightness: Int, CaseIterable, Sendable {
 /// the USB write when they are identical.
 public struct MK3LEDFrame: Equatable, Sendable {
     /// The 0x80 payload (without the report ID): 0-63 for white buttons, color group × 4 + brightness for indexed-color buttons.
-    public var buttons = [UInt8](repeating: 0, count: 62)
+    public var buttons: [UInt8] {
+        get { Array(report80.dropFirst()) }
+        set { report80 = [0x80] + newValue }
+    }
     /// The 0x81 payload (without the report ID): `[0..<25]` touch strip LEDs, `[25..<41]` pads 1-16.
-    public var padsStrip = [UInt8](repeating: 0, count: 41)
+    public var padsStrip: [UInt8] {
+        get { Array(report81.dropFirst()) }
+        set { report81 = [0x81] + newValue }
+    }
 
     public init() {}
 
@@ -53,14 +59,14 @@ public struct MK3LEDFrame: Equatable, Sendable {
     /// Sets a white (single-color) button to brightness 0-63 (no effect on indexed-color buttons).
     public mutating func setWhiteButton(_ b: MK3Button, brightness: UInt8) {
         guard let addr = b.whiteLEDAddr, addr >= 1, addr <= 62 else { return }
-        buttons[addr - 1] = min(63, brightness)
+        report80[addr] = min(63, brightness)
     }
 
     /// Sets an indexed-color button (GROUP A-H / SAMPLING / the four 4D directions) to color group 0-17
     /// and brightness 0-3 (no effect on white buttons).
     public mutating func setIndexedButton(_ b: MK3Button, colorGroup: Int, brightness: Int) {
         guard let addr = b.indexedLEDAddr, addr >= 1, addr <= 62 else { return }
-        buttons[addr - 1] = Self.indexed(colorGroup, brightness)
+        report80[addr] = Self.indexed(colorGroup, brightness)
     }
 
     public mutating func setIndexedButton(_ b: MK3Button, color: MK3ColorGroup, brightness: MK3Brightness) {
@@ -82,7 +88,7 @@ public struct MK3LEDFrame: Equatable, Sendable {
     /// Sets pad 0-15 (HID index 0 is top-left, row by row).
     public mutating func setPad(_ i: Int, colorGroup: Int, brightness: Int) {
         guard i >= 0, i < 16 else { return }
-        padsStrip[25 + i] = Self.indexed(colorGroup, brightness)
+        report81[26 + i] = Self.indexed(colorGroup, brightness)
     }
 
     public mutating func setPad(_ i: Int, color: MK3ColorGroup, brightness: MK3Brightness) {
@@ -98,7 +104,7 @@ public struct MK3LEDFrame: Equatable, Sendable {
     /// Sets touch strip LED 0-24 (left to right).
     public mutating func setStripLED(_ i: Int, colorGroup: Int, brightness: Int) {
         guard i >= 0, i < 25 else { return }
-        padsStrip[i] = Self.indexed(colorGroup, brightness)
+        report81[1 + i] = Self.indexed(colorGroup, brightness)
     }
 
     public mutating func setStripLED(_ i: Int, color: MK3ColorGroup, brightness: MK3Brightness) {
@@ -116,7 +122,7 @@ public struct MK3LEDFrame: Equatable, Sendable {
     /// If you bring your own HID transport stack:
     /// `IOHIDDeviceSetReport(dev, kIOHIDReportTypeOutput, 0x80, report80, 63)` — the buffer
     /// **must** include the prefix.
-    public var report80: [UInt8] { [0x80] + buttons }
+    public private(set) var report80 = [0x80] + [UInt8](repeating: 0, count: 62)
     /// The complete output report including the report ID prefix (42 bytes).
-    public var report81: [UInt8] { [0x81] + padsStrip }
+    public private(set) var report81 = [0x81] + [UInt8](repeating: 0, count: 41)
 }

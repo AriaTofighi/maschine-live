@@ -34,9 +34,9 @@ class HardwareBench(ControlSurface):
         self._timer = None
         self._wrong_thread = False
         try:
-            self._timer = Live.Base.Timer(callback=self._sample, interval=12, repeat=True)
+            self._timer = Live.Base.Timer(callback=self._sample, interval=4, repeat=True)
             self._timer.start()
-            self.log_message("MK3Live bench started, requested interval 12 ms")
+            self.log_message("MK3Live bench started, requested interval 4 ms")
         except Exception as error:
             self.log_message("MK3Live timer unavailable: %r" % error)
 
@@ -72,7 +72,7 @@ class HardwareBench(ControlSurface):
         if len(self._intervals) >= 256:
             self._transport.timing = timing_summary(self._intervals)
             self.log_message(
-                "MK3Live timer ms %s playing=%s | tick ms %s | command queue wait ms %s"
+                "MK3Live timer requested=4 ms, actual ms %s playing=%s | tick ms %s | command queue wait ms %s"
                 % (timing_summary(self._intervals), self.song().is_playing,
                    timing_summary(self._tick_ms), timing_summary(self._transport.queue_wait_ms))
             )

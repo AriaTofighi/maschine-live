@@ -16,6 +16,17 @@ final class PanelTests: XCTestCase {
         XCTAssertEqual(MK3DisplayProtocol.rgb565(from: preview), old)
     }
 
+    func testRetainedMeterRenderingMatchesFullRedraw() throws {
+        let json = #"{"mode":"Mixer","generation":1,"rows":[{"label":"gyp Bass","value":"-3 dB","meter":7},{"label":"Kick","value":"0 dB","meter":1}]}"#
+        var page = try JSONDecoder().decode(ControlPage.self, from: Data(json.utf8))
+        let before = PanelFace.controls(page, panel: 0)
+        let canvas = before.render()
+        page.applyMeters([0, 8], generation: 1)
+        let after = PanelFace.controls(page, panel: 0)
+        _ = after.render(into: canvas, replacing: before)
+        XCTAssertTrue(MK3DisplayProtocol.rgb565(from: canvas) == MK3DisplayProtocol.rgb565(from: after.render()))
+    }
+
     func testUnclaimedDisplayCompletesBatchWithoutReportingUSBWrite() {
         let display = MK3DisplayEngine()
         let drained = expectation(description: "unclaimed batch drained")

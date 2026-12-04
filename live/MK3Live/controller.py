@@ -1,0 +1,125 @@
+"""All Live object references belong to the control-surface thread."""
+from collections import OrderedDict
+import queue
+import time
+
+
+class Transport:
+    def __init__(self):
+        self.session = None
+        self.last_id = 0
+        self.results = OrderedDict()
+        self.previous = None
+        self.next_state = 0
+        self.track = None
+        self.generation = 0
+        self.touch = None
+        self.touch_deadline = 0
+
+    def end_touch(self):
+        previous, self.touch = self.touch, None
+        if previous is not None:
+            previous[1].end_gesture()
+
+    def disconnect(self):
+        try:
+            self.end_touch()
+        finally:
+            self.session = None
+            self.track = None
+            self.results.clear()
+
+    def bind(self, track):
+        if track != self.track:
+            self.end_touch()
+            self.track = track
+            self.generation += 1
+
+    def apply(self, cmd, song):
+        action = cmd.get("action")
+        if action == "transport.play":
+            if not song.is_playing:
+                song.start_playing()
+            return True
+        if action == "transport.stop":
+            if song.is_playing:
+                song.stop_playing()
+            return True
+        if cmd.get("target") != "volume" or cmd.get("generation") != self.generation:
+            return False
+        param = self.track.mixer_device.volume
+        token = cmd.get("gesture")
+        if action == "gesture.begin" and isinstance(token, str) and token:
+            self.end_touch()
+            param.begin_gesture()
+            self.touch = token, param
+            self.touch_deadline = time.monotonic() + 0.75
+            return True
+        if token and (self.touch is None or self.touch[0] != token):
+            return False
+        if action == "gesture.held" and token:
+            self.touch_deadline = time.monotonic() + 0.75
+            return True
+        if action == "gesture.end" and token:
+            self.end_touch()
+            return True
+        steps = cmd.get("delta")
+        if action == "parameter.nudge" and type(steps) is int and abs(steps) <= 1024:
+            value = param.value + steps * (param.max - param.min) / 127
+            param.value = max(param.min, min(param.max, value))
+            return True
+        return False
+
+    def tick(self, session, song):
+        if session is None or session.closed.is_set():
+            if self.session is not None:
+                self.disconnect()
+            return
+        if session is not self.session:
+            self.disconnect()
+            self.session = session
+            self.last_id = 0
+            self.previous = None
+            self.next_state = 0
+        self.bind(song.view.selected_track)
+        if self.touch is not None and time.monotonic() >= self.touch_deadline:
+            self.end_touch()
+        deadline = time.monotonic() + 0.002
+        changed = False
+        for _ in range(32):
+            if time.monotonic() >= deadline or session.closed.is_set():
+                break
+            try:
+                cmd = session.commands.get_nowait()
+            except queue.Empty:
+                break
+            cid = cmd.get("id")
+            if type(cid) is not int or cid < 1:
+                session.closed.set()
+                return
+            if cid in self.results:
+                session.reply("result", id=cid, ok=self.results[cid])
+                continue
+            if cid != self.last_id + 1:
+                session.closed.set()
+                return
+            try:
+                ok = self.apply(cmd, song)
+            except Exception:
+                ok = False
+            self.results[cid] = ok
+            self.last_id = cid
+            if len(self.results) > 128:
+                self.results.popitem(last=False)
+            session.reply("result", id=cid, ok=ok)
+            changed = True
+        now = time.monotonic()
+        if changed or now >= self.next_state:
+            self.next_state = now + 0.032
+            volume = self.track.mixer_device.volume
+            state = (bool(song.is_playing), float(song.tempo), str(self.track.name)[:256],
+                     self.generation, str(volume.str_for_value(volume.value)))
+            if state != self.previous:
+                session.reply("snapshot", playing=state[0], tempo=state[1], selected=state[2],
+                              generation=state[3], volume=state[4])
+                self.previous = state

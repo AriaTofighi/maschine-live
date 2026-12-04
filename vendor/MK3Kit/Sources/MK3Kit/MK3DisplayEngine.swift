@@ -1,0 +1,302 @@
+import Foundation
+import CoreGraphics
+import IOKit
+import IOUSBHost
+
+/// Reasons why opening the display interface or transferring to it failed.
+///
+/// The `errorDescription` strings are currently in Chinese.
+public enum MK3DisplayError: LocalizedError {
+    /// The MK3 display interface was not found (device not plugged in, or still enumerating).
+    case interfaceNotFound
+    /// Another process has exclusive access to the interface (usually the NI background agents
+    /// NIHostIntegrationAgent / NIHardwareAgent).
+    case exclusivelyOwned(owner: String)
+    /// Any other IOUSBHost error.
+    case usb(NSError)
+
+    public var errorDescription: String? {
+        switch self {
+        case .interfaceNotFound: return "找不到 MK3 屏幕接口(设备未插?)"
+        case .exclusivelyOwned(let owner): return "被「\(owner)」独占"
+        case .usb(let e): return e.localizedDescription
+        }
+    }
+}
+
+/// The MK3 dual-display engine (IOUSBHost, with exclusive access to USB interface 5).
+///
+/// ```swift
+/// let display = MK3DisplayEngine()
+/// display.autoRetryInterval = 5          // optional: retry every 5 s while NI background agents hold the interface
+/// display.onStatus = { print($0) }
+/// display.claim()                          // more reliable when called about 0.8 s after HID connects
+/// display.send(display: 0, image: someCGImage)     // left display
+/// display.send(display: 1, pixels565: rgb565)      // right display
+/// ```
+///
+/// - `send` can be called at high frequency from any thread: only the **latest frame** per display
+///   is kept (any backlog is dropped), and the transfer is skipped when the content matches the
+///   previous frame.
+/// - USB transfers run on an internal serial queue; `onStatus` is called on the main thread.
+/// - ⚠ Exclusive access: with NI software installed, launchd starts **NIHostIntegrationAgent** when
+///   the device is plugged in, and it claims the interface. When `claim()` fails, `Status.busy`
+///   includes the owner's name; run `pkill -f NIHostIntegrationAgent; pkill -f NIHardwareAgent`
+///   and retry (they don't respawn immediately).
+public final class MK3DisplayEngine {
+    public enum Status: Equatable {
+        /// Not claimed, or released.
+        case off
+        /// The interface is ready for sending.
+        case connected
+        /// Claiming or transferring failed, with a reason (currently in Chinese); see `lastError`
+        /// for details.
+        case busy(String)
+    }
+
+    /// Delivered on the main queue after a successful USB write.
+    public var onFrameWritten: ((Int, UInt64) -> Void)?
+    public var onStatus: ((Status) -> Void)?
+    public private(set) var status: Status = .off
+    /// The reason for the most recent failure (an `MK3DisplayError`), cleared on success.
+    public private(set) var lastError: Error?
+
+    /// When non-nil, the engine retries at this interval (in seconds) after `claim()` fails (or a
+    /// transfer is interrupted), until it succeeds or `release()` is called.
+    public var autoRetryInterval: TimeInterval?
+
+    private let queue = DispatchQueue(label: "mk3kit.display", qos: .userInitiated)
+    private var interface: IOUSBHostInterface?
+    private var pipe: IOUSBHostPipe?
+    private var lastSent: [Int: [UInt8]] = [:]
+    private var wantsClaim = false
+    private var retryScheduled = false
+
+    // Pending frames: only the latest frame per display is kept, protected by pendingLock
+    // (send can be called from any thread).
+    private let pendingLock = NSLock()
+    private var pending: [Int: [UInt8]] = [:]
+
+    public init() {}
+
+    deinit {
+        pipe = nil
+        interface?.destroy()
+    }
+
+    private func setStatus(_ s: Status) {
+        status = s
+        DispatchQueue.main.async { self.onStatus?(s) }
+    }
+
+    // MARK: Claim / release
+
+    /// Attempts to claim the display interface.
+    ///
+    /// Asynchronous; the result is reported through `onStatus`. Does nothing if already claimed.
+    public func claim() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.wantsClaim = true
+            self.tryOpen()
+        }
+    }
+
+    /// Releases the interface and cancels automatic retries.
+    ///
+    /// The displays keep showing the last image.
+    public func release() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.wantsClaim = false
+            self.tearDown()
+            self.setStatus(.off)
+        }
+    }
+
+    /// Forces the next frame to be sent in full, for example after switching byte order.
+    public func invalidateCache() {
+        queue.async { [weak self] in
+            self?.lastSent.removeAll()
+        }
+    }
+
+    // MARK: Sending
+
+    /// Sends one screen of RGB565 pixels.
+    ///
+    /// `display` is 0 for the left display and 1 for the right; `pixels565` must be exactly
+    /// `MK3DisplayProtocol.payloadBytes` bytes. Frames are silently dropped when the interface is
+    /// not claimed, skipped when identical to the previous frame, and only the latest frame is
+    /// kept under high-frequency calls.
+    public func send(display: Int, pixels565: [UInt8]) {
+        guard display == 0 || display == 1 else {
+            assertionFailure("MK3DisplayEngine: display 只能是 0(左)或 1(右)")
+            return
+        }
+        guard pixels565.count == MK3DisplayProtocol.payloadBytes else {
+            assertionFailure("MK3DisplayEngine: 像素数据必须为 \(MK3DisplayProtocol.payloadBytes) 字节")
+            return
+        }
+        let needsWorker = pendingLock.withLock {
+            pending.updateValue(pixels565, forKey: display) == nil
+        }
+        guard needsWorker else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard let frame = self.pendingLock.withLock({ self.pending.removeValue(forKey: display) }) else {
+                return   // already taken by a newer frame
+            }
+            self.transmit(display: display, pixels565: frame)
+        }
+    }
+
+    /// Sends a `CGImage`, stretched to 480×272 and converted to RGB565.
+    public func send(display: Int, image: CGImage, bigEndian: Bool = true, antialias: Bool = true) {
+        send(display: display, pixels565: MK3DisplayProtocol.rgb565(from: image, bigEndian: bigEndian, antialias: antialias))
+    }
+
+    /// Draws on a new canvas with a closure and sends the result.
+    ///
+    /// The closure runs synchronously on the calling thread.
+    public func send(display: Int, bigEndian: Bool = true, antialias: Bool = false, draw: (CGContext) -> Void) {
+        send(display: display, pixels565: MK3DisplayProtocol.rgb565(bigEndian: bigEndian, antialias: antialias, draw: draw))
+    }
+
+    /// Clears both displays to black.
+    public func clear() {
+        let black = [UInt8](repeating: 0, count: MK3DisplayProtocol.payloadBytes)
+        send(display: 0, pixels565: black)
+        send(display: 1, pixels565: black)
+    }
+
+    // MARK: Diagnostics
+
+    /// Detects common NI background processes, the most common cause of display interface
+    /// conflicts.
+    ///
+    /// - Returns: A comma-separated list of process names, or `nil` if none are running.
+    public static func currentExclusiveOwner() -> String? {
+        let s = findDisplayInterface()
+        guard s != 0 else { return nil }
+        defer { IOObjectRelease(s) }
+        return exclusiveOwner(of: s)
+    }
+
+    // MARK: Internals (all run on `queue`)
+
+    private func tryOpen() {
+        guard interface == nil else { return }
+        do {
+            try openInterface()
+            lastSent.removeAll()
+            lastError = nil
+            setStatus(.connected)
+        } catch {
+            lastError = error
+            MK3Log.info("屏幕接口占用失败: \(error.localizedDescription)")
+            setStatus(.busy(error.localizedDescription))
+            scheduleRetry()
+        }
+    }
+
+    private func scheduleRetry() {
+        guard let interval = autoRetryInterval, wantsClaim, !retryScheduled else { return }
+        retryScheduled = true
+        queue.asyncAfter(deadline: .now() + interval) { [weak self] in
+            guard let self else { return }
+            self.retryScheduled = false
+            guard self.wantsClaim, self.interface == nil else { return }
+            self.tryOpen()
+        }
+    }
+
+    private func tearDown() {
+        pipe = nil
+        interface?.destroy()
+        interface = nil
+        lastSent.removeAll()
+        pendingLock.withLock { pending.removeAll() }
+    }
+
+    private func transmit(display: Int, pixels565: [UInt8]) {
+        guard let pipe else { return }
+        if lastSent[display] == pixels565 { return }
+        lastSent[display] = pixels565
+        let packet = MK3DisplayProtocol.fullFrameTransfer(display: display, pixels565: pixels565)
+        let data = NSMutableData(data: packet)
+        do {
+            try pipe.__sendIORequest(with: data, bytesTransferred: nil, completionTimeout: 3.0)
+            let completed = DispatchTime.now().uptimeNanoseconds
+            DispatchQueue.main.async { self.onFrameWritten?(display, completed) }
+        } catch {
+            // Transfer failed (cable unplugged / interface taken) → release and report; if
+            // automatic retry is enabled, claim again later.
+            let ns = error as NSError
+            MK3Log.info("屏幕传输失败 domain=\(ns.domain) code=\(ns.code) \(ns.localizedDescription)")
+            lastError = MK3DisplayError.usb(ns)
+            tearDown()
+            setStatus(.busy("屏幕传输失败:\(ns.localizedDescription)"))
+            scheduleRetry()
+        }
+    }
+
+    /// Finds the MK3 display interface by manual enumeration.
+    ///
+    /// Note: `IOUSBHostInterface.__createMatchingDictionary` does not match this interface on
+    /// macOS 26; manual enumeration plus property filtering is verified on real hardware to be
+    /// reliable. The caller must `IOObjectRelease` the returned service.
+    private static func findDisplayInterface() -> io_service_t {
+        let matching = IOServiceMatching("IOUSBHostInterface")
+        var iter: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else { return 0 }
+        defer { IOObjectRelease(iter) }
+        while true {
+            let s = IOIteratorNext(iter)
+            if s == 0 { return 0 }
+            var dict: Unmanaged<CFMutableDictionary>?
+            IORegistryEntryCreateCFProperties(s, &dict, kCFAllocatorDefault, 0)
+            let p = (dict?.takeRetainedValue() as? [String: Any]) ?? [:]
+            if (p["idVendor"] as? Int) == MK3.vendorID,
+               (p["idProduct"] as? Int) == MK3.productID,
+               (p["bInterfaceNumber"] as? Int) == MK3.displayInterfaceNumber {
+                return s
+            }
+            IOObjectRelease(s)
+        }
+    }
+
+    private static func exclusiveOwner(of service: io_service_t) -> String? {
+        var dict: Unmanaged<CFMutableDictionary>?
+        IORegistryEntryCreateCFProperties(service, &dict, kCFAllocatorDefault, 0)
+        let p = (dict?.takeRetainedValue() as? [String: Any]) ?? [:]
+        return p["UsbExclusiveOwner"] as? String
+    }
+
+    private func openInterface() throws {
+        let service = Self.findDisplayInterface()
+        guard service != 0 else { throw MK3DisplayError.interfaceNotFound }
+        defer { IOObjectRelease(service) }
+        let owner = Self.exclusiveOwner(of: service)
+        do {
+            // The IO queue must differ from the queue that sends synchronous requests; otherwise the
+            // synchronous wait never receives its completion callback and deadlocks. Pass nil so the
+            // framework creates its own.
+            let iface = try IOUSBHostInterface(__ioService: service, options: [], queue: nil, interestHandler: nil)
+            do {
+                let output = try iface.copyPipe(withAddress: MK3.displayEndpointAddress)
+                interface = iface
+                pipe = output
+            } catch {
+                iface.destroy()
+                throw error
+            }
+            MK3Log.info("屏幕接口已占用,端点就绪")
+        } catch {
+            if let owner {
+                throw MK3DisplayError.exclusivelyOwned(owner: owner.replacingOccurrences(of: "pid ", with: ""))
+            }
+            throw MK3DisplayError.usb(error as NSError)
+        }
+    }
+}

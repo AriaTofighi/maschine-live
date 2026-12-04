@@ -21,8 +21,8 @@ class Pages:
     modes = ("Drum", "Mixer", "Device", "Session", "Keys", "Step", "Browser")
     layers = ("Volume", "Pan", "Send", "Mute", "Solo", "Arm")
 
-    def __init__(self, highlight=None, browser=None):
-        self.places = Places(browser)
+    def __init__(self, highlight=None, browser=None, library_config=None):
+        self.places = Places(browser, library_config)
         self.steps = Steps()
         self.launcher = Launcher()
         self.keys = Keys()

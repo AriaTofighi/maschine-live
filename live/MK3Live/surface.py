@@ -1,5 +1,6 @@
 """Record the installed Live build's timer behavior in Log.txt."""
 from collections import deque
+from pathlib import Path
 import threading
 import time
 
@@ -24,7 +25,7 @@ class HardwareBench(ControlSurface):
     def __init__(self, c_instance):
         super().__init__(c_instance)
         self._bridge = Connection()
-        self._transport = Transport(getattr(c_instance, "set_session_highlight", None), lambda: self.application().browser)
+        self._transport = Transport(getattr(c_instance, "set_session_highlight", None), lambda: self.application().browser, self._library_config)
         self._bridge.start()
         self._owner = threading.get_ident()
         self._previous = None
@@ -38,6 +39,11 @@ class HardwareBench(ControlSurface):
             self.log_message("MK3Live bench started, requested interval 12 ms")
         except Exception as error:
             self.log_message("MK3Live timer unavailable: %r" % error)
+
+    def _library_config(self):
+        app = self.application()
+        version = "%d.%d.%d" % (app.get_major_version(), app.get_minor_version(), app.get_bugfix_version())
+        return Path.home() / "Library/Preferences/Ableton" / ("Live " + version) / "Library.cfg"
 
     def _sample(self):
         if threading.get_ident() != self._owner:

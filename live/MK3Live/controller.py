@@ -9,8 +9,8 @@ from . import __version__
 
 
 class Transport:
-    def __init__(self, highlight=None, browser=None):
-        self.pages = Pages(highlight, browser)
+    def __init__(self, highlight=None, browser=None, library_config=None):
+        self.pages = Pages(highlight, browser, library_config)
         self.session = None
         self.timing = ""
         self.last_id = 0

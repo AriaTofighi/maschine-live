@@ -2,10 +2,32 @@ from itertools import islice
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 import time
+import xml.etree.ElementTree as ET
+
+
+def places_roots(config):
+    # Read the running Live version's small local library preferences on Browser entry.
+    try:
+        folders = ET.parse(config).findall("./ContentLibrary/UserFolderInfoList/UserFolderInfo")
+    except (OSError, ET.ParseError):
+        return {}
+    roots = {}
+    for folder in folders:
+        raw = folder.find("Path")
+        if raw is None:
+            continue
+        path = Path(raw.get("Value", ""))
+        display = folder.find("DisplayName")
+        label = (display.get("Value") if display is not None else None) or path.name
+        if path.is_absolute():
+            roots[label] = None if label in roots else path
+    return roots
 
 
 class Places:
-    def __init__(self, provider=None):
+    def __init__(self, provider=None, config=None):
+        self.config = config
+        self.roots = {}
         self.provider = provider
         self.stack = []
         self.entries = []
@@ -28,6 +50,7 @@ class Places:
         try:
             self.stop()
         finally:
+            self.roots.clear()
             self.stack.clear()
             self.entries.clear()
             self.iterator = None
@@ -40,6 +63,8 @@ class Places:
                 self.iterator = iter(self.stack[-1][0].iter_children)
             else:
                 browser = self.provider()
+                if self.config is not None:
+                    self.roots = places_roots(self.config())
                 roots = list(browser.user_folders) + [browser.user_library]
                 self.iterator = iter(roots)
         # Fetch only the visible bank on a Live callback.
@@ -66,7 +91,9 @@ class Places:
         elif str(root.uri) == str(self.provider().user_library.uri):
             base = Path(__file__).resolve().parents[2]
         else:
-            return None
+            base = self.roots.get(str(root.name))
+            if base is None:
+                return None
         parts = [str(entry.name) for entry, *_ in self.stack[1:]] + [str(item.name)]
         if any(p in ("", ".", "..") or "/" in p for p in parts):
             return None
@@ -87,7 +114,7 @@ class Places:
         sample = path and path.suffix.lower() in (".wav", ".wave", ".aiff", ".aif")
         audio_target = bool(sample and slot is not None and track.has_audio_input and slot in track.clip_slots and
                             not slot.has_clip and not track.is_frozen)
-        preset = bool(item and not item.is_folder and item.is_loadable and str(item.name).lower().endswith((".adg", ".adv")))
+        preset = bool(item and not item.is_folder and item.is_loadable and any(text.lower().endswith((".adg", ".adv")) for text in (str(item.name), unquote(str(item.uri)))))
         preset_target = bool(preset and track.has_midi_input and not track.is_frozen and
                              getattr(self.provider(), "hotswap_target", None) is None)
         self.target = "audio" if audio_target else "preset" if preset_target else None

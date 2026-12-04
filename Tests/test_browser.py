@@ -52,6 +52,19 @@ class BrowserTests(TestCase):
             self.pages.close()
             self.assertIsNone(self.pages.places.due)
 
+    def test_virtual_places_uri_resolves_unique_configured_folder(self):
+        self.pages.places.close()
+        config = self.folder / "Library.cfg"
+        config.write_text('<Ableton><ContentLibrary><UserFolderInfoList><UserFolderInfo><Path Value="%s"/>'
+                          '<DisplayName Value="Bench"/></UserFolderInfo></UserFolderInfoList></ContentLibrary></Ableton>' % self.folder)
+        self.pages.places.config = lambda: config
+        self.root.uri = "userfolder:1"
+        self.browser.user_library = Obj(uri="userlibrary:", is_folder=True, name="Library")
+        self.root.iter_children = iter(self.items)
+        self.items[0].uri = "query:sample"
+        self.command("push")
+        self.assertEqual(self.pages.snapshot(self.song)["localFile"], str(self.folder / "00.wav"))
+
     def test_load_revalidates_destination_and_file(self):
         state = self.pages.snapshot(self.song)
         self.assertIn("empty audio slot", state["footer"])

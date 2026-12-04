@@ -104,6 +104,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.updateLEDs()
                 self.refreshPanels()
             }
+            server.onClockOffset = { [weak self] offset in self?.controls.clockOffset = offset }
             server.onSnapshot = { [weak self] msg in self?.receiveSnapshot(msg) }
             server.onError = { [weak self] message in self?.liveStatus.stringValue = message }
             try server.start()
@@ -510,7 +511,7 @@ final class Host: NSObject, NSApplicationDelegate {
         ledPending = true
         var lights = MK3LEDFrame()
         for i in 0..<16 {
-            if bank.held.contains(i) {
+            if controls.playhead == i || bank.held.contains(i) {
                 lights.setPad(i, color: .white, brightness: .flash)
             } else if let palette = controls.page?.lights, palette.count == 16 {
                 let colors: [String: MK3ColorGroup] = ["empty": .white, "key": .blue, "root": .cyan, "clip": .blue,

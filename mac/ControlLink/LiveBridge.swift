@@ -7,6 +7,8 @@ public final class LiveBridge {
     public typealias Message = [String: Any]
     public var onSession: ((String?) -> Void)?
     public var onSnapshot: ((Message) -> Void)?
+    public var onClockOffset: ((Double) -> Void)?
+    private var ping: UInt64?
     public var onError: ((String) -> Void)?
 
     private let queue = DispatchQueue(label: "mk3live.bridge")
@@ -119,9 +121,17 @@ public final class LiveBridge {
             guard let id = session, kind == "ready", msg["session"] as? String == id,
                   msg["proof"] as? String == proof("live|\(id)") else { return false }
             authenticated = true
+            let start = DispatchTime.now().uptimeNanoseconds
+            ping = start
+            write(["kind":"ping", "session":id, "start":start])
             DispatchQueue.main.async { self.onSession?(id) }
         } else {
             guard msg["session"] as? String == session else { return false }
+            if kind == "pong", let start = ping, msg["start"] as? UInt64 == start, let remote = msg["ns"] as? UInt64 {
+                ping = nil
+                let delta = Double(start) + Double(DispatchTime.now().uptimeNanoseconds - start) / 2 - Double(remote)
+                DispatchQueue.main.async { self.onClockOffset?(delta) }
+            }
             if kind == "snapshot" { DispatchQueue.main.async { self.onSnapshot?(msg) } }
             else if kind == "result", msg["ok"] as? Bool == false { report("Live rejected a transport command") }
         }

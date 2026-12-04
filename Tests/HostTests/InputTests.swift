@@ -20,6 +20,19 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(VelocityMode.peak2ms.velocity(peak: 4095, threshold: 256), 127)
     }
 
+    func testBeatAnchorVisitsEveryPadAndExpires() throws {
+        let json = #"{"ns":1000000000,"beat":2,"tempo":128,"start":2,"end":6,"pageStart":2,"width":0.25,"running":true}"#
+        let clock = try JSONDecoder().decode(BeatAnchor.self, from: Data(json.utf8))
+        for i in 0..<16 {
+            // Re-anchor at the current beat as Live does during playback.
+            let sample = json.replacingOccurrences(of: #""beat":2,"#, with: #""beat":"# + String(2.0 + Double(i) / 4) + ",")
+            let update = try JSONDecoder().decode(BeatAnchor.self, from: Data(sample.utf8))
+            XCTAssertEqual(update.hidPad(at: 1_010_000_000, offset: 10_000_000), PadBank.printedIndex(i))
+        }
+        XCTAssertEqual(clock.hidPad(at: 1_130_000_000, offset: 10_000_000), 13)
+        XCTAssertNil(clock.hidPad(at: 2_000_000_000, offset: 0))
+    }
+
     func testAllPadsAndDisconnect() {
         var bank = PadBank()
         for i in 0..<16 {

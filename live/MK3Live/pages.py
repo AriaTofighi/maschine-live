@@ -1,5 +1,6 @@
 """Live-thread controller pages. Bind every relative edit to its published target."""
 import time
+from .step import Steps
 from .session_pages import Keys, Launcher
 
 
@@ -16,10 +17,11 @@ def nudge(param, steps, fine=False):
 
 
 class Pages:
-    modes = ("Drum", "Mixer", "Device", "Session", "Keys")
+    modes = ("Drum", "Mixer", "Device", "Session", "Keys", "Step")
     layers = ("Volume", "Pan", "Send", "Mute", "Solo", "Arm")
 
     def __init__(self, highlight=None):
+        self.steps = Steps()
         self.launcher = Launcher()
         self.keys = Keys()
         self.highlight = highlight
@@ -115,6 +117,8 @@ class Pages:
 
     def snapshot(self, song):
         mode = self.mode
+        if mode == "Step":
+            return self.steps.snapshot(self, song)
         if mode == "Session":
             return self.launcher.snapshot(self, song)
         if mode == "Keys":
@@ -159,6 +163,8 @@ class Pages:
                 self.mode = mode
                 self.generation += 1
             return True
+        if self.mode == "Step":
+            return self.steps.apply(self, song, cmd)
         if self.mode == "Session":
             return self.launcher.apply(self, song, cmd)
         if self.mode == "Keys":

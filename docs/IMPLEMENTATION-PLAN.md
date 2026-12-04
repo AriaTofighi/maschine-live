@@ -36,7 +36,7 @@ These are focused engineering days for one Swift and Python developer with regul
 | 2 | Software implemented · hardware calibration pending | Calibrated Drum Rack, transport and hardware shortcuts | 0–1 | 4–7 |
 | 3 | Software implemented · Live/Pigments bench pending | Eight-track mixer, relative device controls and Pigments Rack | 2 | 4–7 |
 | 4 | Software implemented · Live launch and keyboard bench pending | Session launcher, Live highlight and scale keyboard | 2 | 3–5 |
-| 5 | Planned | MIDI clip editing and a beat-synchronized LED playhead | 2 and 4 | 5–8 |
+| 5 | Software implemented · Live edits and LED timing pending | MIDI clip editing and a beat-synchronized LED playhead | 2 and 4 | 5–8 |
 | 6 | Planned | Recovery tests, installer and personal release | 3–5 | 3–5 |
 | 7 | Planned | Live Places browser, auditioning, preset-loading trial and shortcuts | 6 | 5–9 |
 

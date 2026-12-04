@@ -1,13 +1,21 @@
 import AppKit
 import MK3Kit
 import PanelKit
+import PadKit
 
 final class PageControls: NSObject {
     unowned let host: Host
     private(set) var page: ControlPage?
     let chooser = NSPopUpButton()
-    var modes = ["Drum", "Mixer", "Device", "Session", "Keys"]
+    var modes = ["Drum", "Mixer", "Device", "Session", "Keys", "Step"]
     private var tokens = [Int: String]()
+    var clockOffset: Double?
+    private var anchor: BeatAnchor?
+    private var ledTimer: Timer?
+    private(set) var playhead: Int?
+    var selectHeld = false
+    var eraseHeld = false
+    var swingHeld = false
     private var controlPads = Set<Int>()
     private var touched = Set<Int>()
     private var remainder = Array(repeating: 0.0, count: 8)
@@ -26,6 +34,8 @@ final class PageControls: NSObject {
 
     func reset() {
         page = nil
+        clockOffset = nil
+        updateAnchor(nil)
         pendingMode = nil
         tokens.removeAll()
         touched.removeAll()
@@ -41,8 +51,29 @@ final class PageControls: NSObject {
             remainder = Array(repeating: 0, count: 8)
         }
         page = next
+        updateAnchor(next.mode == "Step" ? raw["clock"] as? [String: Any] : nil)
         if pendingMode == next.mode { pendingMode = nil }
         if pendingMode == nil { chooser.selectItem(withTitle: next.mode) }
+    }
+
+    private func updateAnchor(_ raw: [String: Any]?) {
+        if let raw, let json = try? JSONSerialization.data(withJSONObject: raw) {
+            anchor = try? JSONDecoder().decode(BeatAnchor.self, from: json)
+        } else { anchor = nil }
+        if anchor?.running == true && ledTimer == nil {
+            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.advance() }
+            RunLoop.main.add(timer, forMode: .common)
+            ledTimer = timer
+        } else if anchor?.running != true {
+            ledTimer?.invalidate()
+            ledTimer = nil
+        }
+        advance()
+    }
+
+    private func advance() {
+        let step = clockOffset.flatMap { anchor?.hidPad(at: DispatchTime.now().uptimeNanoseconds, offset: $0) }
+        if playhead != step { playhead = step; host.updateLEDs() }
     }
 
     @objc func choose() { select(chooser.titleOfSelectedItem ?? "Drum") }
@@ -64,7 +95,10 @@ final class PageControls: NSObject {
     }
 
     func button(_ button: MK3Button, down: Bool) -> Bool {
-        let modeButtons: [MK3Button: String] = [.padMode: "Drum", .mixer: "Mixer", .plugin: "Device", .scene: "Session", .keyboard: "Keys"]
+        let modeButtons: [MK3Button: String] = [.padMode: "Drum", .mixer: "Mixer", .plugin: "Device", .scene: "Session", .keyboard: "Keys", .step: "Step"]
+        if button == .select { selectHeld = down }
+        if button == .erase { eraseHeld = down }
+        if button == .swing { swingHeld = down }
         if let mode = modeButtons[button] {
             if down { select(mode) }
             return true
@@ -108,12 +142,14 @@ final class PageControls: NSObject {
             return true
         }
         if controlPads.contains(index) { return true }
-        guard pendingMode != nil || page?.mode == "Session" else { return false }
+        guard pendingMode != nil || ["Session", "Step"].contains(page?.mode ?? "") else { return false }
         if host.bank.isDown(index) {
             if pressure <= host.bank.release { _ = host.bank.sample(index, pressure: 0) }
         } else if pressure >= host.bank.press {
             controlPads.insert(index)
-            send("padDown", ["index": index, "fine": host.shiftHeld])
+            if page?.mode == "Step" && selectHeld {
+                send("pitch", ["index": Int(host.bank.notes[index])])
+            } else { send("padDown", ["index": index, "fine": host.shiftHeld, "erase": eraseHeld]) }
         }
         return true
     }
@@ -121,9 +157,12 @@ final class PageControls: NSObject {
     func resetPads() {
         for i in controlPads { send("padUp", ["index": i]) }
         controlPads.removeAll()
+        selectHeld = false
+        eraseHeld = false
+        swingHeld = false
     }
 
-    func axis(_ step: Int) { send("axis", ["axis": "horizontal", "delta": step]) }
+    func axis(_ step: Int) { send(swingHeld && page?.mode == "Step" ? "swing" : "axis", ["axis": "horizontal", "delta": step]) }
 
     func turn(_ index: Int, delta: Int, span: Int) -> Bool {
         guard let page, page.mode != "Drum" || pendingMode != nil else { return false }

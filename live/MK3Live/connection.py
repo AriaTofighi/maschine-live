@@ -93,6 +93,8 @@ class Connection(threading.Thread):
                     session = Session(sid)
                     send(dict(v=1, kind="ready", session=sid, proof=proof(key, "live|" + sid)))
                     self.active = session
+                elif msg.get("session") == session.id and msg.get("kind") == "ping":
+                    send(dict(v=1, kind="pong", session=session.id, start=msg["start"], ns=time.monotonic_ns()))
                 elif msg.get("session") == session.id and msg.get("kind") == "command":
                     session.commands.put_nowait((time.monotonic(), msg))
             if len(pending) > 8192:

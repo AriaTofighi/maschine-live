@@ -68,7 +68,7 @@ public final class MK3DisplayEngine {
     private let queue = DispatchQueue(label: "mk3kit.display", qos: .userInitiated)
     private var interface: IOUSBHostInterface?
     private var pipe: IOUSBHostPipe?
-    private var lastSent: [Int: [UInt8]] = [:]
+    private var lastSent: [Int: NSMutableData] = [:]
     private var wantsClaim = false
     private var retryScheduled = false
 
@@ -151,6 +151,11 @@ public final class MK3DisplayEngine {
         }
     }
 
+    /// Run on the main queue after previously submitted writes finish, including identical or skipped frames.
+    public func afterPendingTransfers(_ completion: @escaping () -> Void) {
+        queue.async { DispatchQueue.main.async(execute: completion) }
+    }
+
     /// Sends a `CGImage`, stretched to 480×272 and converted to RGB565.
     public func send(display: Int, image: CGImage, bigEndian: Bool = true, antialias: Bool = true) {
         send(display: display, pixels565: MK3DisplayProtocol.rgb565(from: image, bigEndian: bigEndian, antialias: antialias))
@@ -221,10 +226,20 @@ public final class MK3DisplayEngine {
 
     private func transmit(display: Int, pixels565: [UInt8]) {
         guard let pipe else { return }
-        if lastSent[display] == pixels565 { return }
-        lastSent[display] = pixels565
-        let packet = MK3DisplayProtocol.fullFrameTransfer(display: display, pixels565: pixels565)
-        let data = NSMutableData(data: packet)
+        let data: NSMutableData
+        if let previous = lastSent[display] {
+            let payload = previous.mutableBytes.advanced(by: 20)  // header + pixel-count command
+            let changed = pixels565.withUnsafeBytes { bytes -> Bool in
+                guard memcmp(payload, bytes.baseAddress!, bytes.count) != 0 else { return false }
+                memcpy(payload, bytes.baseAddress!, bytes.count)
+                return true
+            }
+            guard changed else { return }
+            data = previous
+        } else {
+            data = NSMutableData(data: MK3DisplayProtocol.fullFrameTransfer(display: display, pixels565: pixels565))
+            lastSent[display] = data
+        }
         do {
             try pipe.__sendIORequest(with: data, bytesTransferred: nil, completionTimeout: 3.0)
             let completed = DispatchTime.now().uptimeNanoseconds

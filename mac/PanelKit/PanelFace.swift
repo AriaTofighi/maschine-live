@@ -14,14 +14,36 @@ public enum PanelFace: Equatable {
     case drumDetail(pad: DrumLayout.Pad?, editTrack: String, tempo: Double, playing: Bool, volume: String, recordTarget: String)
     case marker(panel: Int, frame: Int)
 
-    public func render() -> CGContext {
-        let canvas = MK3DisplayProtocol.makeCanvas(antialias: true)
+    private static let fonts = NSCache<NSNumber, CTFont>()
+
+    private static func font(at size: CGFloat) -> CTFont {
+        let key = NSNumber(value: Double(size))
+        if let font = fonts.object(forKey: key) { return font }
+        let font = CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        fonts.setObject(font, forKey: key)
+        return font
+    }
+
+    public func rendersSame(as previous: PanelFace?) -> Bool {
+        if case let .controls(a, panel) = self, case let .controls(b, oldPanel) = previous,
+           panel == oldPanel {
+            let start = panel * 4
+            return a.mode == b.mode && a.title == b.title && a.footer == b.footer &&
+                a.columns == b.columns && a.pads == b.pads && a.lights == b.lights &&
+                (a.rows ?? []).dropFirst(start).prefix(4).elementsEqual((b.rows ?? []).dropFirst(start).prefix(4))
+        }
+        return self == previous
+    }
+
+    public func render(into canvas: CGContext = MK3DisplayProtocol.makeCanvas(antialias: true)) -> CGContext {
+        canvas.saveGState()
+        defer { canvas.restoreGState() }
         let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
         canvas.setFillColor(gray: 0.07, alpha: 1)
         canvas.fill(bounds)
         func draw(_ text: String, size: CGFloat, y: CGFloat, gray: CGFloat, x: CGFloat = 24, width: CGFloat = 432) {
             let attributes: [NSAttributedString.Key: Any] = [
-                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, size, nil),
+                NSAttributedString.Key(kCTFontAttributeName as String): Self.font(at: size),
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: gray, alpha: 1)
             ]
             func line(_ string: String) -> CTLine {

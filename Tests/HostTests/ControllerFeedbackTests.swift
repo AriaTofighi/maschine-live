@@ -1,0 +1,65 @@
+import AppKit
+import XCTest
+import MK3Kit
+import PanelKit
+@testable import MK3LiveHost
+
+final class ControllerFeedbackTests: XCTestCase {
+    private func page(_ mode: String, _ generation: Int) throws -> ControlPage {
+        let bytes = try JSONSerialization.data(withJSONObject: [
+            "mode": mode, "generation": generation, "lights": Array(repeating: "empty", count: 16)
+        ])
+        return try JSONDecoder().decode(ControlPage.self, from: bytes)
+    }
+
+    func testHeldKnobAcrossPageAndTrackChanges() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        let controls = host.controls
+        host.session = "test"
+        controls.receive(try page("Mixer", 1))
+        _ = controls.button(.knobTouch1, down: true)
+        XCTAssertTrue(controls.allowsHardwareTurn(0))
+        controls.select("Step")
+        controls.receive(try page("Step", 2))
+        XCTAssertFalse(controls.allowsHardwareTurn(0))
+        _ = controls.button(.knobTouch1, down: false)
+        _ = controls.button(.knobTouch1, down: true)
+        XCTAssertTrue(controls.allowsHardwareTurn(0))
+        controls.receive(try page("Drum", 3))
+        XCTAssertFalse(controls.allowsHardwareTurn(0))
+        _ = controls.button(.knobTouch1, down: false)
+        _ = controls.button(.knobTouch1, down: true)
+        host.gesture = "first track"
+        XCTAssertTrue(controls.allowsHardwareTurn(0))
+        host.gesture = nil  // Live invalidated the binding while the finger was down.
+        XCTAssertFalse(controls.allowsHardwareTurn(0))
+        _ = controls.button(.knobTouch1, down: false)
+        XCTAssertTrue(controls.allowsHardwareTurn(0))
+    }
+
+    func testSessionLightsFollowPressReleaseAndMode() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "test"
+        host.controls.receive(try page("Session", 1))
+        let idle = host.ledFrame()
+        XCTAssertEqual(idle.buttons[try XCTUnwrap(MK3Button.scene.whiteLEDAddr)-1], 63)
+        XCTAssertEqual(idle.padsStrip[25], MK3LEDFrame.indexed(.white, .dimFlash))
+        host.samplePad(0, pressure: 2048)
+        XCTAssertEqual(host.ledFrame().padsStrip[25], MK3LEDFrame.indexed(.white, .flash))
+        host.samplePad(0, pressure: 0)
+        XCTAssertEqual(host.ledFrame(), idle)
+    }
+
+    func testMeterChangeOnlyRedrawsItsMixerPanel() throws {
+        let json = #"{"mode":"Mixer","generation":7,"rows":[{"label":"A","value":"0"},{"label":"B","value":"0"},{"label":"C","value":"0"},{"label":"D","value":"0"},{"label":"E","value":"0"}]}"#
+        var page = try JSONDecoder().decode(ControlPage.self, from: Data(json.utf8))
+        XCTAssertFalse(page.applyMeters([1,2,3,4,5], generation: 6))
+        XCTAssertTrue(page.applyMeters([1,2,3,4,5], generation: 7))
+        let old = page
+        XCTAssertTrue(page.applyMeters([1,2,3,4,7], generation: 7))
+        XCTAssertTrue(PanelFace.controls(page, panel: 0).rendersSame(as: .controls(old, panel: 0)))
+        XCTAssertFalse(PanelFace.controls(page, panel: 1).rendersSame(as: .controls(old, panel: 1)))
+    }
+}

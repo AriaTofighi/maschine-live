@@ -227,6 +227,9 @@ The studio fixture builder produces four local Sets from installed stock templat
 
 ### Installed release
 
-Version 0.3 is installed in the personal Applications folder with its matching Remote Script in the active User Library. Code signing and a byte comparison of the installed Python sources passed. The final run passed 12 host, 32 MK3Kit and 15 Python tests. A clean temporary profile passed install, upgrade, rollback, removal and restoration. The existing Live 12 desktop bench session predates the install. The new pair takes effect after the host and Live relaunch.
+Version 0.3 was installed in the personal Applications folder with its matching Remote Script in the active User Library. Code signing and a byte comparison of the installed Python sources passed. The final run passed 12 host, 32 MK3Kit and 15 Python tests. A clean temporary profile passed install, upgrade, rollback, removal and restoration. The existing Live 12 desktop bench session predates the install. The new pair takes effect after the host and Live relaunch.
 
 Live’s file index recognized the three generated WAVs and the instrument Rack under **User Library → MK3 Studio Bench**. The host’s diagnostic export includes per-request worker and Live timing, the host clock offset and the last completed USB write on each panel. The selectable 20/25/30 fps bench and dynamic velocity modes await physical measurement.
+
+
+Version 0.3.1 addresses the hardware-readiness review. The host, MK3Kit and Python suites passed 17, 34 and 16 tests respectively. Coverage includes a 1.7-second stalled Live command, a burst larger than one worker drain batch, pad 0 appearing later in a chord, slow knob turns across a wrap, invalidated touches, meter generation checks, LED report bytes and reusable framebuffers. Physical input timing during AppKit interaction, visible LED brightness and sustained USB display throughput remain hardware acceptance checks.

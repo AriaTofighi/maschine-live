@@ -30,9 +30,7 @@ public final class MK3HIDEngine {
     public var onPadSample: ((Int, Int) -> Void)? {
         didSet { parser.onPadSample = onPadSample }
     }
-    public var onKnobDelta: ((Int, Int, Int) -> Void)? {
-        didSet { parser.onKnobDelta = onKnobDelta }
-    }
+    public var onKnobDelta: ((Int, Int, Int) -> Void)?
     public var onEvent: ((MK3Event) -> Void)?
     public var onConnected: ((Bool) -> Void)?
 
@@ -44,6 +42,7 @@ public final class MK3HIDEngine {
 
     private var manager: IOHIDManager?
     private var parser = MK3InputParser()
+    private var knobTurns: [(Int, Int, Int)] = []
     // IOKit keeps writing into this buffer, so it must outlive the whole registration
     // (allocated once for the engine's lifetime).
     private let reportBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 256)
@@ -172,7 +171,9 @@ public final class MK3HIDEngine {
         }
         parser = MK3InputParser()
         parser.onPadSample = onPadSample
-        parser.onKnobDelta = onKnobDelta
+        parser.onKnobDelta = { [weak self] index, delta, span in
+            self?.knobTurns.append((index, delta, span))
+        }
         lock.withLock {
             device = d
             lastFrame = nil
@@ -212,17 +213,19 @@ public final class MK3HIDEngine {
             MK3Log.info("HID report 0x\(String(format: "%02X", id)) 长度 \(bytes.count) 首帧 [\(head)]")
         }
         let events = parser.parse(reportID: id, bytes: bytes)
-        guard !events.isEmpty else { return }
+        // The HID manager runs on the main run loop. Bind a new touch or mode before its
+        // first turn and keep the original gesture alive through its final turn.
+        func isTouchRelease(_ event: MK3Event) -> Bool {
+            if case .button(let button, false) = event { return button.knobTouchIndex != nil }
+            return false
+        }
         if MK3Log.verbose {
-            for e in events { MK3Log.debug("HID 事件: \(e)") }
+            for event in events { MK3Log.debug("HID event: \(event)") }
         }
-        if Thread.isMainThread {
-            events.forEach { onEvent?($0) }
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                events.forEach { self?.onEvent?($0) }
-            }
-        }
+        for event in events where !isTouchRelease(event) { onEvent?(event) }
+        for (index, delta, span) in knobTurns { onKnobDelta?(index, delta, span) }
+        knobTurns.removeAll(keepingCapacity: true)
+        for event in events where isTouchRelease(event) { onEvent?(event) }
     }
 
     // MARK: LED output

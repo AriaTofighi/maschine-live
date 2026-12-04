@@ -69,7 +69,7 @@ class Steps:
         clip = self.clip
         create = eligible and slot is not None and not slot.has_clip
         state = dict(mode="Step", generation=pages.generation, title="Step · select a looping MIDI clip",
-                     footer="Button 1: Create clip" if create else "Select an editable MIDI Session clip")
+                     softKeys=[0] if create else [], footer="Button 1: Create clip" if create else "Select an editable MIDI Session clip")
         if not clip:
             return state
         width = self.durations[self.grid]

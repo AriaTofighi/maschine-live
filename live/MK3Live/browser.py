@@ -139,7 +139,7 @@ class Places:
         else:
             load = "D8 Load unavailable"
         return dict(mode="Browser", generation=pages.generation, title=str(item.name)[:48] if item else "Empty folder",
-                    rows=rows, footer=load, preview=self.status or "4D: browse · Push: open · D7: cancel preview",
+                    rows=rows, softKeys=([6, 7] if self.target else [6]), footer=load, preview=self.status or "4D: browse · Push: open · D7: cancel preview",
                     localFile=str(path)[:2048] if sample else None)
 
     def apply(self, pages, song, cmd):

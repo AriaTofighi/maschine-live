@@ -56,8 +56,9 @@ final class PageControls: NSObject {
     var recordHeld = false
     var eraseHeld = false
     var swingHeld = false
-    private var controlPads = Set<Int>()
+    private(set) var controlPads = Set<Int>()
     private var touched = Set<Int>()
+    private var blockedTouches = Set<Int>()
     private var remainder = Array(repeating: 0.0, count: 8)
     private var pendingMode: String?
     private var lastHeartbeat = 0.0
@@ -80,29 +81,32 @@ final class PageControls: NSObject {
         updateAnchor(nil)
         pendingMode = nil
         tokens.removeAll()
-        touched.removeAll()
+        blockedTouches = touched
         remainder = Array(repeating: 0, count: 8)
         chooser.selectItem(withTitle: "Drum")
     }
 
-    func receive(_ raw: Any?) {
-        guard let raw = raw as? [String: Any], let json = try? JSONSerialization.data(withJSONObject: raw),
-              let next = try? JSONDecoder().decode(ControlPage.self, from: json) else { return }
+    var waitingForMode: Bool { pendingMode != nil }
+
+    func applyMeters(_ levels: [Int], generation: Int) -> Bool {
+        page?.applyMeters(levels, generation: generation) == true
+    }
+
+    func receive(_ next: ControlPage) {
         if page?.generation != next.generation || page?.mode != next.mode {
+            blockedTouches = touched
             tokens.removeAll()
             remainder = Array(repeating: 0, count: 8)
         }
         page = next
         selectFile(next.mode == "Browser" ? next.localFile : nil)
-        updateAnchor(next.mode == "Step" ? raw["clock"] as? [String: Any] : nil)
+        updateAnchor(next.mode == "Step" ? next.clock : nil)
         if pendingMode == next.mode { pendingMode = nil }
         if pendingMode == nil { chooser.selectItem(withTitle: next.mode) }
     }
 
-    private func updateAnchor(_ raw: [String: Any]?) {
-        if let raw, let json = try? JSONSerialization.data(withJSONObject: raw) {
-            anchor = try? JSONDecoder().decode(BeatAnchor.self, from: json)
-        } else { anchor = nil }
+    private func updateAnchor(_ next: BeatAnchor?) {
+        anchor = next
         if anchor?.running == true && ledTimer == nil {
             let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.advance() }
             RunLoop.main.add(timer, forMode: .common)
@@ -137,9 +141,12 @@ final class PageControls: NSObject {
         host.bridge?.command("page." + action, session: host.session, fields: command)
     }
 
+    static let modeButtons: [MK3Button: String] = [.padMode: "Drum", .mixer: "Mixer", .plugin: "Device", .scene: "Session",
+                                                   .keyboard: "Keys", .step: "Step", .browser: "Browser"]
+
     func button(_ button: MK3Button, down: Bool) -> Bool {
         if down && mapped(button.identifier) { return true }
-        let modeButtons: [MK3Button: String] = [.padMode: "Drum", .mixer: "Mixer", .plugin: "Device", .scene: "Session", .keyboard: "Keys", .step: "Step", .browser: "Browser"]
+        defer { if [.select, .erase, .swing, .rec].contains(button) { host.updateLEDs() } }
         if button == .rec && page?.mode == "Session" {
             recordHeld = down
             return true
@@ -147,25 +154,29 @@ final class PageControls: NSObject {
         if button == .select { selectHeld = down }
         if button == .erase { eraseHeld = down }
         if button == .swing { swingHeld = down }
-        if let mode = modeButtons[button] {
+        if let mode = Self.modeButtons[button] {
             if down { select(mode) }
             return true
         }
-        guard let page, page.mode != "Drum" || pendingMode != nil else { return false }
         if let i = button.knobTouchIndex {
-            guard page.mode == "Mixer" || page.mode == "Device" else { return true }
             if down {
                 touched.insert(i)
+                if pendingMode != nil { blockedTouches.insert(i) }
+            } else {
+                touched.remove(i)
+                blockedTouches.remove(i)
+                remainder[i] = 0
+                if let token = tokens.removeValue(forKey: i) { send("release", ["gesture": token, "index": i]) }
+            }
+            guard let page, page.mode != "Drum" || pendingMode != nil else { return false }
+            if down && pendingMode == nil && ["Mixer", "Device"].contains(page.mode) {
                 let token = UUID().uuidString
                 tokens[i] = token
                 send("touch", ["gesture": token, "index": i])
-            } else {
-                if let token = tokens.removeValue(forKey: i) { send("release", ["gesture": token, "index": i]) }
-                touched.remove(i)
-                remainder[i] = 0
             }
             return true
         }
+        guard let page, page.mode != "Drum" || pendingMode != nil else { return false }
         if let i = button.displayButtonIndex {
             if down { send("soft", ["index": i]) }
             return true
@@ -185,6 +196,7 @@ final class PageControls: NSObject {
 
     func pad(_ index: Int, pressure: Int) -> Bool {
         if pressure <= host.bank.release && controlPads.remove(index) != nil {
+            host.schedulePadFeedback()
             send("padUp", ["index": index])
             return true
         }
@@ -197,6 +209,7 @@ final class PageControls: NSObject {
             if pressure <= host.bank.release { _ = host.bank.sample(index, pressure: 0) }
         } else if pressure >= host.bank.press {
             controlPads.insert(index)
+            host.schedulePadFeedback()
             if page?.mode == "Step" && selectHeld {
                 send("pitch", ["index": Int(host.bank.notes[index])])
             } else { send("padDown", ["index": index, "fine": host.shiftHeld, "record": recordHeld, "erase": eraseHeld]) }
@@ -215,11 +228,21 @@ final class PageControls: NSObject {
 
     func axis(_ step: Int) { send(swingHeld && page?.mode == "Step" ? "swing" : "axis", ["axis": "horizontal", "delta": step]) }
 
+    func allowsHardwareTurn(_ index: Int) -> Bool {
+        guard pendingMode == nil, !blockedTouches.contains(index) else { return false }
+        guard touched.contains(index) else { return true }
+        switch page?.mode ?? "Drum" {
+        case "Drum": return index != 0 || host.gesture != nil
+        case "Mixer", "Device": return tokens[index] != nil
+        default: return true
+        }
+    }
+
     func turn(_ index: Int, delta: Int, span: Int) -> Bool {
-        guard let page, page.mode != "Drum" || pendingMode != nil else { return false }
+        guard allowsHardwareTurn(index) else { return true }
+        guard let page, page.mode != "Drum" else { return false }
         guard ["Mixer", "Device", "Step"].contains(page.mode) else { return true }
-        guard pendingMode == nil, remainder.indices.contains(index), span > 0,
-              !touched.contains(index) || tokens[index] != nil else { return true }
+        guard remainder.indices.contains(index), span > 0 else { return true }
         remainder[index] += Double(delta) * 127 / Double(span)
         let steps = Int(remainder[index])
         if steps != 0 {
@@ -235,7 +258,13 @@ final class PageControls: NSObject {
         for (i, token) in tokens { send("held", ["index": i, "gesture": token]) }
     }
 
+    func resetHardwareTouches() {
+        touched.removeAll()
+        blockedTouches.removeAll()
+    }
+
     func cancelTouches() {
+        blockedTouches = touched
         for (i, token) in tokens { send("release", ["index": i, "gesture": token]) }
         tokens.removeAll()
         remainder = Array(repeating: 0, count: 8)
@@ -292,6 +321,7 @@ final class PageControls: NSObject {
     @objc private func modifier(_ sender: NSButton) {
         guard !host.inputStarted else { sender.state = .off; return }
         let on = sender.state == .on
+        defer { host.updateLEDs() }
         switch sender.tag {
         case 0: host.shiftHeld = on
         case 1: selectHeld = on

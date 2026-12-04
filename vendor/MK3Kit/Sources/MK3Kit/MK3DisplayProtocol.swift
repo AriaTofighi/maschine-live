@@ -38,6 +38,11 @@ public enum MK3DisplayProtocol {
     /// look scrambled, switch to the other order.
     public static func rgba8888ToRGB565(_ rgba: UnsafePointer<UInt8>, pixelCount: Int, bigEndian: Bool) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: pixelCount * 2)
+        convert(rgba, pixelCount: pixelCount, bigEndian: bigEndian, into: &out)
+        return out
+    }
+
+    private static func convert(_ rgba: UnsafePointer<UInt8>, pixelCount: Int, bigEndian: Bool, into out: inout [UInt8]) {
         out.withUnsafeMutableBufferPointer { buf in
             for i in 0..<pixelCount {
                 let r = Int(rgba[i * 4])
@@ -53,7 +58,6 @@ public enum MK3DisplayProtocol {
                 }
             }
         }
-        return out
     }
 
     // MARK: CoreGraphics helpers
@@ -77,10 +81,17 @@ public enum MK3DisplayProtocol {
 
     /// Reads the RGB565 pixel stream from a canvas created by `makeCanvas()`.
     public static func rgb565(from canvas: CGContext, bigEndian: Bool = true) -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: payloadBytes)
+        rgb565(from: canvas, bigEndian: bigEndian, into: &pixels)
+        return pixels
+    }
+
+    public static func rgb565(from canvas: CGContext, bigEndian: Bool = true, into pixels: inout [UInt8]) {
+        precondition(pixels.count == payloadBytes)
         precondition(canvas.width == width && canvas.height == height && canvas.bytesPerRow == width * 4,
                      "MK3DisplayProtocol: 画布必须由 makeCanvas() 创建")
         let data = canvas.data!.assumingMemoryBound(to: UInt8.self)
-        return rgba8888ToRGB565(data, pixelCount: pixelCount, bigEndian: bigEndian)
+        convert(data, pixelCount: pixelCount, bigEndian: bigEndian, into: &pixels)
     }
 
     /// Converts any `CGImage` to 480×272 RGB565, stretching it to fill the screen.

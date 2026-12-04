@@ -56,7 +56,7 @@ class Connection(threading.Thread):
 
     def exchange(self, sock, key):
         def send(msg):
-            sock.sendall(json.dumps(msg, separators=(",", ":")).encode() + b"\n")
+            sock.sendall(json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
 
         nonce = str(uuid.uuid4())
         send(dict(v=1, kind="hello", nonce=nonce))

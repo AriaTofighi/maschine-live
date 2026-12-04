@@ -17,6 +17,16 @@ final class Host: NSObject, NSApplicationDelegate {
     let liveStatus = NSTextField(wrappingLabelWithString: "Waiting for Live")
     let panels = MK3DisplayEngine()
     var bank = PadBank()
+    let velocityChoice = NSPopUpButton()
+    var velocityMode = VelocityMode.fixed
+    private var peaks = [Int: (pressure: Int, deadline: UInt64, timer: DispatchWorkItem)]()
+    private var shiftHeld = false
+    private var nextLayout: DrumLayout?
+    private var layout: DrumLayout?
+    private var lastPad: Int?
+    private var selectedTrack = ""
+    private var tempo = 0.0
+    private var volume = ""
     var midi: PerformancePort?
     let status = NSTextField(wrappingLabelWithString: "Hardware input is off.")
     let screens = NSTextField(wrappingLabelWithString: "Displays released")
@@ -39,6 +49,9 @@ final class Host: NSObject, NSApplicationDelegate {
         NSButton(title: "Volume −", target: self, action: #selector(lowerVolume)),
         NSButton(title: "Volume +", target: self, action: #selector(raiseVolume))
     ]
+    private lazy var sessionRecord = NSButton(title: "Session Record", target: self, action: #selector(recordSlot))
+    private lazy var previousBank = NSButton(title: "Previous bank", target: self, action: #selector(bankDown))
+    private lazy var nextBank = NSButton(title: "Next bank", target: self, action: #selector(bankUp))
     private let ledQueue = DispatchQueue(label: "mk3live.led")
     private let renderQueue = DispatchQueue(label: "mk3live.render")
     let previews = [NSImageView(), NSImageView()]
@@ -80,6 +93,9 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.residual = 0
                 self.session = id
                 self.livePlaying = false
+                self.selectedTrack = ""
+                self.nextLayout = nil
+                self.applyLayout()
                 self.liveStatus.stringValue = id == nil ? "Waiting for Live" : "Live connected"
                 self.liveFaces = Array(repeating: .waiting(id == nil ? "Waiting for Live" : "Waiting for state"), count: 2)
                 self.updateDesktopControls()
@@ -106,7 +122,13 @@ final class Host: NSObject, NSApplicationDelegate {
         stack.addArrangedSubview(previewRow)
         for view in [route, liveStatus, status, screens, events] { stack.addArrangedSubview(view) }
         hitButton.toolTip = "Send MIDI note 36 at velocity 100 for 100 ms."
-        stack.addArrangedSubview(NSStackView(views: [hitButton] + liveButtons))
+        let panic = NSButton(title: "Panic", target: self, action: #selector(panicNotes))
+        stack.addArrangedSubview(NSStackView(views: [hitButton] + liveButtons + [panic]))
+        velocityChoice.addItems(withTitles: ["Fixed velocity", "First contact", "Peak · 2 ms", "Peak · 4 ms"])
+        velocityChoice.target = self
+        velocityChoice.action = #selector(changeVelocity)
+        stack.addArrangedSubview(NSStackView(views: [previousBank, nextBank, velocityChoice]))
+        stack.addArrangedSubview(sessionRecord)
         updateDesktopControls()
         panelMode.selectedSegment = 2
         stack.addArrangedSubview(panelMode)
@@ -132,6 +154,8 @@ final class Host: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         refreshPanels()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep),
+            name: NSWorkspace.willSleepNotification, object: nil)
         hid.onPadSample = { [weak self] pad, pressure in
             guard let self else { return }
             self.record("pad", pad, pressure)
@@ -152,6 +176,16 @@ final class Host: NSObject, NSApplicationDelegate {
         hid.onEvent = { [weak self] event in
             switch event {
             case .button(let button, let down):
+                if down && button == .fixedVel {
+                    guard let self else { return }
+                    self.velocityChoice.selectItem(at: self.velocityMode == .fixed ? 1 : 0)
+                    self.changeVelocity()
+                }
+                if button == .shift { self?.shiftHeld = down }
+                if down && button == .rec { self?.recordSlot() }
+                if down && button == .arrowLeft { self?.bankDown() }
+                if down && button == .arrowRight { self?.bankUp() }
+                if down && button == .tap { self?.liveAction("transport.tap") }
                 if button == .knobTouch1 {
                     if down, self?.session != nil, self?.generation != 0 {
                         self?.gesture = UUID().uuidString
@@ -244,24 +278,140 @@ final class Host: NSObject, NSApplicationDelegate {
             residual = 0
             generation = next
         }
-        let volume = msg["volume"] as? String ?? ""
-        liveFaces = [.track(name: name, tempo: bpm), .transport(playing: playing, volume: volume)]
+        selectedTrack = name
+        tempo = bpm
         livePlaying = playing
-        liveStatus.stringValue = String(format: "%@ · %.1f BPM · %@", name, bpm, playing ? "Playing" : "Stopped")
+        volume = msg["volume"] as? String ?? ""
+        if let data = msg["drums"] as? [String: Any],
+           let json = try? JSONSerialization.data(withJSONObject: data) {
+            nextLayout = try? JSONDecoder().decode(DrumLayout.self, from: json)
+        } else { nextLayout = nil }
+        applyLayout()
         updateDesktopControls()
+        updateLiveFaces()
         updateLEDs()
+    }
+
+    private func applyLayout() {
+        guard nextLayout != layout else { return }
+        let notes = nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note)
+        let rebind = notes != bank.notes || nextLayout?.target != layout?.target
+        if rebind && (!bank.held.isEmpty || !peaks.isEmpty) { return }
+        if rebind { lastPad = nil }
+        bank.setNotes(notes)
+        if nextLayout?.pads.first(where: \.selected)?.note != layout?.pads.first(where: \.selected)?.note {
+            lastPad = nil
+        }
+        layout = nextLayout
+        hitButton.toolTip = "Send MIDI note \(notes[12]) at velocity 100 for 100 ms."
+    }
+
+    private func updateLiveFaces() {
+        guard session != nil, !selectedTrack.isEmpty else { return }
+        var summary = String(format: "%@ · %.1f BPM · %@", selectedTrack, tempo, livePlaying ? "Playing" : "Stopped")
+        if let layout, !layout.target.isEmpty {
+            let pad = layout.hasRack ? lastPad.map { layout.pads[PadBank.printedIndex($0)] }
+                ?? layout.pads.first(where: \.selected) ?? layout.pads[0] : nil
+            let left = layout.hasRack ? PanelFace.drums(layout) : .track(name: selectedTrack, tempo: tempo)
+            let label = layout.record == "finish" ? "Finish" : "Session Record"
+            let destination = layout.scene.map { "\(label) · \(layout.target) · Scene \($0)" } ?? ""
+            liveFaces = [left, .drumDetail(pad: pad, editTrack: selectedTrack, tempo: tempo,
+                                          playing: livePlaying, volume: volume, recordTarget: destination)]
+        } else {
+            liveFaces = [.track(name: selectedTrack, tempo: tempo), .transport(playing: livePlaying, volume: volume)]
+        }
+        if let target = nextLayout?.target, !target.isEmpty && target != selectedTrack { summary += " · Pads: " + target }
+        if let status = nextLayout?.status, !status.isEmpty { summary += " · " + status }
+        if nextLayout != layout { summary += " · Release pads to switch bank" }
+        liveStatus.stringValue = summary
         refreshPanels()
     }
 
-    private func samplePad(_ pad: Int, pressure: Int) {
-        if let note = bank.sample(pad, pressure: pressure) {
-            send(note)
+    @objc private func changeVelocity() {
+        for pad in Array(peaks.keys) { finishPeak(pad) }
+        velocityMode = VelocityMode(rawValue: velocityChoice.indexOfSelectedItem) ?? .fixed
+    }
+
+    private func finishPeak(_ pad: Int) {
+        guard let peak = peaks.removeValue(forKey: pad) else { return }
+        peak.timer.cancel()
+        emitPad(pad, pressure: peak.pressure, shift: false)
+    }
+
+    func samplePad(_ pad: Int, pressure: Int) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        if let peak = peaks[pad] {
+            if now < peak.deadline && pressure > bank.release {
+                peaks[pad]?.pressure = max(pressure, peak.pressure)
+                return
+            }
+            finishPeak(pad)
+        }
+        let shortcut = shiftHeld && (pad == 12 || pad == 13)
+        if velocityMode.windowMS > 0 && pressure >= bank.press && !bank.isDown(pad) && !shortcut {
+            let timer = DispatchWorkItem { [weak self] in self?.finishPeak(pad) }
+            let deadline = now + UInt64(velocityMode.windowMS) * 1_000_000
+            peaks[pad] = (pressure, deadline, timer)
+            DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: deadline), execute: timer)
+            return
+        }
+        emitPad(pad, pressure: pressure, shift: shiftHeld)
+    }
+
+    private func discardPeaks() {
+        bank.suppressUntilRelease(Array(peaks.keys))
+        for peak in peaks.values { peak.timer.cancel() }
+        peaks.removeAll()
+    }
+
+    private func emitPad(_ pad: Int, pressure: Int, shift: Bool) {
+        let wasHeld = bank.held.contains(pad)
+        switch bank.input(pad, pressure: pressure, shift: shift, velocity: velocityMode.velocity(peak: pressure, threshold: bank.press)) {
+        case .midi(let message): send(message)
+        case .undo: liveAction("edit.undo")
+        case .redo: liveAction("edit.redo")
+        case nil: break
+        }
+        let held = bank.held.contains(pad)
+        if held != wasHeld {
+            if held { lastPad = pad }
+            applyLayout()
+            updateDesktopControls()
+            updateLiveFaces()
             updateLEDs()
         }
     }
 
+    private func liveAction(_ action: String) {
+        bridge?.command(action, session: session, fields: [:])
+    }
+
+    @objc private func willSleep() {
+        shiftHeld = false
+        endTouch()
+        panicNotes()
+    }
+
+    @objc private func panicNotes() {
+        finishDesktopHit()
+        discardPeaks()
+        for message in bank.releaseAll(waitForRelease: true) { send(message) }
+        applyLayout()
+        updateDesktopControls()
+        updateLiveFaces()
+        updateLEDs()
+    }
+
     func updateDesktopControls() {
         hitButton.isEnabled = !inputStarted && midi != nil && desktopRelease == nil
+        let bound = session != nil && layout == nextLayout
+        previousBank.isEnabled = bound && layout?.hasRack == true && bank.held.isEmpty && peaks.isEmpty
+        nextBank.isEnabled = previousBank.isEnabled
+        sessionRecord.isEnabled = bound && (layout?.record == "start" || layout?.record == "finish")
+        if let layout, let scene = layout.scene, scene > 0 {
+            let label = layout.record == "finish" ? "Finish recording" : "Session Record"
+            sessionRecord.title = "\(label) · \(layout.target.prefix(20)) · Scene \(scene)"
+        } else { sessionRecord.title = "Session Record" }
         for button in liveButtons {
             button.isEnabled = !inputStarted && session != nil && generation > 0
         }
@@ -283,6 +433,24 @@ final class Host: NSObject, NSApplicationDelegate {
         desktopRelease = nil
         samplePad(12, pressure: 0)
         updateDesktopControls()
+    }
+
+    @objc private func recordSlot() {
+        guard sessionRecord.isEnabled, let action = layout?.record else { return }
+        drumCommand("drum.record." + action)
+    }
+
+    @objc private func bankUp() {
+        if nextBank.isEnabled { drumCommand("drum.bank", delta: 1) }
+    }
+
+    @objc private func bankDown() {
+        if previousBank.isEnabled { drumCommand("drum.bank", delta: -1) }
+    }
+
+    private func drumCommand(_ action: String, delta: Int = 0) {
+        guard let binding = layout?.generation else { return }
+        bridge?.command(action, session: session, fields: ["generation": binding, "delta": delta])
     }
 
     private func sendTransport(playing: Bool) {
@@ -307,7 +475,12 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func releaseNotes() {
+        shiftHeld = false
+        discardPeaks()
         for message in bank.releaseAll() { send(message) }
+        applyLayout()
+        updateDesktopControls()
+        updateLiveFaces()
     }
 
     func updateLEDs() {
@@ -317,7 +490,13 @@ final class Host: NSObject, NSApplicationDelegate {
         ledPending = true
         var lights = MK3LEDFrame()
         for i in 0..<16 {
-            lights.setPad(i, color: bank.held.contains(i) ? .white : .blue, brightness: bank.held.contains(i) ? .flash : .dimFlash)
+            if bank.held.contains(i) {
+                lights.setPad(i, color: .white, brightness: .flash)
+            } else if let layout, layout.hasRack {
+                let pad = layout.pads[PadBank.printedIndex(i)]
+                lights.setPad(i, color: pad.occupied ? .drumColor(pad.color) : .off,
+                              brightness: !pad.occupied || pad.muted ? .dim : .bright)
+            } else { lights.setPad(i, color: .blue, brightness: .dimFlash) }
         }
         lights.setWhiteButton(.play, brightness: livePlaying ? 63 : 0)
         let value = lights
@@ -431,6 +610,7 @@ final class Host: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ note: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         bridge?.stop()
         timer?.invalidate()
         stopInput()

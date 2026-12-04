@@ -1,0 +1,104 @@
+"""Read and revalidate the MK3 performance route on Live's control-surface thread."""
+
+
+def performance_route(song):
+    armed, monitors = [], []
+    for track in song.tracks:
+        if not track.has_midi_input or not track.can_be_armed:
+            continue
+        if track.input_routing_type.display_name not in ("MK3 Performance", "All Ins"):
+            continue
+        if track.input_routing_channel.display_name not in ("All Channels", "Ch. 1", "1"):
+            continue
+        if track.arm:
+            armed.append(track)
+        elif track.current_monitoring_state == 0:
+            monitors.append(track)
+    notices = []
+    if monitors:
+        more = " +%d" % (len(monitors) - 1) if len(monitors) > 1 else ""
+        notices.append("Monitor In: " + str(monitors[0].name)[:32] + more)
+    if len(armed) != 1:
+        notices.insert(0, "%d armed MK3 tracks" % len(armed))
+        return None, notices
+    track = armed[0]
+    if track.current_monitoring_state == 2:
+        notices.insert(0, "Recording only")
+    return track, notices
+
+
+def visible_rack(devices):
+    for device in devices:
+        if device.can_have_drum_pads and len(device.visible_drum_pads) == 16:
+            return device
+        if device.can_have_chains:
+            for chain in device.chains:
+                nested = visible_rack(chain.devices)
+                if nested is not None:
+                    return nested
+    return None
+
+
+class DrumControls:
+    def __init__(self):
+        self.binding = None
+        self.generation = 0
+
+    def snapshot(self, song):
+        track, notices = performance_route(song)
+        rack = slot = clip = None
+        pads = []
+        scene_number = 0
+        record = ""
+        if track is not None:
+            rack = visible_rack(track.devices)
+            if rack is None:
+                notices.insert(0, "Fixed bank · no visible Drum Rack")
+            else:
+                selected = rack.view.selected_drum_pad
+                for pad in sorted(rack.visible_drum_pads, key=lambda p: p.note):
+                    chains = pad.chains
+                    pads.append(dict(note=int(pad.note), name=str(pad.name)[:32],
+                                     occupied=bool(chains), selected=pad == selected,
+                                     muted=bool(pad.mute), solo=bool(pad.solo),
+                                     color=int(chains[0].color if chains else track.color)))
+            scenes = list(song.scenes)
+            if song.view.selected_scene in scenes:
+                index = scenes.index(song.view.selected_scene)
+                scene_number = index + 1
+                slot = track.clip_slots[index]
+                clip = slot.clip if slot.has_clip else None
+                if not track.is_frozen and not slot.is_triggered:
+                    if clip is None:
+                        record = "start"
+                    elif clip.is_recording:
+                        record = "finish"
+        binding = (track, rack, slot, clip, record, tuple(p["note"] for p in pads))
+        if binding != self.binding:
+            self.binding = binding
+            self.generation += 1
+        return dict(target=str(track.name)[:48] if track is not None else "",
+                    status=" · ".join(notices), pads=pads, scene=scene_number,
+                    record=record, generation=self.generation)
+
+    def apply(self, cmd, song):
+        # A mouse edit can have arrived since the last snapshot was sent.
+        state = self.snapshot(song)
+        if cmd.get("generation") != self.generation:
+            return False
+        _, rack, slot, clip, _, _ = self.binding
+        action = cmd.get("action")
+        if action == "drum.bank" and rack is not None:
+            step = cmd.get("delta")
+            if type(step) is not int or step not in (-1, 1):
+                return False
+            view = rack.view
+            view.drum_pads_scroll_position = max(0, min(28, view.drum_pads_scroll_position + 4 * step))
+            return True
+        if action == "drum.record.start" and state["record"] == "start":
+            slot.fire()
+            return True
+        if action == "drum.record.finish" and state["record"] == "finish":
+            slot.fire()
+            return True
+        return False

@@ -3,6 +3,23 @@ import MK3Kit
 import PadKit
 
 final class InputTests: XCTestCase {
+    func testShortcutConsumptionAndSharedNoteOwnership() {
+        var bank = PadBank()
+        XCTAssertEqual(bank.input(12, pressure: 1400, shift: true), .undo)
+        XCTAssertNil(bank.input(12, pressure: 2000, shift: false))
+        XCTAssertNil(bank.sample(12, pressure: 0))
+        bank.setNotes(Array(repeating: 42, count: 16))
+        XCTAssertEqual(bank.sample(12, pressure: 300), [0x90, 42, 100])
+        XCTAssertNil(bank.sample(13, pressure: 300))
+        bank.setNotes(Array(repeating: 68, count: 16))
+        XCTAssertNil(bank.sample(12, pressure: 0))
+        XCTAssertEqual(bank.releaseAll(waitForRelease: true), [[0x80, 42, 0]])
+        XCTAssertNil(bank.sample(13, pressure: 2000))
+        XCTAssertNil(bank.sample(13, pressure: 0))
+        XCTAssertEqual(bank.sample(13, pressure: 300), [0x90, 68, 100])
+        XCTAssertEqual(VelocityMode.peak2ms.velocity(peak: 4095, threshold: 256), 127)
+    }
+
     func testAllPadsAndDisconnect() {
         var bank = PadBank()
         for i in 0..<16 {

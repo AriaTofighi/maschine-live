@@ -1,12 +1,15 @@
 import CoreText
 import Foundation
 import MK3Kit
+import PadKit
 
 /// Content of one panel. The desktop preview and USB encoding share a canvas.
 public enum PanelFace: Equatable {
     case waiting(String)
     case track(name: String, tempo: Double)
     case transport(playing: Bool, volume: String)
+    case drums(DrumLayout)
+    case drumDetail(pad: DrumLayout.Pad?, editTrack: String, tempo: Double, playing: Bool, volume: String, recordTarget: String)
     case marker(panel: Int, frame: Int)
 
     public func render() -> CGContext {
@@ -37,6 +40,38 @@ public enum PanelFace: Equatable {
             (label, value, detail) = ("SELECTED TRACK", name, String(format: "%.1f BPM", tempo))
         case let .transport(playing, volume):
             (label, value, detail) = ("TRANSPORT", playing ? "Playing" : "Stopped", "Track volume   " + volume)
+        case let .drums(layout):
+            draw(layout.target, size: 23, y: 237, gray: 1, x: 8)
+            for (index, pad) in layout.pads.prefix(16).enumerated() {
+                let x = CGFloat((index % 4) * 120 + 3)
+                let y = CGFloat((index / 4) * 57 + 3)
+                let box = CGRect(x: x, y: y, width: 114, height: 52)
+                canvas.setFillColor(gray: pad.occupied ? 0.19 : 0.1, alpha: 1)
+                canvas.fill(box)
+                if pad.selected {
+                    canvas.setStrokeColor(gray: 1, alpha: 1)
+                    canvas.stroke(box.insetBy(dx: 1, dy: 1), width: 2)
+                }
+                if pad.occupied {
+                    let rgb = pad.color
+                    canvas.setFillColor(red: CGFloat((rgb >> 16) & 255) / 255,
+                                        green: CGFloat((rgb >> 8) & 255) / 255,
+                                        blue: CGFloat(rgb & 255) / 255, alpha: 1)
+                    canvas.fill(CGRect(x: x + 4, y: y + 4, width: 4, height: 44))
+                }
+                let flags = (pad.muted ? "  M" : "") + (pad.solo ? "  S" : "")
+                draw("\(index + 1) · \(pad.note)" + flags, size: 14, y: y + 31, gray: 0.8, x: x + 12, width: 98)
+                draw(pad.occupied ? pad.name : "Empty", size: 16, y: y + 8, gray: 1, x: x + 12, width: 98)
+            }
+            return canvas
+        case let .drumDetail(pad, editTrack, tempo, playing, volume, recordTarget):
+            draw(pad.map { "MIDI note \($0.note)" } ?? "MIDI", size: 20, y: 235, gray: 0.8)
+            draw(pad.map { $0.occupied ? $0.name : "Empty" } ?? "Fixed bank", size: 38, y: 183, gray: 1)
+            draw(String(format: "%.1f BPM · %@", tempo, playing ? "Playing" : "Stopped"),
+                 size: 26, y: 124, gray: 0.9)
+            draw("Edit: " + editTrack + " · " + volume, size: 22, y: 73, gray: 0.8)
+            draw(recordTarget, size: 20, y: 23, gray: 0.9)
+            return canvas
         case let .marker(panel, frame):
             canvas.setFillColor(red: panel == 0 ? 0.4 : 0, green: 0.1, blue: panel == 1 ? 0.5 : 0, alpha: 1)
             canvas.fill(bounds)

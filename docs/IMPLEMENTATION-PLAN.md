@@ -18,6 +18,7 @@ Use the M5 MacBook Air and Live 12 Suite described in the brief as the target. R
 - [x] Added desktop previews driven by the same two 480 × 272 canvases as USB. The renderer regression covers track selection, tempo, transport and volume and compares the preview images with the outbound RGB565 pixels. The host, vendored SDK and Python suites passed (39 tests total).
 - [x] Instrumented callback duration and command queue wait in the Remote Script. The simulated Live round trip checks that Play and Stop each produce a timing sample.
 - [x] Added desktop controls for pad 1, transport and selected-track volume. Ten desktop button presses produced ten matched note-on/off pairs at an independent CoreMIDI receiver. Play, volume up/down and Stop passed through the host and production script worker against a simulated Song. [Desktop bench](../README.md#test-with-live-before-connecting-the-mk3)
+- [x] Phase 2 software supports the armed Rack grid, selected-scene recording, bank navigation, tapped tempo, Undo/Redo, matched releases and Panic. First-contact and 2/4 ms peak modes use provisional linear velocity mapping. Replayed input and simulated Live tests cover shared pitches, shortcut consumption, ambiguous routing and scene changes.
 - [ ] **Next with the MK3:** Record firmware and USB connection details. Start input in the signed app, capture soft and hard strikes and releases on all 16 pads, and turn an encoder through multiple wraps in both directions. Export the TSV and record its location and any missed events here. [Bench controls](../README.md#hardware-bench)
 - [ ] Complete Phase 0 on hardware. Measure the left, right and combined panel rates, check visible LEDs and screens, run three cable reconnects, and capture continuous audio through ten display claim/release cycles. Record the measured results and NI handback behavior.
 - [x] **Real Live recording, 2026-12-03.** MK3Live was selected with both script ports set to None. The armed 808 Core Kit track received MK3 Performance with Monitor Auto. Inspection of the saved Session clip found exactly ten notes from ten desktop hits, all pitch 36, velocity 100, with lengths of 0.201–0.203 beats at 120 BPM. The track peak meter showed −12.7 dB. The local Set is in `dist/MK3 Desktop Bench Project/MK3 Desktop Bench.als`.
@@ -32,7 +33,7 @@ These are focused engineering days for one Swift and Python developer with regul
 | --- | --- | --- | --- | --- |
 | 0 | Active · hardware checks pending | Pinned SDK, input traces, display and audio continuity tests | Physical MK3 and target Mac | 3–5 |
 | 1 | In progress · real Live desktop recording passed | One playable pad, timed Live controls and two-way feedback | 0 for the physical demo | 3–6 |
-| 2 | Planned · fixed-velocity pads available | Calibrated Drum Rack, transport and hardware shortcuts | 0–1 | 4–7 |
+| 2 | Software implemented · hardware calibration pending | Calibrated Drum Rack, transport and hardware shortcuts | 0–1 | 4–7 |
 | 3 | Planned | Eight-track mixer, relative device controls and Pigments Rack | 2 | 4–7 |
 | 4 | Planned | Session launcher, Live highlight and scale keyboard | 2 | 3–5 |
 | 5 | Planned | MIDI clip editing and a beat-synchronized LED playhead | 2 and 4 | 5–8 |

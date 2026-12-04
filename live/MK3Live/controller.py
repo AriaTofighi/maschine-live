@@ -3,6 +3,8 @@ from collections import OrderedDict, deque
 import queue
 import time
 
+from .drums import DrumControls
+
 
 class Transport:
     def __init__(self):
@@ -11,6 +13,9 @@ class Transport:
         self.results = OrderedDict()
         self.previous = None
         self.next_state = 0
+        self.drum_controls = DrumControls()
+        self.drums = None
+        self.next_drums = 0
         self.track = None
         self.generation = 0
         self.touch = None
@@ -29,6 +34,7 @@ class Transport:
             self.session = None
             self.track = None
             self.results.clear()
+            self.drum_controls = DrumControls()
 
     def bind(self, track):
         if track != self.track:
@@ -45,6 +51,20 @@ class Transport:
         if action == "transport.stop":
             if song.is_playing:
                 song.stop_playing()
+            return True
+        if isinstance(action, str) and action.startswith("drum."):
+            self.next_drums = 0
+            return self.drum_controls.apply(cmd, song)
+        if action == "transport.tap":
+            song.tap_tempo()
+            return True
+        if action == "edit.undo":
+            if song.can_undo:
+                song.undo()
+            return True
+        if action == "edit.redo":
+            if song.can_redo:
+                song.redo()
             return True
         if cmd.get("target") != "volume" or cmd.get("generation") != self.generation:
             return False
@@ -82,6 +102,7 @@ class Transport:
             self.last_id = 0
             self.previous = None
             self.next_state = 0
+            self.next_drums = 0
         self.bind(song.view.selected_track)
         if self.touch is not None and time.monotonic() >= self.touch_deadline:
             self.end_touch()
@@ -118,10 +139,17 @@ class Transport:
         now = time.monotonic()
         if changed or now >= self.next_state:
             self.next_state = now + 0.032
+            if now >= self.next_drums:
+                self.next_drums = now + 0.12
+                try:
+                    self.drums = self.drum_controls.snapshot(song)
+                except (AttributeError, RuntimeError, ValueError):
+                    # Live can invalidate track/device wrappers while a Set is changing.
+                    self.drums = {"target": "", "status": "Drum routing unavailable", "pads": []}
             volume = self.track.mixer_device.volume
             state = (bool(song.is_playing), float(song.tempo), str(self.track.name)[:256],
-                     self.generation, str(volume.str_for_value(volume.value)))
+                     self.generation, str(volume.str_for_value(volume.value)), self.drums)
             if state != self.previous:
                 session.reply("snapshot", playing=state[0], tempo=state[1], selected=state[2],
-                              generation=state[3], volume=state[4])
+                              generation=state[3], volume=state[4], drums=state[5])
                 self.previous = state

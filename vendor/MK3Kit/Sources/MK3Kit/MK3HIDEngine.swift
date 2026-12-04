@@ -70,7 +70,7 @@ public final class MK3HIDEngine {
         if let m = manager {
             IOHIDManagerRegisterDeviceMatchingCallback(m, nil, nil)
             IOHIDManagerRegisterDeviceRemovalCallback(m, nil, nil)
-            IOHIDManagerUnscheduleFromRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+            IOHIDManagerUnscheduleFromRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
         }
         reportBuffer.deallocate()
@@ -108,7 +108,7 @@ public final class MK3HIDEngine {
             Unmanaged<MK3HIDEngine>.fromOpaque(ctx).takeUnretainedValue().deviceRemoved(device)
         }, ctx)
 
-        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
         if r != kIOReturnSuccess {
             MK3Log.info(String(format: "IOHIDManagerOpen 失败 0x%08x(设备匹配仍会继续尝试)", r))
@@ -134,7 +134,7 @@ public final class MK3HIDEngine {
         if let m = manager {
             IOHIDManagerRegisterDeviceMatchingCallback(m, nil, nil)
             IOHIDManagerRegisterDeviceRemovalCallback(m, nil, nil)
-            IOHIDManagerUnscheduleFromRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+            IOHIDManagerUnscheduleFromRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
         }
         manager = nil

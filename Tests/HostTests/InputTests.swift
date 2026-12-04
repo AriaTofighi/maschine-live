@@ -75,6 +75,6 @@ final class InputTests: XCTestCase {
         }
         parser.reset()
         _ = parser.parseReport01(report)
-        XCTAssertEqual(deltas, [10, 20, -1, -19])
+        XCTAssertEqual(deltas, [10, 20, -20])
     }
 }

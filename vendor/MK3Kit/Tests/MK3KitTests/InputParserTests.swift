@@ -133,6 +133,22 @@ final class InputParserTests: XCTestCase {
         XCTAssertTrue(p.parseReport01(r).isEmpty)
     }
 
+    func testAuxSpanDoesNotChangeSlowScreenKnobWrap() {
+        var parser = MK3InputParser()
+        var report = report01()
+        report[37] = 8  // Auxiliary knob above 1023.
+        var steps = [Int]()
+        parser.onKnobDelta = { i, delta, span in
+            if i == 0 { XCTAssertEqual(span, 1000); steps.append(delta) }
+        }
+        for raw in [998, 999, 998, 999, 0, 1, 2] {
+            report[12] = UInt8(raw & 255)
+            report[13] = UInt8(raw >> 8)
+            _ = parser.parseReport01(report)
+        }
+        XCTAssertEqual(steps, [2, 2])
+    }
+
     func testAuxKnobsIndex8to10() {
         var p = MK3InputParser()
         var r = report01()
@@ -172,6 +188,14 @@ final class InputParserTests: XCTestCase {
         e = p.parseReport02(r)
         XCTAssertEqual(e, [.padUp(0)])
         XCTAssertEqual(p.padPressure[0], 0)
+    }
+
+    func testPadZeroAfterAnotherPadAndBeforePadding() {
+        var parser = MK3InputParser()
+        XCTAssertEqual(parser.parseReport02([2, 5, 4, 0, 0, 4, 0, 0, 0, 0]),
+                       [.padDown(5, 1024), .padDown(0, 1024)])
+        XCTAssertEqual(parser.parseReport02([2, 5, 0, 0, 0, 0x40, 0, 0, 0, 0]),
+                       [.padUp(5), .padUp(0)])
     }
 
     func testMultiplePadsSameFrame() {

@@ -9,8 +9,8 @@ import Foundation
 ///   the first touch point of the touch strip (bytes 30-31), and the three small top knobs
 ///   (bytes 36-41).
 /// - Report 0x02 (63-byte bare payload): up to 21 groups of
-///   `[pad index, noise | pressure high 4 bits, pressure low 8 bits]`; parsing stops at a pad
-///   index of 0 in any group after the first.
+///   `[pad index, noise | pressure high 4 bits, pressure low 8 bits]`; an all-zero triplet after the first
+///   entry terminates the report.
 ///
 /// Built-in lessons from real hardware:
 /// - The first frame only records the button baseline and emits no events (avoiding spurious
@@ -30,8 +30,7 @@ public struct MK3InputParser {
     private var knobRaw = [Int?](repeating: nil, count: 11)
     private var knobAcc = [Double](repeating: 64, count: 11)      // virtual absolute 0…127
     private var knobLastCC = [Int](repeating: 64, count: 11)
-    private var knobSpan = 1000
-    private var knobObservedMax = 0
+    private var knobSpans = [Int](repeating: 1000, count: 11)
     private var stripRaw = 0
     private var stripMin = 60
     private var stripMax = 960
@@ -137,18 +136,17 @@ public struct MK3InputParser {
             let lsb = i < 8 ? (12 + i * 2) : (36 + (i - 8) * 2)
             guard lsb + 1 < data.count else { break }
             let raw = Int(data[lsb]) | (Int(data[lsb + 1]) << 8)
-            if raw > knobObservedMax, raw < 8192 {
-                knobObservedMax = raw
-                knobSpan = raw < 1000 ? 1000 : (raw < 1024 ? 1024 : 4096)
-            }
-            defer { knobRaw[i] = raw }
-            guard let prev = knobRaw[i], prev != raw else { continue }
+            guard raw < 4096 else { continue }
+            let knobSpan = max(knobSpans[i], raw < 1000 ? 1000 : (raw < 1024 ? 1024 : 4096))
+            knobSpans[i] = knobSpan
+            guard let prev = knobRaw[i] else { knobRaw[i] = raw; continue }
             var delta = raw - prev
             if delta > knobSpan / 2 { delta -= knobSpan }
             if delta < -knobSpan / 2 { delta += knobSpan }
-            onKnobDelta?(i, delta, knobSpan)
-            // Dead zone for electrical jitter: ignore ±1 raw.
+            // Keep the last accepted position so slow, deliberate one-count turns accumulate.
             guard abs(delta) >= 2 else { continue }
+            knobRaw[i] = raw
+            onKnobDelta?(i, delta, knobSpan)
             knobAcc[i] = max(0, min(127, knobAcc[i] + Double(delta) * 127.0 / Double(knobSpan)))
             let cc = Int(knobAcc[i].rounded())
             // Hysteresis: emit only when far enough from the last emitted value, to avoid flickering at rounding boundaries.
@@ -184,7 +182,7 @@ public struct MK3InputParser {
         while rep < 21, offset + 2 < data.count {
             let index = Int(data[offset])
             let pressure = (Int(data[offset + 1] & 0x0F) << 8) | Int(data[offset + 2])
-            if index == 0 && rep != 0 { break }
+            if rep != 0 && index == 0 && data[offset + 1] == 0 && data[offset + 2] == 0 { break }
             guard index < 16 else { offset += 3; rep += 1; continue }
 
             onPadSample?(index, pressure)

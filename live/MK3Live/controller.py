@@ -135,13 +135,13 @@ class Transport:
             self.queue_wait_ms.append((time.monotonic() - queued_at) * 1000)
             cid = cmd.get("id")
             if type(cid) is not int or cid < 1:
-                session.closed.set()
+                session.close()
                 return
             if cid in self.results:
                 session.reply("result", id=cid, ok=self.results[cid])
                 continue
             if cid != self.last_id + 1:
-                session.closed.set()
+                session.close()
                 return
             applied_start = time.monotonic_ns()
             try:

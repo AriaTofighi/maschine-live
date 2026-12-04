@@ -1,4 +1,4 @@
-"""All socket and key file access stays on this thread."""
+"""The worker owns TCP and key-file I/O. Producers signal it through a nonblocking local wake socket."""
 import hashlib
 import hmac
 import json
@@ -16,7 +16,8 @@ def proof(key, message):
 
 
 class Session:
-    def __init__(self, session_id, incremental=False):
+    def __init__(self, session_id, incremental=False, wake=lambda: None):
+        self.wake = wake
         self.id = session_id
         self.incremental = incremental
         self.resync = threading.Event()
@@ -26,9 +27,14 @@ class Session:
         self.replies = queue.Queue(64)
         self.closed = threading.Event()
 
+    def close(self):
+        self.closed.set()
+        self.wake()
+
     def put_meter(self, generation, levels):
         with self.meter_lock:
             self.meter = dict(v=1, session=self.id, kind="meter", generation=generation, levels=levels)
+        self.wake()
 
     def take_meter(self):
         with self.meter_lock:
@@ -40,6 +46,7 @@ class Session:
             self.replies.put_nowait(dict(v=1, session=self.id, kind=kind, **fields))
         except queue.Full:
             self.closed.set()
+        self.wake()
 
 
 class Connection(threading.Thread):
@@ -49,15 +56,34 @@ class Connection(threading.Thread):
         self.port = port
         self.quit = threading.Event()
         self.active = None
+        self.wake_writer = None
+
+    def wake(self):
+        writer = self.wake_writer
+        if writer is not None:
+            try:
+                writer.send(b"w")
+            except OSError:
+                pass  # A full pipe is already readable, or the worker is exiting.
 
     def run(self):
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            writer.setblocking(False)
+            self.wake_writer = writer
+            try:
+                self.connect_loop(reader)
+            finally:
+                self.wake_writer = None
+
+    def connect_loop(self, reader):
         while not self.quit.is_set():
             try:
                 key = self.key_file.read_bytes()
                 if len(key) != 32:
                     raise ValueError("bad key size")
                 with socket.create_connection(("127.0.0.1", self.port), timeout=0.4) as sock:
-                    self.exchange(sock, key)
+                    self.exchange(sock, key, reader)
             except (OSError, ValueError, KeyError, TypeError, queue.Full):
                 pass
             finally:
@@ -67,7 +93,7 @@ class Connection(threading.Thread):
                 self.active = None
             self.quit.wait(0.5)
 
-    def exchange(self, sock, key):
+    def exchange(self, sock, key, reader):
         def send(msg):
             sock.sendall(json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
 
@@ -85,8 +111,12 @@ class Connection(threading.Thread):
                 meter = session.take_meter()
                 if meter is not None:
                     send(meter)
-            if not select.select([sock], [], [], 0.008 if session else 0.4)[0]:
-                if not session:
+            timeout = 0.4 if session is None else (0 if not session.replies.empty() else None)
+            ready, _, _ = select.select([sock, reader], [], [], timeout)
+            if reader in ready:
+                reader.recv(4096)
+            if sock not in ready:
+                if not ready and session is None:
                     return
                 continue
             chunk = sock.recv(8192)
@@ -106,7 +136,7 @@ class Connection(threading.Thread):
                     if (msg.get("kind") != "hello" or not isinstance(sid, str) or
                             not hmac.compare_digest(proof(key, "host|%s|%s" % (nonce, sid)), msg["proof"])):
                         return
-                    session = Session(sid, incremental="delta-meter" in msg.get("features", []))
+                    session = Session(sid, incremental="delta-meter" in msg.get("features", []), wake=self.wake)
                     send(dict(v=1, kind="ready", session=sid, proof=proof(key, "live|" + sid)))
                     self.active = session
                 elif msg.get("session") == session.id and msg.get("kind") == "ping":
@@ -120,6 +150,7 @@ class Connection(threading.Thread):
 
     def stop(self):
         self.quit.set()
+        self.wake()
         session = self.active
         if session is not None:
             session.closed.set()

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct BeatAnchor: Decodable {
+public struct BeatAnchor: Decodable, Equatable {
     public let ns: UInt64
     public let beat, tempo, start, end, pageStart, width: Double
     public let running: Bool

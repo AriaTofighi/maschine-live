@@ -58,7 +58,7 @@ class HardwareBench(ControlSurface):
         except Exception as error:
             session = self._bridge.active
             if session is not None:
-                session.closed.set()
+                session.close()
             self.log_message("MK3Live tick error: %r" % error)
         finally:
             self._tick_ms.append((time.monotonic() - now) * 1000)

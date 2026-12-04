@@ -1,12 +1,18 @@
 import CryptoKit
 import Foundation
 import Network
+import PanelKit
+import PadKit
 
 /// One ordered control connection. Performance MIDI bypasses this queue.
 public final class LiveBridge {
     public typealias Message = [String: Any]
     public var onSession: ((String?) -> Void)?
     public var onSnapshot: ((Message) -> Void)?
+    public var onDecodedSnapshot: ((Message, DrumLayout?, ControlPage?) -> Void)?
+    public var onMeter: ((String, Int, [Int]) -> Void)?
+    private var drums: DrumLayout?
+    private var page: ControlPage?
     public var onClockOffset: ((Double) -> Void)?
     private var ping: UInt64?
     public var onTiming: ((Message) -> Void)?
@@ -93,6 +99,8 @@ public final class LiveBridge {
         outgoing.removeAll()
         inflight.removeAll()
         state = nil
+        drums = nil
+        page = nil
         levels = nil
         awaitingSnapshot = false
         old?.cancel()
@@ -147,7 +155,7 @@ public final class LiveBridge {
             case "snapshot":
                 state = msg
                 awaitingSnapshot = false
-                publish()
+                publish(changed: msg, full: true)
             case "delta":
                 guard !awaitingSnapshot else { break }
                 guard let base = msg["base"] as? Int, base == state?["revision"] as? Int,
@@ -159,11 +167,14 @@ public final class LiveBridge {
                 }
                 state?.merge(changes) { _, new in new }
                 state?["revision"] = revision
-                publish()
+                publish(changed: changes)
             case "meter":
                 if let generation = msg["generation"] as? Int, let values = msg["levels"] as? [Int], values.count <= 8 {
                     levels = (generation, values)
-                    if let page = state?["page"] as? Message, page["generation"] as? Int == generation { publish() }
+                    if let sid = session, page?.applyMeters(values, generation: generation) == true {
+                        DispatchQueue.main.async { self.onMeter?(sid, generation, values) }
+                    }
+                    if onSnapshot != nil { publishRaw() }
                 }
             case "result":
                 if let id = msg["id"] as? Int, let command = inflight.removeValue(forKey: id) {
@@ -182,7 +193,25 @@ public final class LiveBridge {
         return true
     }
 
-    private func publish() {
+    private func decode<T: Decodable>(_ type: T.Type, from raw: Any?) -> T? {
+        guard let raw = raw as? Message, let bytes = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
+        return try? JSONDecoder().decode(type, from: bytes)
+    }
+
+    private func publish(changed: Message, full: Bool = false) {
+        if let receiver = onDecodedSnapshot, let current = state {
+            if full || changed["drums"] != nil { drums = decode(DrumLayout.self, from: changed["drums"]) }
+            if full || changed["page"] != nil {
+                page = decode(ControlPage.self, from: changed["page"])
+                if let levels { page?.applyMeters(levels.meters, generation: levels.generation) }
+            }
+            let layout = drums, controls = page
+            DispatchQueue.main.async { receiver(current, layout, controls) }
+        }
+        if onSnapshot != nil { publishRaw() }
+    }
+
+    private func publishRaw() {
         guard var current = state else { return }
         if let levels, var page = current["page"] as? Message, page["mode"] as? String == "Mixer",
            page["generation"] as? Int == levels.generation, var rows = page["rows"] as? [Message],
@@ -217,6 +246,12 @@ public final class LiveBridge {
     public func command(_ action: String, session expected: String?, fields: Message) {
         queue.async { [self] in
             guard self.authenticated, let id = self.session, id == expected else { return }
+            if action == "gesture.held" || action == "page.held" {
+                // While Live is busy, a single queued renewal for this gesture is sufficient.
+                if self.inflight.values.contains(where: {
+                    $0["action"] as? String == action && $0["gesture"] as? String == fields["gesture"] as? String
+                }) { return }
+            }
             var message = fields
             message["kind"] = "command"
             message["session"] = id
@@ -267,20 +302,6 @@ public final class LiveBridge {
             command["sentNs"] = DispatchTime.now().uptimeNanoseconds
             inflight[nextID] = command
             write(command)
-            awaitResult(id: nextID, sessionID: session, retried: false)
-        }
-    }
-
-    private func awaitResult(id: Int, sessionID: String?, retried: Bool) {
-        queue.asyncAfter(deadline: .now() + 0.75) { [weak self] in
-            guard let self, let sessionID, self.session == sessionID, let command = self.inflight[id] else { return }
-            if retried {
-                self.report("Live acknowledgement timed out. Reconnecting.")
-                self.closePeer()
-            } else {
-                self.write(command)
-                self.awaitResult(id: id, sessionID: sessionID, retried: true)
-            }
         }
     }
 

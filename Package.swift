@@ -7,7 +7,7 @@ let package = Package(
     products: [.executable(name: "MK3LiveHost", targets: ["MK3LiveHost"])],
     dependencies: [.package(path: "vendor/MK3Kit")],
     targets: [
-        .target(name: "ControlLink", path: "mac/ControlLink"),
+        .target(name: "ControlLink", dependencies: ["PadKit", "PanelKit"], path: "mac/ControlLink"),
         .target(name: "PerformanceMIDI", path: "mac/PerformanceMIDI"),
         .target(name: "PadKit", path: "mac/PadKit"),
         .target(name: "PanelKit", dependencies: ["MK3Kit", "PadKit"], path: "mac/PanelKit"),

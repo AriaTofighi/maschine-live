@@ -48,7 +48,12 @@ if __name__ == "__main__":
     connection = Connection(Path(sys.argv[1]), int(sys.argv[2]))
     connection.start()
     transport, song = Transport(), Song()
-    deadline = time.monotonic() + 5
+    if "--slow-command" in sys.argv:
+        def slow_play():
+            time.sleep(1.7)  # Longer than the former retry/disconnect deadline.
+            song.is_playing = True
+        song.start_playing = slow_play
+    deadline = time.monotonic() + 8
     try:
         while time.monotonic() < deadline:
             transport.tick(connection.active, song)

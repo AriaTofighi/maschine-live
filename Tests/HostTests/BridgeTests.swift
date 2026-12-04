@@ -29,6 +29,11 @@ final class BridgeTests: XCTestCase {
         var states = [Bool]()
         var volumes = [String]()
         let actions = ["Play", "Volume +", "Volume −", "Stop"]
+        var decodedCount = 0
+        bridge.onDecodedSnapshot = { _, _, page in
+            XCTAssertEqual(page?.mode, "Drum")
+            decodedCount += 1
+        }
         bridge.onSnapshot = { msg in
             guard let playing = msg["playing"] as? Bool, let name = msg["selected"] as? String else { return }
             states.append(playing)
@@ -51,11 +56,12 @@ final class BridgeTests: XCTestCase {
         let proc = Process()
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        proc.arguments = ["-B", root.appendingPathComponent("Tests/virtual_live.py").path, key.path, String(port)]
+        proc.arguments = ["-B", root.appendingPathComponent("Tests/virtual_live.py").path, key.path, String(port), "--slow-command"]
         try proc.run()
-        wait(for: [stopped], timeout: 6)
+        wait(for: [stopped], timeout: 9)
         proc.waitUntilExit()
         XCTAssertEqual(proc.terminationStatus, 0)
+        XCTAssertEqual(decodedCount, states.count)
         XCTAssertEqual(states, [false, true, true, true, false])
         XCTAssertEqual(volumes, ["0.5000", "0.5000", "0.5079", "0.5000"])
     }

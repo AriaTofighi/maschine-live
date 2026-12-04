@@ -14,6 +14,7 @@ cp live/MK3Live/*.py "$resources/Remote Scripts/MK3Live/"
 cp README.md "$resources/Controller Guide.md"
 cp "$bin/MK3LiveHost" "$app/Contents/MacOS/"
 cp mac/Info.plist "$app/Contents/Info.plist"
+cp mac/AppIcon.icns "$resources/AppIcon.icns"
 codesign --force --sign "${MK3_SIGN_IDENTITY:--}" --identifier local.maschinelive.host "$app"
 codesign --verify --strict "$app"
 python3 -B - "$app" <<'PY'

@@ -19,9 +19,10 @@ public enum PanelFace: Equatable {
     private static func font(at size: CGFloat) -> CTFont {
         let key = NSNumber(value: Double(size))
         if let font = fonts.object(forKey: key) { return font }
-        let font = CTFontCreateWithName("Helvetica" as CFString, size, nil)
-        fonts.setObject(font, forKey: key)
-        return font
+        let system = CTFontCreateUIFontForLanguage(size >= 30 ? .emphasizedSystem : .system, size, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        fonts.setObject(system, forKey: key)
+        return system
     }
 
     public func rendersSame(as previous: PanelFace?) -> Bool {
@@ -59,7 +60,9 @@ public enum PanelFace: Equatable {
         let detail: String
         switch self {
         case .waiting(let status):
-            (label, value, detail) = ("LIVE", status, "")
+            draw("MASCHINE LIVE", size: 15, y: 152, gray: 0.45)
+            draw(status, size: 30, y: 108, gray: 0.92)
+            return canvas
         case let .track(name, tempo):
             (label, value, detail) = ("SELECTED TRACK", name, String(format: "%.1f BPM", tempo))
         case let .transport(playing, volume):

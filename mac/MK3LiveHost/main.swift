@@ -14,10 +14,27 @@ final class Host: NSObject, NSApplicationDelegate {
     var gesture: String?
     var residual = 0.0
     var lastHeartbeat = 0.0
-    let liveStatus = NSTextField(wrappingLabelWithString: "Waiting for Live")
+    let liveStatus = Text.label("", size: 12, color: Theme.secondaryText)
     let panels = MK3DisplayEngine()
     var bank = PadBank()
     let velocityChoice = NSPopUpButton()
+    var mk3Connected = false
+    var displaysWanted = false
+    var bridgeError: String?
+    let livePill = StatusPill("Live")
+    let mk3Pill = StatusPill("MK3 input", capsule: false)
+    let displayPill = StatusPill("Displays", capsule: false)
+    let inputState = Text.label("", size: 12, color: Theme.secondaryText)
+    let displayState = Text.label("", size: 12, color: Theme.secondaryText)
+    var guideWindow: NSWindow?
+    let inputSwitch = NSSwitch()
+    let displaySwitch = NSSwitch()
+    let inputNotice = Text.caption()
+    let displayNotice = Text.caption()
+    let volumeValue = Text.label("", size: 12, color: Theme.secondaryText)
+    let versionFooter = Text.label("", size: 11, color: Theme.tertiaryText)
+    lazy var captureButton = Controls.push("Start Capture", target: self, action: #selector(toggleCapture))
+    var benchWindow: NSWindow?
     var velocityMode = VelocityMode.fixed
     private var peaks = [Int: (pressure: Int, deadline: UInt64, timer: DispatchSourceTimer)]()
     lazy var controls = PageControls(host: self)
@@ -28,16 +45,16 @@ final class Host: NSObject, NSApplicationDelegate {
     private var lastPad: Int?
     private var selectedTrack = ""
     private var tempo = 0.0
-    private var volume = ""
+    var volume = ""
     var midi: PerformancePort?
-    let status = NSTextField(wrappingLabelWithString: "Hardware input is off.")
-    let screens = NSTextField(wrappingLabelWithString: "Displays released")
-    let events = NSTextField(wrappingLabelWithString: "No input")
-    let linkVersion = NSTextField(wrappingLabelWithString: "Host 0.3.1 · Waiting for Remote Script")
-    private var timing = ""
+    let status = NSTextField(labelWithString: "Hardware input is off.")
+    let screens = NSTextField(labelWithString: "Displays · off")
+    let events = Text.caption("No input yet")
+    let linkVersion = Text.caption()
+    var timing = ""
     private var commandTimings = [LiveBridge.Message]()
     private var frameTimes = [UInt64](repeating: 0, count: 2)
-    let route = NSTextField(wrappingLabelWithString: "")
+    let route = Text.label("", size: 11, color: Theme.tertiaryText)
     var window: NSWindow!
     var trace = [String]()
     var capturing = false
@@ -48,21 +65,22 @@ final class Host: NSObject, NSApplicationDelegate {
     var panelReady = false
     var timer: Timer?
     private var desktopRelease: Timer?
-    private(set) lazy var hitButton = NSButton(title: "Hit pad 1", target: self, action: #selector(hitPad))
+    private(set) lazy var hitButton = Controls.push("Test Pad", target: self, action: #selector(hitPad))
     private(set) lazy var liveButtons: [NSButton] = [
-        NSButton(title: "Play", target: self, action: #selector(playFromDesktop)),
-        NSButton(title: "Stop", target: self, action: #selector(stopFromDesktop)),
-        NSButton(title: "Volume −", target: self, action: #selector(lowerVolume)),
-        NSButton(title: "Volume +", target: self, action: #selector(raiseVolume))
+        Controls.symbol("play.fill", title: "Play", target: self, action: #selector(playFromDesktop)),
+        Controls.symbol("stop.fill", title: "Stop", target: self, action: #selector(stopFromDesktop)),
+        Controls.symbol("minus", title: "Volume −", target: self, action: #selector(lowerVolume), size: .regular),
+        Controls.symbol("plus", title: "Volume +", target: self, action: #selector(raiseVolume), size: .regular)
     ]
-    private lazy var sessionRecord = NSButton(title: "Session Record", target: self, action: #selector(recordSlot))
-    private lazy var previousBank = NSButton(title: "Previous bank", target: self, action: #selector(bankDown))
-    private lazy var reference = NSButton(title: "Use selected Rack layout", target: self, action: #selector(useReference))
+    lazy var sessionRecord = Controls.symbol("record.circle", title: "Session Record", target: self, action: #selector(recordSlot))
+    lazy var previousBank = Controls.symbol("chevron.left", title: "Previous bank", target: self, action: #selector(bankDown), size: .regular)
+    lazy var reference = Controls.push("Use Selected Rack", target: self, action: #selector(useReference))
     @objc private func useReference() { drumCommand("drum.reference") }
-    private lazy var nextBank = NSButton(title: "Next bank", target: self, action: #selector(bankUp))
+    lazy var nextBank = Controls.symbol("chevron.right", title: "Next bank", target: self, action: #selector(bankUp), size: .regular)
+    lazy var panicButton = Controls.push("Panic", target: self, action: #selector(panicNotes))
     private let ledQueue = DispatchQueue(label: "mk3live.led")
     private let renderQueue = DispatchQueue(label: "mk3live.render")
-    let previews = [NSImageView(), NSImageView()]
+    let previews = [DisplayPreview(label: "Left display"), DisplayPreview(label: "Right display")]
     var liveFaces: [PanelFace] = [.waiting("Waiting for Live"), .waiting("Waiting for Live")]
     var wantedFaces: [PanelFace] = []
     var submittedFaces: [PanelFace?] = [nil, nil]
@@ -73,7 +91,7 @@ final class Host: NSObject, NSApplicationDelegate {
     private var padFeedbackPending = false
     let frameRate = NSSegmentedControl(labels: ["20 fps", "25 fps", "30 fps"], trackingMode: .selectOne, target: nil, action: nil)
     let panelMode = NSSegmentedControl(labels: ["Left", "Right", "Both"], trackingMode: .selectOne, target: nil, action: nil)
-    let rate = NSTextField(labelWithString: "USB frame rate · idle")
+    let rate = Text.caption("Not measured")
     var benchTimer: Timer?
     var benchStart: UInt64 = 0
     var transfers = [0, 0]
@@ -93,7 +111,8 @@ final class Host: NSObject, NSApplicationDelegate {
         }
         do {
             midi = try PerformancePort()
-            route.stringValue = "MK3 Performance · MIDI channel 1 · ID \(midi!.uniqueID)"
+            route.stringValue = "MK3 Performance · Channel 1"
+            route.toolTip = "MIDI unique ID \(midi!.uniqueID)"
         } catch { route.stringValue = error.localizedDescription }
         do {
             let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -114,10 +133,12 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.selectedTrack = ""
                 self.nextLayout = nil
                 self.applyLayout()
-                self.linkVersion.stringValue = id == nil ? "Host 0.3.1 · Waiting for Remote Script" : "Host 0.3.1 · Connected"
-                self.liveStatus.stringValue = id == nil ? "Waiting for Live" : "Live connected"
+                self.bridgeError = nil
+                self.showVersions(script: nil)
+                self.liveStatus.stringValue = ""
                 self.liveFaces = Array(repeating: .waiting(id == nil ? "Waiting for Live" : "Waiting for state"), count: 2)
                 self.updateDesktopControls()
+                self.updateIndicators()
                 self.updateLEDs()
                 self.refreshPanels()
             }
@@ -134,67 +155,14 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.liveFaces = [.controls(page, panel: 0), .controls(page, panel: 1)]
                 self.refreshPanels()
             }
-            server.onError = { [weak self] message in self?.liveStatus.stringValue = message }
+            server.onError = { [weak self] message in
+                self?.bridgeError = message
+                self?.updateIndicators()
+            }
             try server.start()
             bridge = server
-        } catch { liveStatus.stringValue = error.localizedDescription }
-        for label in [linkVersion, route, liveStatus, status, screens, events] { label.preferredMaxLayoutWidth = 590 }
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        let previewRow = NSStackView(views: previews)
-        previewRow.spacing = 10
-        for (panel, preview) in previews.enumerated() {
-            preview.imageScaling = .scaleProportionallyUpOrDown
-            preview.setAccessibilityLabel(panel == 0 ? "Left MK3 panel" : "Right MK3 panel")
-            NSLayoutConstraint.activate([preview.widthAnchor.constraint(equalToConstant: 280),
-                                         preview.heightAnchor.constraint(equalToConstant: 159)])
-        }
-        stack.addArrangedSubview(previewRow)
-        stack.addArrangedSubview(controls.toolbar())
-        for view in [route, linkVersion, liveStatus, status, screens, events] { stack.addArrangedSubview(view) }
-        hitButton.toolTip = "Send MIDI note 36 at velocity 100 for 100 ms."
-        let panic = NSButton(title: "Panic", target: self, action: #selector(panicNotes))
-        stack.addArrangedSubview(NSStackView(views: [hitButton] + liveButtons + [panic]))
-        velocityChoice.addItems(withTitles: ["Fixed velocity", "First contact", "Peak · 2 ms", "Peak · 4 ms"])
-        velocityChoice.target = self
-        velocityChoice.action = #selector(changeVelocity)
-        stack.addArrangedSubview(NSStackView(views: [previousBank, nextBank, velocityChoice, reference]))
-        stack.addArrangedSubview(NSStackView(views: [sessionRecord,
-            NSButton(title: "Export diagnostics", target: self, action: #selector(exportDiagnostics))]))
-        updateDesktopControls()
-        panelMode.selectedSegment = 2
-        frameRate.selectedSegment = 2
-        stack.addArrangedSubview(NSStackView(views: [panelMode, frameRate]))
-        stack.addArrangedSubview(rate)
-        for (name, action) in [("Start / stop MK3 input", #selector(toggleInput)),
-                               ("Claim displays", #selector(claim)), ("Release displays", #selector(releasePanels)),
-                               ("Send next panel test frame", #selector(drawTest)),
-                               ("Measure USB writes for 5 seconds", #selector(startBenchmark)),
-                               ("Start / stop input capture", #selector(toggleCapture)),
-                               ("Export captured TSV", #selector(exportTrace))] {
-            stack.addArrangedSubview(NSButton(title: name, target: self, action: action))
-        }
-        let area = NSScreen.main?.visibleFrame.size ?? CGSize(width: 900, height: 720)
-        let size = stack.fittingSize
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: min(area.width - 36, max(640, size.width + 44)),
-                                              height: min(area.height - 60, size.height + 36)),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Maschine Live"
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        let document = NSView(frame: NSRect(x: 0, y: 0, width: size.width + 36, height: size.height + 36))
-        stack.frame = NSRect(origin: CGPoint(x: 18, y: 18), size: size)
-        document.addSubview(stack)
-        scroll.documentView = document
-        window.contentView = scroll
-        document.scroll(NSPoint(x: 0, y: document.frame.height))
-        window.center()
-        if NSApp.isActive { window.makeKeyAndOrderFront(nil) } else { window.orderBack(nil) }
+        } catch { bridgeError = error.localizedDescription }
+        buildInterface()
         refreshPanels()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep),
             name: NSWorkspace.willSleepNotification, object: nil)
@@ -252,6 +220,8 @@ final class Host: NSObject, NSApplicationDelegate {
         hid.onConnected = { [weak self] connected in
             guard let self else { return }
             self.status.stringValue = connected ? "MK3 connected" : "MK3 disconnected"
+            self.mk3Connected = connected
+            self.updateIndicators()
             if connected { self.updateLEDs() } else {
                 if self.controls.page?.mode != "Drum", self.session != nil { self.controls.select("Drum") }
                 self.endTouch()
@@ -271,6 +241,7 @@ final class Host: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.panelReady = state == .connected
             self.screens.stringValue = "Displays · \(state)"
+            self.updateIndicators()
             if self.panelReady {
                 self.submittedFaces = [nil, nil]
                 self.renderPanels()
@@ -286,7 +257,8 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.lastHeartbeat = now
                 self.sendVolume("gesture.held")
             }
-            self.events.stringValue = "\(self.latest)   ·   \(self.trace.count) captured\(self.traceFull ? " (full)" : "")"
+            self.events.stringValue = (self.latest.isEmpty ? "No input yet" : self.latest) +
+                "  ·  \(self.trace.count) captured" + (self.traceFull ? " (buffer full)" : "")
         }
         if let timer { RunLoop.main.add(timer, forMode: .common) }
     }
@@ -299,14 +271,17 @@ final class Host: NSObject, NSApplicationDelegate {
             case .granted:
                 finishDesktopHit()
                 status.stringValue = "Waiting for MK3…"
+                inputNotice.stringValue = ""
                 inputStarted = true
                 updateDesktopControls()
                 hid.start()
             default:
                 _ = MK3InputMonitoringAccess.request()
-                status.stringValue = "Enable Input Monitoring for MK3 Live in System Settings, then reopen the app."
+                status.stringValue = "Input Monitoring is off"
+                inputNotice.stringValue = "Allow MK3 Live in System Settings › Privacy & Security › Input Monitoring, then reopen the app."
             }
         }
+        updateIndicators()
     }
 
     func stopInput() {
@@ -318,7 +293,9 @@ final class Host: NSObject, NSApplicationDelegate {
         hid.stop()
         releaseNotes()
         releasePanels()
+        mk3Connected = false
         status.stringValue = "Hardware input is off."
+        updateIndicators()
     }
 
     func send(_ message: [UInt8]) {
@@ -338,15 +315,13 @@ final class Host: NSObject, NSApplicationDelegate {
             residual = 0
             generation = next
         }
-        let scriptVersion = msg["scriptVersion"] as? String ?? "0.1"
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development"
         timing = msg["timing"] as? String ?? ""
-        linkVersion.stringValue = "Host \(version) · Script \(scriptVersion) · Protocol 1" +
-            (timing.isEmpty ? "" : " · Timer ms " + timing)
+        showVersions(script: msg["scriptVersion"] as? String ?? "0.1")
         selectedTrack = name
         tempo = bpm
         livePlaying = playing
         volume = msg["volume"] as? String ?? ""
+        volumeValue.stringValue = volume
         nextLayout = drums
         if let page, controls.page != page || controls.waitingForMode { controls.receive(page) }
         applyLayout()
@@ -374,7 +349,7 @@ final class Host: NSObject, NSApplicationDelegate {
 
     func updateLiveFaces() {
         guard session != nil, !selectedTrack.isEmpty else { return }
-        var summary = String(format: "%@ · %.1f BPM · %@", selectedTrack, tempo, livePlaying ? "Playing" : "Stopped")
+        var notes = [String]()
         if let layout, !layout.target.isEmpty || layout.hasRack {
             let pad = layout.hasRack ? lastPad.map { layout.pads[PadBank.printedIndex($0)] }
                 ?? layout.pads.first(where: \.selected) ?? layout.pads[0] : nil
@@ -391,14 +366,15 @@ final class Host: NSObject, NSApplicationDelegate {
                 liveFaces = [.browser(page, detail: false, waveform: nil), .browser(page, detail: true, waveform: controls.waveform)]
             } else { liveFaces = [.controls(page, panel: 0), .controls(page, panel: 1)] }
         }
-        if let target = nextLayout?.target, !target.isEmpty && target != selectedTrack { summary += " · Pads: " + target }
-        if let status = nextLayout?.status, !status.isEmpty { summary += " · " + status }
-        if nextLayout != layout { summary += " · Release pads to switch bank" }
-        liveStatus.stringValue = summary
+        if let target = nextLayout?.target, !target.isEmpty && target != selectedTrack { notes.append("Pads play " + target) }
+        if let status = nextLayout?.status, !status.isEmpty { notes.append(status) }
+        if nextLayout != layout { notes.append("Release the pads to switch bank") }
+        liveStatus.stringValue = notes.joined(separator: "  ·  ")
+        setVisible(liveStatus, !notes.isEmpty)
         refreshPanels()
     }
 
-    @objc private func changeVelocity() {
+    @objc func changeVelocity() {
         for pad in Array(peaks.keys) { finishPeak(pad) }
         velocityMode = VelocityMode(rawValue: velocityChoice.indexOfSelectedItem) ?? .fixed
         updateLEDs()
@@ -497,15 +473,22 @@ final class Host: NSObject, NSApplicationDelegate {
         let bound = session != nil && layout == nextLayout
         previousBank.isEnabled = bound && layout?.hasRack == true && bank.held.isEmpty && peaks.isEmpty
         nextBank.isEnabled = previousBank.isEnabled
-        reference.isEnabled = bound && layout?.canReference == true && bank.held.isEmpty && peaks.isEmpty
+        setVisible(reference, bound && layout?.canReference == true)
+        reference.isEnabled = bank.held.isEmpty && peaks.isEmpty
         sessionRecord.isEnabled = bound && (layout?.record == "start" || layout?.record == "finish")
+        let finishing = layout?.record == "finish"
+        let action = finishing ? "Finish Recording" : "Session Record"
+        sessionRecord.image = NSImage(systemSymbolName: finishing ? "stop.circle.fill" : "record.circle",
+                                      accessibilityDescription: action)
+        sessionRecord.contentTintColor = finishing ? .systemRed : nil
         if let layout, let scene = layout.scene, scene > 0 {
-            let label = layout.record == "finish" ? "Finish recording" : "Session Record"
-            sessionRecord.title = "\(label) · \(layout.target.prefix(20)) · Scene \(scene)"
-        } else { sessionRecord.title = "Session Record" }
+            sessionRecord.toolTip = "\(action) · \(layout.target) · Scene \(scene)"
+        } else { sessionRecord.toolTip = action }
         for button in liveButtons {
             button.isEnabled = !inputStarted && session != nil && generation > 0
         }
+        volumeValue.isHidden = session == nil || volume.isEmpty
+        controls.chooser.isEnabled = session != nil
     }
 
     @objc private func hitPad() {
@@ -644,11 +627,19 @@ final class Host: NSObject, NSApplicationDelegate {
         return lights
     }
 
-    @objc func claim() { panels.claim() }
+    @objc func claim() {
+        displaysWanted = true
+        displayNotice.stringValue = ""
+        panels.claim()
+        updateIndicators()
+    }
+
     @objc func releasePanels() {
         panelReady = false
+        displaysWanted = false
         if benchTimer != nil { finishBenchmark(completed: false) }
         panels.release()
+        updateIndicators()
     }
 
     @objc func startBenchmark() {
@@ -656,7 +647,7 @@ final class Host: NSObject, NSApplicationDelegate {
         transfers = [0, 0]
         panelMode.isEnabled = false
         frameRate.isEnabled = false
-        rate.stringValue = "Measuring completed USB writes…"
+        rate.stringValue = "Measuring…"
         benchStart = DispatchTime.now().uptimeNanoseconds
         benchTimer = Timer(timeInterval: 1.0 / [20.0, 25.0, 30.0][frameRate.selectedSegment], repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -674,8 +665,8 @@ final class Host: NSObject, NSApplicationDelegate {
         panelMode.isEnabled = true
         frameRate.isEnabled = true
         rate.stringValue = completed
-            ? String(format: "USB frames/s over 5 s · left %.1f · right %.1f", Double(transfers[0])/5, Double(transfers[1])/5)
-            : "Display measurement interrupted"
+            ? String(format: "Left %.1f fps  ·  Right %.1f fps", Double(transfers[0])/5, Double(transfers[1])/5)
+            : "Measurement interrupted"
         refreshPanels()
     }
 
@@ -741,24 +732,24 @@ final class Host: NSObject, NSApplicationDelegate {
     func record(_ kind: String, _ index: Int, _ value: Int, _ span: Int = 0) {
         latest = "\(kind) \(index) · \(value)"
         guard capturing else { return }
-        if trace.count >= 32768 { capturing = false; traceFull = true; return }
+        if trace.count >= 32768 { capturing = false; traceFull = true; captureButton.title = "Start Capture"; return }
         trace.append("\(DispatchTime.now().uptimeNanoseconds)\t\(kind)\t\(index)\t\(value)\t\(span)")
     }
 
     @objc func toggleCapture() {
         capturing.toggle()
         if capturing { trace.removeAll(keepingCapacity: true); traceFull = false }
-        latest = capturing ? "Capturing" : "Capture stopped"
+        captureButton.title = capturing ? "Stop Capture" : "Start Capture"
     }
 
-    @objc private func exportDiagnostics() {
+    @objc func exportDiagnostics() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "MK3 Live diagnostics.json"
         panel.beginSheetModal(for: window) { result in
             guard result == .OK, let url = panel.url else { return }
             let report: [String: Any] = ["versions": self.linkVersion.stringValue, "midi": self.route.stringValue,
                 "input": self.status.stringValue, "panels": self.screens.stringValue, "rate": self.rate.stringValue,
-                "live": self.liveStatus.stringValue, "page": self.controls.page?.mode ?? "Drum",
+                "live": self.session == nil ? (self.bridgeError ?? "Waiting for Live") : self.liveStatus.stringValue, "page": self.controls.page?.mode ?? "Drum",
                 "commandTimings": self.commandTimings, "lastPanelWriteNs": self.frameTimes,
                 "clockOffsetNs": self.controls.clockOffset.map { $0 as Any } ?? NSNull(),
                 "timer_ms": self.timing, "captured_samples": self.trace.count, "capture_full": self.traceFull,

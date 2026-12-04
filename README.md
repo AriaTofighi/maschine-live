@@ -79,3 +79,11 @@ The host creates `~/Library/Application Support/MK3Live/mappings.json` on first 
 ```
 
 Use group buttons `g1`–`g8`, `notes`, `restart` or `fileSave`. Choose a page name or `*`, and `none` or `shift`. Supported actions are `transport.play`, `transport.stop`, `transport.tap`, `edit.undo`, `edit.redo`, `edit.drums` and `page.<page name>`. Wildcard and page-specific bindings must use distinct chords. TAP, the Undo/Redo pads, SWING + encoder and NOTE REPEAT are reserved.
+
+## Studio bench fixtures
+
+Run `python3 scripts/build-fixtures.py` to build four Sets and three half-second audition tones from the locally installed Live Suite Core Library. The output goes into a new directory under `dist/MK3 Studio Bench Project`. Choose a fresh directory with `--output` for a second build. To include the eight-Macro Pigments Rack, add `--pigments-set "/path/to/a/set.als"` pointing to a Set containing a saved Pigments VST3 instance. Its patch state stays in the local generated Rack.
+
+Open **MK3 Studio.als** for Drums armed with Synth selected. Scene 1 on Drums contains the six-beat 3/4 loop starting at beat one, a stacked flam and per-note expression. Scene 2 is empty for recording. Bank across the mixer, unfold the group, and switch to returns. Use **MK3 Two Armed.als** and **MK3 Monitor In.als** for the routing warnings. **MK3 Separate Cue.als** requests outputs 3/4 for Cue while Main uses 1/2. Listen with an interface on which both pairs are enabled.
+
+Add the generated project folder to Live’s Places. Browse the **MK3 Auditions** folder during playback, cancel a preview, then select an empty slot on **Sample destination** to test D8 and Undo. With Pigments available, load **MK3 Pigments.adg** on an empty MIDI track and check its four synth macros, filter cutoff and resonance, and amp attack and release. Save and reopen the Rack in Live to verify the plug-in bindings on the installed version.

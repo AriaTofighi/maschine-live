@@ -219,3 +219,7 @@ Build a test Set with at least nine ordinary tracks and five scenes. Include an 
 1. **Hardware bench.** Pin the SDK, build its demo and capture knob wraps and raw pad traces. Keep a video of independent panel counters, a frame-rate log and a continuous audio recording across ten ownership handoffs. Record the tested NI restore procedure and any SDK adapter changes.
 2. **Live timing and routing.** Deliver the Python entry point, bounded worker queues, measured timer and stable CoreMIDI source. Record ten hits and a control trace covering PLAY, a mouse STOP, a relative volume change and reconnection with the same endpoint ID.
 3. **Playable kit.** Ship the calibrated pad detector, held-note tracking, armed-track following, two drum screens and the first hardware shortcuts. Use a four-bar performance, neighboring-pad stress test and the Drums-armed/Synth-selected test to sign off before building the mixer.
+
+### Software fixture evidence
+
+The studio fixture builder produces four local Sets from installed stock templates. Structural checks found eight scenes, ten ordinary tracks, a folded group, two returns, unique automation targets, and distinct two-armed, Monitor In and separate Cue configurations. The local Pigments VST3 edit controller reported parameter IDs 1–4, 165, 166, 5 and 8. The generated Rack contains those eight mappings and a saved local instance’s state. Rack reopening, audible Cue routing and the Studio Set’s behavior in Live still require a Live bench run.

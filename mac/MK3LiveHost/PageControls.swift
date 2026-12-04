@@ -6,8 +6,9 @@ final class PageControls: NSObject {
     unowned let host: Host
     private(set) var page: ControlPage?
     let chooser = NSPopUpButton()
-    var modes = ["Drum", "Mixer", "Device"]
+    var modes = ["Drum", "Mixer", "Device", "Session", "Keys"]
     private var tokens = [Int: String]()
+    private var controlPads = Set<Int>()
     private var touched = Set<Int>()
     private var remainder = Array(repeating: 0.0, count: 8)
     private var pendingMode: String?
@@ -48,6 +49,7 @@ final class PageControls: NSObject {
 
     func select(_ mode: String) {
         guard host.session != nil, modes.contains(mode) else { reset(); return }
+        if mode != page?.mode { host.panicNotes() }
         host.endTouch()
         cancelTouches()
         pendingMode = mode
@@ -62,7 +64,7 @@ final class PageControls: NSObject {
     }
 
     func button(_ button: MK3Button, down: Bool) -> Bool {
-        let modeButtons: [MK3Button: String] = [.padMode: "Drum", .mixer: "Mixer", .plugin: "Device"]
+        let modeButtons: [MK3Button: String] = [.padMode: "Drum", .mixer: "Mixer", .plugin: "Device", .scene: "Session", .keyboard: "Keys"]
         if let mode = modeButtons[button] {
             if down { select(mode) }
             return true
@@ -98,6 +100,27 @@ final class PageControls: NSObject {
         default: return false
         }
         return true
+    }
+
+    func pad(_ index: Int, pressure: Int) -> Bool {
+        if pressure <= host.bank.release && controlPads.remove(index) != nil {
+            send("padUp", ["index": index])
+            return true
+        }
+        if controlPads.contains(index) { return true }
+        guard pendingMode != nil || page?.mode == "Session" else { return false }
+        if host.bank.isDown(index) {
+            if pressure <= host.bank.release { _ = host.bank.sample(index, pressure: 0) }
+        } else if pressure >= host.bank.press {
+            controlPads.insert(index)
+            send("padDown", ["index": index, "fine": host.shiftHeld])
+        }
+        return true
+    }
+
+    func resetPads() {
+        for i in controlPads { send("padUp", ["index": i]) }
+        controlPads.removeAll()
     }
 
     func axis(_ step: Int) { send("axis", ["axis": "horizontal", "delta": step]) }
@@ -144,6 +167,15 @@ final class PageControls: NSObject {
             }
             stack.addArrangedSubview(NSStackView(views: buttons))
         }
+        for row in 0..<4 {
+            let buttons = (0..<4).map { col in
+                let i = row * 4 + col
+                let b = NSButton(title: "Pad " + String((3 - row) * 4 + col + 1), target: self, action: #selector(desktopPad(_:)))
+                b.tag = i
+                return b
+            }
+            stack.addArrangedSubview(NSStackView(views: buttons))
+        }
         let panel = NSPanel(contentRect: .zero, styleMask: [.titled,.closable,.utilityWindow], backing: .buffered, defer: false)
         panel.title = "Page buttons and encoders"
         panel.contentView = stack
@@ -152,6 +184,17 @@ final class PageControls: NSObject {
         panel.center()
         panel.makeKeyAndOrderFront(nil)
         window = panel
+    }
+
+    @objc private func desktopPad(_ button: NSButton) {
+        guard !host.inputStarted else { return }
+        let i = button.tag
+        button.isEnabled = false
+        host.samplePad(i, pressure: 2048)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            if !self.host.inputStarted { self.host.samplePad(i, pressure: 0) }
+            button.isEnabled = true
+        }
     }
 
     @objc private func desktopControl(_ button: NSButton) {

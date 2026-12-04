@@ -43,6 +43,23 @@ public enum PanelFace: Equatable {
             (label, value, detail) = ("TRANSPORT", playing ? "Playing" : "Stopped", "Track volume   " + volume)
         case let .controls(page, panel):
             draw(page.title ?? page.mode, size: 23, y: 238, gray: 1, x: 12)
+            if let pads = page.pads, pads.count == 16 {
+                for row in 0..<4 {
+                    for col in 0..<2 {
+                        let column = panel * 2 + col
+                        let index = row * 4 + column
+                        let x = CGFloat(12 + col * 232)
+                        let y = CGFloat(165 - row * 44)
+                        if row == 0, let columns = page.columns, column < columns.count {
+                            draw(columns[column], size: 16, y: 203, gray: 0.78, x: x, width: 221)
+                        }
+                        let state = page.lights?[index] ?? ""
+                        let prefix = ["playing": "▶ ", "queued": "… ", "record": "● ", "root": "◆ "][state] ?? ""
+                        draw(prefix + pads[index], size: 21, y: y, gray: state == "empty" || state == "off" ? 0.48 : 1,
+                             x: x, width: 221)
+                    }
+                }
+            }
             for (offset, row) in (page.rows ?? []).dropFirst(panel * 4).prefix(4).enumerated() {
                 let y = CGFloat(184 - offset * 46)
                 draw((row.selected == true ? "› " : "") + row.label, size: 20, y: y, gray: 1, x: 14, width: 245)

@@ -59,3 +59,40 @@ class PageTests(unittest.TestCase):
         self.assertEqual(parameter.value, 2)
         parameter.is_enabled = False
         self.assertFalse(self.command("nudge", index=0, delta=1))
+
+    def test_session_corners_and_gate_release_across_bank_change(self):
+        class Slot:
+            def __init__(self, label):
+                self.clip = Obj(name=label, is_playing=False, is_recording=False)
+                self.has_clip = True
+                self.is_triggered = False
+                self.is_group_slot = False
+                self.edges = []
+            def set_fire_button_state(self, down):
+                self.edges.append(down)
+        self.song.scenes = [Obj(name=str(i)) for i in range(5)]
+        for i, t in enumerate(self.tracks):
+            t.clip_slots = [Slot("%d/%d" % (i, j)) for j in range(5)]
+        self.command("mode", mode="Session")
+        state = self.pages.snapshot(self.song)
+        self.assertEqual(state["pads"][15], "3/3")
+        self.command("padDown", index=15)
+        self.command("bank", delta=1)
+        self.pages.snapshot(self.song)
+        self.command("axis", axis="horizontal", delta=1)
+        self.pages.snapshot(self.song)
+        self.command("axis", axis="vertical", delta=1)
+        self.assertEqual(self.pages.snapshot(self.song)["pads"][15], "8/4")
+        self.command("padUp", index=15, generation=state["generation"])
+        self.assertEqual(self.tracks[3].clip_slots[3].edges, [True, False])
+        self.assertEqual(self.rings[-1], (5, 1, 4, 4, False))
+
+    def test_keys_pitch_order_and_octave_limits(self):
+        self.command("mode", mode="Keys")
+        pitches = self.pages.snapshot(self.song)["notes"]
+        self.assertEqual(pitches[12], 36)
+        self.assertEqual(pitches[3], 51)
+        self.command("axis", axis="vertical", delta=2)
+        self.assertEqual(self.pages.snapshot(self.song)["notes"][13], 38)
+        self.command("bank", delta=9)
+        self.assertIn(-1, self.pages.snapshot(self.song)["notes"])

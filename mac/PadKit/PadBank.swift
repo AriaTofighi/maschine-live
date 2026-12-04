@@ -31,7 +31,7 @@ public struct PadBank {
     public mutating func suppressUntilRelease(_ pads: [Int]) { consumed.formUnion(pads) }
 
     public mutating func setNotes(_ next: [UInt8]) {
-        precondition(next.count == 16 && next.allSatisfy { $0 < 128 })
+        precondition(next.count == 16 && next.allSatisfy { $0 <= 128 })
         notes = next
     }
 
@@ -49,6 +49,7 @@ public struct PadBank {
             return pad == 12 ? .undo : .redo
         }
         let pitch = notes[pad]
+        guard pitch < 128 else { consumed.insert(pad); return nil }
         let alreadyPlaying = sounding.values.contains(pitch)
         sounding[pad] = pitch
         return alreadyPlaying ? nil : .midi([0x90, pitch, max(1, min(127, velocity))])

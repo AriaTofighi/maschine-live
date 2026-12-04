@@ -303,8 +303,11 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     private func applyLayout() {
-        guard nextLayout != layout else { return }
-        let notes = nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note)
+        let notes: [UInt8]
+        if controls.page?.mode == "Keys", let keys = controls.page?.notes, keys.count == 16 {
+            notes = keys.map { (0...127).contains($0) ? UInt8($0) : 128 }
+        } else { notes = nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note) }
+        guard nextLayout != layout || notes != bank.notes else { return }
         let rebind = notes != bank.notes || nextLayout?.target != layout?.target
         if rebind && (!bank.held.isEmpty || !peaks.isEmpty) { return }
         if rebind { lastPad = nil }
@@ -352,6 +355,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func samplePad(_ pad: Int, pressure: Int) {
+        if controls.pad(pad, pressure: pressure) { return }
         let now = DispatchTime.now().uptimeNanoseconds
         if let peak = peaks[pad] {
             if now < peak.deadline && pressure > bank.release {
@@ -490,6 +494,7 @@ final class Host: NSObject, NSApplicationDelegate {
 
     func releaseNotes() {
         controls.cancelTouches()
+        controls.resetPads()
         shiftHeld = false
         discardPeaks()
         for message in bank.releaseAll() { send(message) }
@@ -507,6 +512,10 @@ final class Host: NSObject, NSApplicationDelegate {
         for i in 0..<16 {
             if bank.held.contains(i) {
                 lights.setPad(i, color: .white, brightness: .flash)
+            } else if let palette = controls.page?.lights, palette.count == 16 {
+                let colors: [String: MK3ColorGroup] = ["empty": .white, "key": .blue, "root": .cyan, "clip": .blue,
+                                                      "playing": .green, "record": .red, "queued": .warmYellow]
+                lights.setPad(i, color: colors[palette[i]] ?? .off, brightness: palette[i] == "empty" ? .dim : .bright)
             } else if let layout, layout.hasRack {
                 let pad = layout.pads[PadBank.printedIndex(i)]
                 lights.setPad(i, color: pad.occupied ? .drumColor(pad.color) : .off,

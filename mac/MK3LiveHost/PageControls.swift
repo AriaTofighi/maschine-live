@@ -6,8 +6,47 @@ import PadKit
 final class PageControls: NSObject {
     unowned let host: Host
     private(set) var page: ControlPage?
+    private let waveforms = WaveformCache()
+    private var requestedFile: String?
+    private(set) var waveform: Waveform?
+    private func selectFile(_ path: String?) {
+        guard path != requestedFile else { return }
+        requestedFile = path
+        waveform = nil
+        waveforms.load(path) { [weak self] waveform in
+            guard let self, self.requestedFile == path else { return }
+            self.waveform = waveform
+            self.host.updateLiveFaces()
+        }
+    }
     let chooser = NSPopUpButton()
-    var modes = ["Drum", "Mixer", "Device", "Session", "Keys", "Step"]
+    let modes = ShortcutProfile.modes
+    private var mappings = ShortcutProfile.factory
+    private let mappingURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("MK3Live/mappings.json")
+    private let mappingStatus = NSTextField(wrappingLabelWithString: "")
+    private func loadMappings(restore: Bool = false) {
+        do {
+            if restore || !FileManager.default.fileExists(atPath: mappingURL.path) {
+                try ShortcutProfile.restore(mappingURL)
+            }
+            mappings = try ShortcutProfile.read(mappingURL)
+            mappingStatus.stringValue = "Loaded " + String(mappings.bindings.count) + " personal shortcuts"
+        } catch { mappingStatus.stringValue = error.localizedDescription }
+    }
+
+    @objc private func reloadMappings() { loadMappings() }
+    @objc private func restoreMappings() { loadMappings(restore: true) }
+
+    private func mapped(_ control: String) -> Bool {
+        guard let b = mappings.match(control, mode: page?.mode ?? "Drum", shift: host.shiftHeld) else { return false }
+        if b.action.hasPrefix("page.") { select(String(b.action.dropFirst(5))) }
+        else {
+            if b.action == "edit.drums" { host.panicNotes(); host.endTouch(); cancelTouches() }
+            host.bridge?.command(b.action, session: host.session, fields: b.track.map { ["track": $0] } ?? [:])
+        }
+        return true
+    }
     private var tokens = [Int: String]()
     var clockOffset: Double?
     private var anchor: BeatAnchor?
@@ -25,6 +64,7 @@ final class PageControls: NSObject {
     init(host: Host) { self.host = host }
 
     func toolbar() -> NSView {
+        loadMappings()
         chooser.addItems(withTitles: modes)
         chooser.target = self
         chooser.action = #selector(choose)
@@ -33,6 +73,7 @@ final class PageControls: NSObject {
     }
 
     func reset() {
+        selectFile(nil)
         page = nil
         clockOffset = nil
         updateAnchor(nil)
@@ -51,6 +92,7 @@ final class PageControls: NSObject {
             remainder = Array(repeating: 0, count: 8)
         }
         page = next
+        selectFile(next.mode == "Browser" ? next.localFile : nil)
         updateAnchor(next.mode == "Step" ? raw["clock"] as? [String: Any] : nil)
         if pendingMode == next.mode { pendingMode = nil }
         if pendingMode == nil { chooser.selectItem(withTitle: next.mode) }
@@ -95,7 +137,8 @@ final class PageControls: NSObject {
     }
 
     func button(_ button: MK3Button, down: Bool) -> Bool {
-        let modeButtons: [MK3Button: String] = [.padMode: "Drum", .mixer: "Mixer", .plugin: "Device", .scene: "Session", .keyboard: "Keys", .step: "Step"]
+        if down && mapped(button.identifier) { return true }
+        let modeButtons: [MK3Button: String] = [.padMode: "Drum", .mixer: "Mixer", .plugin: "Device", .scene: "Session", .keyboard: "Keys", .step: "Step", .browser: "Browser"]
         if button == .select { selectHeld = down }
         if button == .erase { eraseHeld = down }
         if button == .swing { swingHeld = down }
@@ -104,9 +147,8 @@ final class PageControls: NSObject {
             return true
         }
         guard let page, page.mode != "Drum" || pendingMode != nil else { return false }
-        let touchButtons: [MK3Button] = [.knobTouch1,.knobTouch2,.knobTouch3,.knobTouch4,.knobTouch5,.knobTouch6,.knobTouch7,.knobTouch8]
-        let soft: [MK3Button] = [.d1,.d2,.d3,.d4,.d5,.d6,.d7,.d8]
-        if let i = touchButtons.firstIndex(of: button) {
+        if let i = button.knobTouchIndex {
+            guard page.mode == "Mixer" || page.mode == "Device" else { return true }
             if down {
                 touched.insert(i)
                 let token = UUID().uuidString
@@ -119,7 +161,7 @@ final class PageControls: NSObject {
             }
             return true
         }
-        if let i = soft.firstIndex(of: button) {
+        if let i = button.displayButtonIndex {
             if down { send("soft", ["index": i]) }
             return true
         }
@@ -166,6 +208,7 @@ final class PageControls: NSObject {
 
     func turn(_ index: Int, delta: Int, span: Int) -> Bool {
         guard let page, page.mode != "Drum" || pendingMode != nil else { return false }
+        guard ["Mixer", "Device", "Step"].contains(page.mode) else { return true }
         guard pendingMode == nil, remainder.indices.contains(index), span > 0,
               !touched.contains(index) || tokens[index] != nil else { return true }
         remainder[index] += Double(delta) * 127 / Double(span)
@@ -215,6 +258,17 @@ final class PageControls: NSObject {
             }
             stack.addArrangedSubview(NSStackView(views: buttons))
         }
+        stack.addArrangedSubview(NSStackView(views: ["Shift", "Select", "Erase", "Swing"].enumerated().map { i, name in
+            let button = NSButton(checkboxWithTitle: name, target: self, action: #selector(modifier(_:)))
+            button.tag = i
+            return button
+        }))
+        stack.addArrangedSubview(NSStackView(views: [
+            NSButton(title: "Group A shortcut", target: self, action: #selector(groupA)),
+            NSButton(title: "Reload mappings", target: self, action: #selector(reloadMappings)),
+            NSButton(title: "Restore factory mappings", target: self, action: #selector(restoreMappings))
+        ]))
+        stack.addArrangedSubview(mappingStatus)
         let panel = NSPanel(contentRect: .zero, styleMask: [.titled,.closable,.utilityWindow], backing: .buffered, defer: false)
         panel.title = "Page buttons and encoders"
         panel.contentView = stack
@@ -223,6 +277,18 @@ final class PageControls: NSObject {
         panel.center()
         panel.makeKeyAndOrderFront(nil)
         window = panel
+    }
+
+    @objc private func groupA() { _ = mapped("g1") }
+    @objc private func modifier(_ sender: NSButton) {
+        guard !host.inputStarted else { sender.state = .off; return }
+        let on = sender.state == .on
+        switch sender.tag {
+        case 0: host.shiftHeld = on
+        case 1: selectHeld = on
+        case 2: eraseHeld = on
+        default: swingHeld = on
+        }
     }
 
     @objc private func desktopPad(_ button: NSButton) {
@@ -240,7 +306,7 @@ final class PageControls: NSObject {
         let i = button.tag % 8
         switch button.tag / 8 {
         case 0: send("soft", ["index": i])
-        case 1, 2: send("nudge", ["index": i, "delta": button.tag < 16 ? -1 : 1, "fine": false])
+        case 1, 2: send("nudge", ["index": i, "delta": button.tag < 16 ? -1 : 1, "fine": host.shiftHeld])
         default:
             let buttons: [MK3Button] = [.arrowLeft,.arrowRight,.navLeft,.navRight,.navUp,.navDown,.navPush]
             _ = self.button(buttons[i], down: true)

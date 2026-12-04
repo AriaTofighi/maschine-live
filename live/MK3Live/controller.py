@@ -9,8 +9,8 @@ from . import __version__
 
 
 class Transport:
-    def __init__(self, highlight=None):
-        self.pages = Pages(highlight)
+    def __init__(self, highlight=None, browser=None):
+        self.pages = Pages(highlight, browser)
         self.session = None
         self.timing = ""
         self.last_id = 0
@@ -63,6 +63,12 @@ class Transport:
         if isinstance(action, str) and action.startswith("drum."):
             self.next_drums = 0
             return self.drum_controls.apply(cmd, song)
+        if action == "edit.drums":
+            matches = [t for t in song.tracks if t.name == cmd.get("track")]
+            if len(matches) != 1:
+                return False
+            song.view.selected_track = matches[0]
+            return self.pages.apply({"action": "page.mode", "mode": "Drum"}, song)
         if action == "transport.tap":
             song.tap_tempo()
             return True

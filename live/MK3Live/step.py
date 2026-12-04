@@ -14,8 +14,8 @@ def undo_step(song):
 
 
 def make_note(**fields):
-    from Live.Clip import MidiNoteSpecification
-    return MidiNoteSpecification(**fields)
+    import Live
+    return Live.Clip.MidiNoteSpecification(**fields)
 
 
 class Steps:

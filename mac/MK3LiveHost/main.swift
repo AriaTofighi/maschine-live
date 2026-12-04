@@ -334,7 +334,7 @@ final class Host: NSObject, NSApplicationDelegate {
         hitButton.toolTip = "Send MIDI note \(notes[12]) at velocity 100 for 100 ms."
     }
 
-    private func updateLiveFaces() {
+    func updateLiveFaces() {
         guard session != nil, !selectedTrack.isEmpty else { return }
         var summary = String(format: "%@ · %.1f BPM · %@", selectedTrack, tempo, livePlaying ? "Playing" : "Stopped")
         if let layout, !layout.target.isEmpty {
@@ -349,7 +349,9 @@ final class Host: NSObject, NSApplicationDelegate {
             liveFaces = [.track(name: selectedTrack, tempo: tempo), .transport(playing: livePlaying, volume: volume)]
         }
         if let page = controls.page, page.mode != "Drum" {
-            liveFaces = [.controls(page, panel: 0), .controls(page, panel: 1)]
+            if page.mode == "Browser" {
+                liveFaces = [.browser(page, detail: false, waveform: nil), .browser(page, detail: true, waveform: controls.waveform)]
+            } else { liveFaces = [.controls(page, panel: 0), .controls(page, panel: 1)] }
         }
         if let target = nextLayout?.target, !target.isEmpty && target != selectedTrack { summary += " · Pads: " + target }
         if let status = nextLayout?.status, !status.isEmpty { summary += " · " + status }
@@ -427,8 +429,8 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     @objc func panicNotes() {
-        finishDesktopHit()
         discardPeaks()
+        finishDesktopHit()
         for message in bank.releaseAll(waitForRelease: true) { send(message) }
         applyLayout()
         updateDesktopControls()
@@ -525,8 +527,9 @@ final class Host: NSObject, NSApplicationDelegate {
         ledDirty = false
         ledPending = true
         var lights = MK3LEDFrame()
+        let held = bank.held
         for i in 0..<16 {
-            if controls.playhead == i || bank.held.contains(i) {
+            if controls.playhead == i || held.contains(i) {
                 lights.setPad(i, color: .white, brightness: .flash)
             } else if let palette = controls.page?.lights, palette.count == 16 {
                 let colors: [String: MK3ColorGroup] = ["empty": .white, "key": .blue, "root": .cyan, "clip": .blue,

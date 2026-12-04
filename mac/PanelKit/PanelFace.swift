@@ -9,6 +9,7 @@ public enum PanelFace: Equatable {
     case track(name: String, tempo: Double)
     case transport(playing: Bool, volume: String)
     case controls(ControlPage, panel: Int)
+    case browser(ControlPage, detail: Bool, waveform: Waveform?)
     case drums(DrumLayout)
     case drumDetail(pad: DrumLayout.Pad?, editTrack: String, tempo: Double, playing: Bool, volume: String, recordTarget: String)
     case marker(panel: Int, frame: Int)
@@ -53,7 +54,7 @@ public enum PanelFace: Equatable {
                         if row == 0, let columns = page.columns, column < columns.count {
                             draw(columns[column], size: 16, y: 203, gray: 0.78, x: x, width: 221)
                         }
-                        let state = page.lights?[index] ?? ""
+                        let state = page.lights.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? ""
                         let prefix = ["playing": "▶ ", "queued": "… ", "record": "● ", "root": "◆ "][state] ?? ""
                         draw(prefix + pads[index], size: 21, y: y, gray: state == "empty" || state == "off" ? 0.48 : 1,
                              x: x, width: 221)
@@ -70,6 +71,29 @@ public enum PanelFace: Equatable {
                 }
             }
             draw(page.footer ?? "", size: 14, y: 12, gray: 0.8, x: 12, width: 456)
+            return canvas
+        case let .browser(page, detail, waveform):
+            draw(detail ? (page.title ?? "Selection") : "Places", size: 24, y: 238, gray: 1)
+            if detail {
+                if let waveform {
+                    canvas.setFillColor(red: 0.35, green: 0.8, blue: 0.65, alpha: 1)
+                    for (i, peak) in waveform.peaks.enumerated() {
+                        let height = max(1, CGFloat(min(1, peak)) * 112)
+                        canvas.fill(CGRect(x: 24 + CGFloat(i) * 4.5, y: 151 - height / 2, width: 3, height: height))
+                    }
+                    draw(String(format: "%.2f s", waveform.seconds), size: 18, y: 72, gray: 0.9)
+                } else if page.localFile != nil {
+                    draw("Waveform unavailable", size: 18, y: 150, gray: 0.65)
+                }
+                draw(page.preview ?? "", size: 16, y: 44, gray: 0.82)
+                draw(page.footer ?? "", size: 15, y: 16, gray: 0.9)
+            } else {
+                for (i, row) in (page.rows ?? []).prefix(8).enumerated() {
+                    let prefix = row.selected == true ? "› " : "  "
+                    draw(prefix + row.label + (row.value == "Folder" ? " /" : ""), size: 19,
+                         y: CGFloat(207 - 27 * i), gray: row.selected == true ? 1 : 0.74)
+                }
+            }
             return canvas
         case let .drums(layout):
             draw(layout.target, size: 23, y: 237, gray: 1, x: 8)

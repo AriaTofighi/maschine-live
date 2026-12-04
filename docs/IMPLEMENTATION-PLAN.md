@@ -6,7 +6,7 @@ Use the M5 MacBook Air and Live 12 Suite described in the brief as the target. R
 
 ## Current phase and handoff
 
-**Phase 0 is active. The next milestone is a physical MK3 bench run.** The Phase 1 desktop recording check passed in Live 12.4.5 Suite. Physical input, visible feedback and hardware latency still need the MK3. This file is the source of truth for the plan and project status. Update the phase table, evidence and next action here when work lands or a bench result changes a decision.
+**Software for phases 1–7 is implemented. Phase 0 physical acceptance and the later Live and hardware checks are open.** The Phase 1 desktop recording check passed in Live 12.4.5 Suite. Physical input, visible feedback and hardware latency still need the MK3. This file is the source of truth for the plan and project status. Update the phase table, evidence and next action here when work lands or a bench result changes a decision.
 
 **Bench baseline:** commit `55d0827` on 2026-12-03. The host was built and launched on macOS 27.2.1 with Xcode 27.2. Live 12.4.5 Suite was installed. The USB inventory showed no MK3 during that run.
 
@@ -38,7 +38,7 @@ These are focused engineering days for one Swift and Python developer with regul
 | 4 | Software implemented · Live launch and keyboard bench pending | Session launcher, Live highlight and scale keyboard | 2 | 3–5 |
 | 5 | Software implemented · Live edits and LED timing pending | MIDI clip editing and a beat-synchronized LED playhead | 2 and 4 | 5–8 |
 | 6 | Signed pair and local installer tested · physical reliability pending | Recovery tests, installer and personal release | 3–5 | 3–5 |
-| 7 | Planned | Live Places browser, auditioning, preset-loading trial and shortcuts | 6 | 5–9 |
+| 7 | Browser and mappings implemented · live cue/load bench pending | Live Places browser, auditioning, preset-loading trial and shortcuts | 6 | 5–9 |
 
 Budget **10–18 days for the playable release**, **25–43 days total for the core controller**, and **30–52 days total with browsing and shortcuts**. The estimate assumes a saved Pigments Rack and auditioning through Live. Estimate direct profiles for un-racked plug-ins, a separate preview engine, production Note Repeat, full NKS support, public distribution or a React editor separately if picked up.
 

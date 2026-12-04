@@ -1,6 +1,6 @@
 # Maschine Live
 
-A native macOS host and an Ableton Live 12 Remote Script for the full-size Maschine MK3. This is the first hardware-bench build. Pads publish fixed-velocity notes 36–51 on a dedicated CoreMIDI source. Play/Stop control Live, encoder 1 adjusts the selected track’s volume, and the panels show its name, tempo, volume and transport state. The physical PLAY LED follows Live. The input path uses a vendored, reviewed version of MK3Kit. [Source audit](docs/MK3KIT-AUDIT.md)
+A native macOS host and an Ableton Live 12 Remote Script for the full-size Maschine MK3. The host sends pad notes through MK3 Performance and mirrors both hardware panels on the Mac. The Remote Script provides Drum, Mixer, Device, Session, Keys, Step and Browser pages. Fixed velocity is the default until physical pad calibration. [Source audit](docs/MK3KIT-AUDIT.md)
 
 For the current phase, test evidence and next task, start with the [implementation plan and progress tracker](docs/IMPLEMENTATION-PLAN.md#current-phase-and-handoff).
 
@@ -61,3 +61,21 @@ python3 scripts/install.py install --library "$HOME/Music/Ableton/User Library"
 ```
 
 The default app location is `~/Applications/MK3Live.app`. Relaunch the host and Live to use the installed pair. The bench shows both versions and the protocol version. **Export diagnostics** saves routing, input/display status and the most recent timing summary. To restore the previous pair, use `rollback` in place of `install`. For removal, deselect MK3Live in Live and run `remove` with the same library and app directory. Prior install files are kept under the app directory’s hidden `.mk3live-install` folder. Choose a separate destination with `--app-dir` when testing a clean profile.
+
+## Browser and personal shortcuts
+
+Press BROWSER or select Browser in the host. The left panel lists Live’s Places and User Library. Turn the four-way encoder to select, push to open a folder or audition again, and use the left arrow to go back. Selection settles for 180 ms before Live receives an audition request. D7 cancels. The right panel shows duration and peaks for readable local WAV and AIFF files. D8 displays its destination before loading a sample into an empty audio slot or requesting a Rack/device preset on a MIDI track. An occupied or frozen audio destination disables sample loading. Preview uses Live’s Cue Out.
+
+The host creates `~/Library/Application Support/MK3Live/mappings.json` on first launch. The default Group A shortcut selects the uniquely named **Drums** track and opens Drum. Its performance target continues to follow arming and routing. The controller window has **Reload mappings** and **Restore factory mappings**. An invalid reload keeps the last working bindings.
+
+```json
+{
+  "version": 1,
+  "bindings": [
+    {"control": "g1", "mode": "*", "modifier": "none", "action": "edit.drums", "track": "Drums"},
+    {"control": "g2", "mode": "Mixer", "modifier": "shift", "action": "page.Device"}
+  ]
+}
+```
+
+Use group buttons `g1`–`g8`, `notes`, `restart` or `fileSave`. Choose a page name or `*`, and `none` or `shift`. Supported actions are `transport.play`, `transport.stop`, `transport.tap`, `edit.undo`, `edit.redo`, `edit.drums` and `page.<page name>`. Wildcard and page-specific bindings must use distinct chords. TAP, the Undo/Redo pads, SWING + encoder and NOTE REPEAT are reserved.

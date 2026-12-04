@@ -92,14 +92,14 @@ public final class LiveBridge {
             if let data { self.buffer.append(data) }
             while let end = self.buffer.firstIndex(of: 10) {
                 let line = self.buffer.prefix(upTo: end)
-                guard line.count <= 8192,
+                guard line.count <= 65536,
                       let msg = (try? JSONSerialization.jsonObject(with: line)) as? Message else {
                     self.closePeer(); return
                 }
                 self.buffer.removeSubrange(...end)
                 guard self.handle(msg) else { self.closePeer(); return }
             }
-            if done || error != nil || self.buffer.count > 8192 { self.closePeer() }
+            if done || error != nil || self.buffer.count > 65536 { self.closePeer() }
             else { self.receive(connection) }
         }
     }

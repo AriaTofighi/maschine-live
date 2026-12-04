@@ -8,6 +8,7 @@ public enum PanelFace: Equatable {
     case waiting(String)
     case track(name: String, tempo: Double)
     case transport(playing: Bool, volume: String)
+    case controls(ControlPage, panel: Int)
     case drums(DrumLayout)
     case drumDetail(pad: DrumLayout.Pad?, editTrack: String, tempo: Double, playing: Bool, volume: String, recordTarget: String)
     case marker(panel: Int, frame: Int)
@@ -40,6 +41,19 @@ public enum PanelFace: Equatable {
             (label, value, detail) = ("SELECTED TRACK", name, String(format: "%.1f BPM", tempo))
         case let .transport(playing, volume):
             (label, value, detail) = ("TRANSPORT", playing ? "Playing" : "Stopped", "Track volume   " + volume)
+        case let .controls(page, panel):
+            draw(page.title ?? page.mode, size: 23, y: 238, gray: 1, x: 12)
+            for (offset, row) in (page.rows ?? []).dropFirst(panel * 4).prefix(4).enumerated() {
+                let y = CGFloat(184 - offset * 46)
+                draw((row.selected == true ? "› " : "") + row.label, size: 20, y: y, gray: 1, x: 14, width: 245)
+                draw(row.value, size: 19, y: y, gray: 0.86, x: 265, width: 202)
+                if let level = row.meter, level > 0 {
+                    canvas.setFillColor(red: 0.3, green: 0.8, blue: 0.5, alpha: 1)
+                    canvas.fill(CGRect(x: 15, y: y - 7, width: CGFloat(min(level, 8) * 22), height: 3))
+                }
+            }
+            draw(page.footer ?? "", size: 14, y: 12, gray: 0.8, x: 12, width: 456)
+            return canvas
         case let .drums(layout):
             draw(layout.target, size: 23, y: 237, gray: 1, x: 8)
             for (index, pad) in layout.pads.prefix(16).enumerated() {

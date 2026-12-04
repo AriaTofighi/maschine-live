@@ -24,7 +24,7 @@ class HardwareBench(ControlSurface):
     def __init__(self, c_instance):
         super().__init__(c_instance)
         self._bridge = Connection()
-        self._transport = Transport()
+        self._transport = Transport(getattr(c_instance, "set_session_highlight", None))
         self._bridge.start()
         self._owner = threading.get_ident()
         self._previous = None

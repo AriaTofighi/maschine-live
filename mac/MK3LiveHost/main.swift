@@ -20,7 +20,8 @@ final class Host: NSObject, NSApplicationDelegate {
     let velocityChoice = NSPopUpButton()
     var velocityMode = VelocityMode.fixed
     private var peaks = [Int: (pressure: Int, deadline: UInt64, timer: DispatchWorkItem)]()
-    private var shiftHeld = false
+    lazy var controls = PageControls(host: self)
+    var shiftHeld = false
     private var nextLayout: DrumLayout?
     private var layout: DrumLayout?
     private var lastPad: Int?
@@ -88,6 +89,7 @@ final class Host: NSObject, NSApplicationDelegate {
             let server = try LiveBridge(keyURL: support.appendingPathComponent("MK3Live/bridge.key"))
             server.onSession = { [weak self] id in
                 guard let self else { return }
+                self.controls.reset()
                 self.gesture = nil
                 self.generation = 0
                 self.residual = 0
@@ -120,6 +122,7 @@ final class Host: NSObject, NSApplicationDelegate {
                                          preview.heightAnchor.constraint(equalToConstant: 159)])
         }
         stack.addArrangedSubview(previewRow)
+        stack.addArrangedSubview(controls.toolbar())
         for view in [route, liveStatus, status, screens, events] { stack.addArrangedSubview(view) }
         hitButton.toolTip = "Send MIDI note 36 at velocity 100 for 100 ms."
         let panic = NSButton(title: "Panic", target: self, action: #selector(panicNotes))
@@ -164,6 +167,7 @@ final class Host: NSObject, NSApplicationDelegate {
         hid.onKnobDelta = { [weak self] i, delta, span in
             guard let self else { return }
             self.record("knob", i, delta, span)
+            if self.controls.turn(i, delta: delta, span: span) { return }
             if i == 0, self.session != nil, self.generation > 0 {
                 self.residual += Double(delta) * 127 / Double(span)
                 let steps = Int(self.residual)
@@ -181,6 +185,10 @@ final class Host: NSObject, NSApplicationDelegate {
                     self.velocityChoice.selectItem(at: self.velocityMode == .fixed ? 1 : 0)
                     self.changeVelocity()
                 }
+                if self?.controls.button(button, down: down) == true {
+                    self?.record("button", button.rawValue, down ? 1 : 0)
+                    return
+                }
                 if button == .shift { self?.shiftHeld = down }
                 if down && button == .rec { self?.recordSlot() }
                 if down && button == .arrowLeft { self?.bankDown() }
@@ -197,7 +205,7 @@ final class Host: NSObject, NSApplicationDelegate {
                     self?.sendTransport(playing: button == .play)
                 }
                 self?.record("button", button.rawValue, down ? 1 : 0)
-            case .encoder(let step): self?.record("encoder", 0, step)
+            case .encoder(let step): self?.controls.axis(step); self?.record("encoder", 0, step)
             case .strip(let position): self?.record("strip", 0, position ?? -1)
             default: break
             }
@@ -226,6 +234,7 @@ final class Host: NSObject, NSApplicationDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self else { return }
             let now = ProcessInfo.processInfo.systemUptime
+            self.controls.heartbeat(now)
             if self.gesture != nil, now - self.lastHeartbeat >= 0.2 {
                 self.lastHeartbeat = now
                 self.sendVolume("gesture.held")
@@ -286,6 +295,7 @@ final class Host: NSObject, NSApplicationDelegate {
            let json = try? JSONSerialization.data(withJSONObject: data) {
             nextLayout = try? JSONDecoder().decode(DrumLayout.self, from: json)
         } else { nextLayout = nil }
+        controls.receive(msg["page"])
         applyLayout()
         updateDesktopControls()
         updateLiveFaces()
@@ -319,6 +329,9 @@ final class Host: NSObject, NSApplicationDelegate {
                                           playing: livePlaying, volume: volume, recordTarget: destination)]
         } else {
             liveFaces = [.track(name: selectedTrack, tempo: tempo), .transport(playing: livePlaying, volume: volume)]
+        }
+        if let page = controls.page, page.mode != "Drum" {
+            liveFaces = [.controls(page, panel: 0), .controls(page, panel: 1)]
         }
         if let target = nextLayout?.target, !target.isEmpty && target != selectedTrack { summary += " · Pads: " + target }
         if let status = nextLayout?.status, !status.isEmpty { summary += " · " + status }
@@ -387,12 +400,13 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     @objc private func willSleep() {
+        controls.cancelTouches()
         shiftHeld = false
         endTouch()
         panicNotes()
     }
 
-    @objc private func panicNotes() {
+    @objc func panicNotes() {
         finishDesktopHit()
         discardPeaks()
         for message in bank.releaseAll(waitForRelease: true) { send(message) }
@@ -475,6 +489,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func releaseNotes() {
+        controls.cancelTouches()
         shiftHeld = false
         discardPeaks()
         for message in bank.releaseAll() { send(message) }

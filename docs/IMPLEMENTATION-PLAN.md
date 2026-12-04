@@ -34,7 +34,7 @@ These are focused engineering days for one Swift and Python developer with regul
 | 0 | Active · hardware checks pending | Pinned SDK, input traces, display and audio continuity tests | Physical MK3 and target Mac | 3–5 |
 | 1 | In progress · real Live desktop recording passed | One playable pad, timed Live controls and two-way feedback | 0 for the physical demo | 3–6 |
 | 2 | Software implemented · hardware calibration pending | Calibrated Drum Rack, transport and hardware shortcuts | 0–1 | 4–7 |
-| 3 | Planned | Eight-track mixer, relative device controls and Pigments Rack | 2 | 4–7 |
+| 3 | Software implemented · Live/Pigments bench pending | Eight-track mixer, relative device controls and Pigments Rack | 2 | 4–7 |
 | 4 | Planned | Session launcher, Live highlight and scale keyboard | 2 | 3–5 |
 | 5 | Planned | MIDI clip editing and a beat-synchronized LED playhead | 2 and 4 | 5–8 |
 | 6 | Planned | Recovery tests, installer and personal release | 3–5 | 3–5 |

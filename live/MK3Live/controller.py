@@ -4,10 +4,12 @@ import queue
 import time
 
 from .drums import DrumControls
+from .pages import Pages
 
 
 class Transport:
-    def __init__(self):
+    def __init__(self, highlight=None):
+        self.pages = Pages(highlight)
         self.session = None
         self.last_id = 0
         self.results = OrderedDict()
@@ -31,6 +33,8 @@ class Transport:
         try:
             self.end_touch()
         finally:
+            self.pages.close()
+            self.pages.mode = "Drum"
             self.session = None
             self.track = None
             self.results.clear()
@@ -44,6 +48,8 @@ class Transport:
 
     def apply(self, cmd, song):
         action = cmd.get("action")
+        if isinstance(action, str) and action.startswith("page."):
+            return self.pages.apply(cmd, song)
         if action == "transport.play":
             if not song.is_playing:
                 song.start_playing()
@@ -104,6 +110,7 @@ class Transport:
             self.next_state = 0
             self.next_drums = 0
         self.bind(song.view.selected_track)
+        self.pages.expire()
         if self.touch is not None and time.monotonic() >= self.touch_deadline:
             self.end_touch()
         deadline = time.monotonic() + 0.002
@@ -148,8 +155,8 @@ class Transport:
                     self.drums = {"target": "", "status": "Drum routing unavailable", "pads": []}
             volume = self.track.mixer_device.volume
             state = (bool(song.is_playing), float(song.tempo), str(self.track.name)[:256],
-                     self.generation, str(volume.str_for_value(volume.value)), self.drums)
+                     self.generation, str(volume.str_for_value(volume.value)), self.drums, self.pages.snapshot(song))
             if state != self.previous:
                 session.reply("snapshot", playing=state[0], tempo=state[1], selected=state[2],
-                              generation=state[3], volume=state[4], drums=state[5])
+                              generation=state[3], volume=state[4], drums=state[5], page=state[6])
                 self.previous = state

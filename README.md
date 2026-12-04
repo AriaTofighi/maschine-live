@@ -1,6 +1,8 @@
 # Maschine Live
 
-A native macOS host and an Ableton Live 12 Remote Script for the full-size Maschine MK3. This is the first hardware-bench build. Pads publish fixed-velocity notes 36–51 on a dedicated CoreMIDI source. Play/Stop control Live, encoder 1 adjusts the selected track’s volume, and the panels show its name, tempo, volume and transport state. The physical PLAY LED follows Live. The input path uses a vendored, reviewed version of MK3Kit. [Source audit](docs/MK3KIT-AUDIT.md) · [Implementation plan](docs/IMPLEMENTATION-PLAN.md)
+A native macOS host and an Ableton Live 12 Remote Script for the full-size Maschine MK3. This is the first hardware-bench build. Pads publish fixed-velocity notes 36–51 on a dedicated CoreMIDI source. Play/Stop control Live, encoder 1 adjusts the selected track’s volume, and the panels show its name, tempo, volume and transport state. The physical PLAY LED follows Live. The input path uses a vendored, reviewed version of MK3Kit. [Source audit](docs/MK3KIT-AUDIT.md)
+
+For the current phase, test evidence and next task, start with the [implementation plan and progress tracker](docs/IMPLEMENTATION-PLAN.md#current-phase-and-handoff).
 
 ## Run
 

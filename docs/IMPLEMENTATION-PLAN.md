@@ -4,26 +4,41 @@ Build a native macOS controller for the full-size Maschine MK3. The first playab
 
 Use the M5 MacBook Air and Live 12 Suite described in the brief as the target. Record the installed macOS build, Live point release and MK3 firmware during the first bench session. Maschine 3 is optional for checking the controller with NI’s own software or working with its kits. The integration runs with Live, the Swift host, and the Remote Script. Start the test Set with a stock Drum Rack and locally available samples so Pigments and NI libraries are optional for development.
 
+## Current phase and handoff
+
+**Phase 0 is active. The next milestone is a physical MK3 bench run.** Phase 1 has a working software path. Its end-to-end test in an actual Live Set is pending. This file is the source of truth for the plan and project status. Update the phase table, evidence and next action here when work lands or a bench result changes a decision.
+
+**Last verified implementation:** commit `55d0827` on 2026-12-03. The host was built and launched on macOS 27.2.1 with Xcode 27.2. Live 12.4.5 Suite was installed. The USB inventory showed no MK3 during that run.
+
+### Evidence so far
+
+- [x] Reviewed and vendored MK3Kit before requesting hardware access. Fixed USB interface cleanup and exposed raw pad pressure and signed knob movement. [Audit and pinned revision](MK3KIT-AUDIT.md)
+- [x] Built the signed bench app and verified its loopback listener. All 38 automated tests passed at the recorded commit. An independent CoreMIDI receiver got 1,000 simulated note-on/off pairs in order. Stable MIDI ID reuse and collision handling passed. [Build and test commands](../README.md#verification)
+- [x] Verified a Play/Stop round trip through the Swift host and Python worker using a simulated Live Song. Tested relative volume, duplicate requests and gesture cleanup in Python.
+- [ ] **Next with the MK3:** Record firmware and USB connection details. Start input in the signed app, capture soft and hard strikes and releases on all 16 pads, and turn an encoder through multiple wraps in both directions. Export the TSV and record its location and any missed events here. [Bench controls](../README.md#hardware-bench)
+- [ ] Complete Phase 0 on hardware. Measure the left, right and combined panel rates, check visible LEDs and screens, run three cable reconnects, and capture continuous audio through ten display claim/release cycles. Record the measured results and NI handback behavior.
+- [ ] **Can proceed with Live before the MK3 arrives:** Load the Remote Script in a disposable Set, inspect its timer statistics in Live’s log while idle and playing, then change tempo and track selection with the mouse and confirm the desktop host follows. When the controller is available, record ten physical hits and verify the controls and displays against the same Set. [Live setup](../README.md#run)
+
 ## Release sequence and estimates
 
 These are focused engineering days for one Swift and Python developer with regular access to the target Mac and controller. The first two phases include measuring the USB and Live callback paths. Revisit the estimate after those measurements, especially if the hardware adapter needs more than a small change to expose raw input.
 
-| Phase | Deliverable | Depends on | Days |
-| --- | --- | --- | --- |
-| 0 | Pinned SDK, input traces, display and audio continuity tests | Physical MK3 and target Mac | 3–5 |
-| 1 | One playable pad, timed Live controls and two-way feedback | 0 for the physical demo | 3–6 |
-| 2 | Calibrated Drum Rack, transport and hardware shortcuts | 0–1 | 4–7 |
-| 3 | Eight-track mixer, relative device controls and Pigments Rack | 2 | 4–7 |
-| 4 | Session launcher, Live highlight and scale keyboard | 2 | 3–5 |
-| 5 | MIDI clip editing and a beat-synchronized LED playhead | 2 and 4 | 5–8 |
-| 6 | Recovery tests, installer and personal release | 3–5 | 3–5 |
-| 7 | Live Places browser, auditioning, preset-loading trial and shortcuts | 6 | 5–9 |
+| Phase | Status | Deliverable | Depends on | Days |
+| --- | --- | --- | --- | --- |
+| 0 | Active · hardware checks pending | Pinned SDK, input traces, display and audio continuity tests | Physical MK3 and target Mac | 3–5 |
+| 1 | In progress · software path tested | One playable pad, timed Live controls and two-way feedback | 0 for the physical demo | 3–6 |
+| 2 | Planned · fixed-velocity pads available | Calibrated Drum Rack, transport and hardware shortcuts | 0–1 | 4–7 |
+| 3 | Planned | Eight-track mixer, relative device controls and Pigments Rack | 2 | 4–7 |
+| 4 | Planned | Session launcher, Live highlight and scale keyboard | 2 | 3–5 |
+| 5 | Planned | MIDI clip editing and a beat-synchronized LED playhead | 2 and 4 | 5–8 |
+| 6 | Planned | Recovery tests, installer and personal release | 3–5 | 3–5 |
+| 7 | Planned | Live Places browser, auditioning, preset-loading trial and shortcuts | 6 | 5–9 |
 
 Budget **10–18 days for the playable release**, **25–43 days total for the core controller**, and **30–52 days total with browsing and shortcuts**. The estimate assumes a saved Pigments Rack and auditioning through Live. Estimate direct profiles for un-racked plug-ins, a separate preview engine, production Note Repeat, full NKS support, public distribution or a React editor separately if picked up.
 
 ## Hardware and software choices
 
-- **MK3Kit is the first hardware backend.** Its Swift package exposes HID input and LEDs plus a separate USB transport for two 480 × 272 RGB565 displays. The author reports hardware verification on macOS 26 and flags newer reconnect and frame-handling changes for a hardware regression test. The package targets macOS 14 or later with Swift tools 5.9. Pin the tested commit with Swift Package Manager and retain its MIT notice. [MK3Kit verification status](https://github.com/chaoyi-ai/MK3Kit#verification-status) · [License](https://github.com/chaoyi-ai/MK3Kit/blob/main/LICENSE)
+- **MK3Kit is the first hardware backend.** Its Swift package exposes HID input and LEDs plus a separate USB transport for two 480 × 272 RGB565 displays. The author reports hardware verification on macOS 26 and flags newer reconnect and frame-handling changes for a hardware regression test. The package targets macOS 14 or later with Swift tools 5.9. The Swift package uses the audited local copy in `vendor/MK3Kit`. Its MIT notice ships in the app bundle. [MK3Kit verification status](https://github.com/chaoyi-ai/MK3Kit#verification-status) · [License](https://github.com/chaoyi-ai/MK3Kit/blob/main/LICENSE)
 - **CustomMaschineMK3 is the behavioral reference.** Its Controller Editor template and Live script are useful for comparing pad order, clip launch and device navigation in a separate session. It supplies text feedback and is GPL-3.0. Write the new bridge independently and record the license of any code deliberately adopted. [Feature list and license](https://github.com/chiakibeats/CustomMaschineMK3) · [Template setup](https://chiakibeats.github.io/CustomMaschineDocs/docs/how-to-install/)
 - **Keep the two other hardware projects as diagnostic references.** openmk3 describes a pre-alpha macOS backend with a DriverKit entitlement dependency. Emerah’s prototype demonstrated screen output on older macOS releases. Use a run on the target Mac to decide whether either can help with a specific failure. The commercial MASCHINE for Live is a reference for how mixer, device and browser screens behave in an existing product. [openmk3](https://github.com/cannuri/openmk3) · [Emerah’s prototype](https://github.com/Emerah/Prototype-NI-MMK3-HID) · [MASCHINE for Live](https://elton47.com/maschine4live/)
 

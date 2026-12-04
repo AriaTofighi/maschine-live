@@ -96,7 +96,7 @@ public enum PanelFace: Equatable {
             }
             return canvas
         case let .drums(layout):
-            draw(layout.target, size: 23, y: 237, gray: 1, x: 8)
+            draw(layout.target.isEmpty ? "Layout · " + (layout.layoutTrack ?? "") : layout.target, size: 23, y: 237, gray: 1, x: 8)
             for (index, pad) in layout.pads.prefix(16).enumerated() {
                 let x = CGFloat((index % 4) * 120 + 3)
                 let y = CGFloat((index / 4) * 57 + 3)

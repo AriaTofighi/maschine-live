@@ -53,6 +53,7 @@ final class PageControls: NSObject {
     private var ledTimer: Timer?
     private(set) var playhead: Int?
     var selectHeld = false
+    var recordHeld = false
     var eraseHeld = false
     var swingHeld = false
     private var controlPads = Set<Int>()
@@ -122,7 +123,7 @@ final class PageControls: NSObject {
 
     func select(_ mode: String) {
         guard host.session != nil, modes.contains(mode) else { reset(); return }
-        if mode != page?.mode { host.panicNotes() }
+        if mode != page?.mode { host.panicNotes(); recordHeld = false }
         host.endTouch()
         cancelTouches()
         pendingMode = mode
@@ -139,6 +140,10 @@ final class PageControls: NSObject {
     func button(_ button: MK3Button, down: Bool) -> Bool {
         if down && mapped(button.identifier) { return true }
         let modeButtons: [MK3Button: String] = [.padMode: "Drum", .mixer: "Mixer", .plugin: "Device", .scene: "Session", .keyboard: "Keys", .step: "Step", .browser: "Browser"]
+        if button == .rec && page?.mode == "Session" {
+            recordHeld = down
+            return true
+        }
         if button == .select { selectHeld = down }
         if button == .erase { eraseHeld = down }
         if button == .swing { swingHeld = down }
@@ -184,6 +189,9 @@ final class PageControls: NSObject {
             return true
         }
         if controlPads.contains(index) { return true }
+        if host.shiftHeld && (index == 12 || index == 13) && !host.bank.isDown(index) {
+            return false   // PadBank owns both edges of the Undo/Redo chord.
+        }
         guard pendingMode != nil || ["Session", "Step"].contains(page?.mode ?? "") else { return false }
         if host.bank.isDown(index) {
             if pressure <= host.bank.release { _ = host.bank.sample(index, pressure: 0) }
@@ -191,7 +199,7 @@ final class PageControls: NSObject {
             controlPads.insert(index)
             if page?.mode == "Step" && selectHeld {
                 send("pitch", ["index": Int(host.bank.notes[index])])
-            } else { send("padDown", ["index": index, "fine": host.shiftHeld, "erase": eraseHeld]) }
+            } else { send("padDown", ["index": index, "fine": host.shiftHeld, "record": recordHeld, "erase": eraseHeld]) }
         }
         return true
     }
@@ -200,6 +208,7 @@ final class PageControls: NSObject {
         for i in controlPads { send("padUp", ["index": i]) }
         controlPads.removeAll()
         selectHeld = false
+        recordHeld = false
         eraseHeld = false
         swingHeld = false
     }
@@ -258,7 +267,7 @@ final class PageControls: NSObject {
             }
             stack.addArrangedSubview(NSStackView(views: buttons))
         }
-        stack.addArrangedSubview(NSStackView(views: ["Shift", "Select", "Erase", "Swing"].enumerated().map { i, name in
+        stack.addArrangedSubview(NSStackView(views: ["Shift", "Select", "Erase", "Swing", "Record empty slot"].enumerated().map { i, name in
             let button = NSButton(checkboxWithTitle: name, target: self, action: #selector(modifier(_:)))
             button.tag = i
             return button
@@ -287,7 +296,8 @@ final class PageControls: NSObject {
         case 0: host.shiftHeld = on
         case 1: selectHeld = on
         case 2: eraseHeld = on
-        default: swingHeld = on
+        case 3: swingHeld = on
+        default: recordHeld = on
         }
     }
 

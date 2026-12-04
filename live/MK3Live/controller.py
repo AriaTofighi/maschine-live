@@ -143,6 +143,7 @@ class Transport:
             if cid != self.last_id + 1:
                 session.closed.set()
                 return
+            applied_start = time.monotonic_ns()
             try:
                 ok = self.apply(cmd, song)
             except Exception:
@@ -151,7 +152,8 @@ class Transport:
             self.last_id = cid
             if len(self.results) > 128:
                 self.results.popitem(last=False)
-            session.reply("result", id=cid, ok=ok)
+            session.reply("result", id=cid, ok=ok, arrivedNs=int(queued_at * 1e9), applyNs=applied_start,
+                          finishNs=time.monotonic_ns(), depth=session.commands.qsize())
             changed = True
         now = time.monotonic()
         if changed or now >= self.next_state:

@@ -45,6 +45,19 @@ class DrumTests(unittest.TestCase):
         self.assertFalse(self.control.snapshot(self.song)["record"])
         self.assertEqual(self.slot.fires, 1)
 
+    def test_manual_reference_preserves_arming(self):
+        self.track.arm = False
+        self.song.view.selected_track = self.track
+        available = self.control.snapshot(self.song)
+        self.assertTrue(available["canReference"])
+        self.assertTrue(self.control.apply(dict(action="drum.reference", generation=available["generation"]), self.song))
+        layout = self.control.snapshot(self.song)
+        self.assertEqual(layout["layoutTrack"], "Drums")
+        self.assertEqual(layout["target"], "")
+        self.assertFalse(layout["record"])
+        self.assertEqual(len(layout["pads"]), 16)
+        self.assertFalse(self.track.arm)
+
     def test_routing_and_banks(self):
         self.song.tracks.append(Obj(**vars(self.track)))
         self.assertFalse(self.control.snapshot(self.song)["pads"])

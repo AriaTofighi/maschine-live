@@ -11,6 +11,8 @@ public struct DrumLayout: Decodable, Equatable {
     }
 
     public let target: String
+    public let layoutTrack: String?
+    public let canReference: Bool?
     public let status: String
     public let pads: [Pad]
     public let scene: Int?

@@ -34,7 +34,7 @@ These are focused engineering days for one Swift and Python developer with regul
 | 0 | Active · hardware checks pending | Pinned SDK, input traces, display and audio continuity tests | Physical MK3 and target Mac | 3–5 |
 | 1 | In progress · real Live desktop recording passed | One playable pad, timed Live controls and two-way feedback | 0 for the physical demo | 3–6 |
 | 2 | Software implemented · hardware calibration pending | Calibrated Drum Rack, transport and hardware shortcuts | 0–1 | 4–7 |
-| 3 | Software implemented · Live/Pigments bench pending | Eight-track mixer, relative device controls and Pigments Rack | 2 | 4–7 |
+| 3 | Mixer, Device and local Pigments Rack implemented · Live reopen pending | Eight-track mixer, relative device controls and Pigments Rack | 2 | 4–7 |
 | 4 | Software implemented · Live launch and keyboard bench pending | Session launcher, Live highlight and scale keyboard | 2 | 3–5 |
 | 5 | Software implemented · Live edits and LED timing pending | MIDI clip editing and a beat-synchronized LED playhead | 2 and 4 | 5–8 |
 | 6 | Signed pair and local installer tested · physical reliability pending | Recovery tests, installer and personal release | 3–5 | 3–5 |
@@ -223,3 +223,10 @@ Build a test Set with at least nine ordinary tracks and five scenes. Include an 
 ### Software fixture evidence
 
 The studio fixture builder produces four local Sets from installed stock templates. Structural checks found eight scenes, ten ordinary tracks, a folded group, two returns, unique automation targets, and distinct two-armed, Monitor In and separate Cue configurations. The local Pigments VST3 edit controller reported parameter IDs 1–4, 165, 166, 5 and 8. The generated Rack contains those eight mappings and a saved local instance’s state. Rack reopening, audible Cue routing and the Studio Set’s behavior in Live still require a Live bench run.
+
+
+### Installed release
+
+Version 0.3 is installed in the personal Applications folder with its matching Remote Script in the active User Library. Code signing and a byte comparison of the installed Python sources passed. The final run passed 12 host, 32 MK3Kit and 15 Python tests. A clean temporary profile passed install, upgrade, rollback, removal and restoration. The existing Live 12 desktop bench session predates the install. The new pair takes effect after the host and Live relaunch.
+
+Live’s file index recognized the three generated WAVs and the instrument Rack under **User Library → MK3 Studio Bench**. The host’s diagnostic export includes per-request worker and Live timing, the host clock offset and the last completed USB write on each panel. The selectable 20/25/30 fps bench and dynamic velocity modes await physical measurement.

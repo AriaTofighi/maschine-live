@@ -56,7 +56,7 @@ class Launcher:
             lights.append(light)
         return dict(mode="Session", title="Session", generation=pages.generation, pads=labels, lights=lights,
                     columns=[str(t.name)[:28] for t in tracks], scenes=[str(s.name)[:28] for s in scenes],
-                    footer="1–4: launch scene · 5–8: stop track · Shift + empty: record")
+                    footer="1–4: launch scene · 5–8: stop track · REC + empty: record")
 
     def apply(self, pages, song, cmd):
         action = cmd["action"]
@@ -91,7 +91,7 @@ class Launcher:
             self.held[i] = slot
             return True
         track = tracks[i % 4]
-        if cmd.get("fine") is True and track.can_be_armed and track.arm and not track.is_frozen:
+        if (cmd.get("record") is True or cmd.get("fine") is True) and track.can_be_armed and track.arm and not track.is_frozen:
             slot.fire()
             return True
         return False

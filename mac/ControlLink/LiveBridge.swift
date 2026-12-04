@@ -9,6 +9,7 @@ public final class LiveBridge {
     public var onSnapshot: ((Message) -> Void)?
     public var onClockOffset: ((Double) -> Void)?
     private var ping: UInt64?
+    public var onTiming: ((Message) -> Void)?
     public var onError: ((String) -> Void)?
 
     private let queue = DispatchQueue(label: "mk3live.bridge")
@@ -165,8 +166,15 @@ public final class LiveBridge {
                     if let page = state?["page"] as? Message, page["generation"] as? Int == generation { publish() }
                 }
             case "result":
-                if let id = msg["id"] as? Int, let command = inflight.removeValue(forKey: id), msg["ok"] as? Bool == false {
-                    report("Live rejected " + (command["action"] as? String ?? "command"))
+                if let id = msg["id"] as? Int, let command = inflight.removeValue(forKey: id) {
+                    let action = command["action"] as? String ?? "command"
+                    var trace = msg
+                    trace["action"] = action
+                    trace["sentNs"] = command["sentNs"]
+                    trace["returnedNs"] = DispatchTime.now().uptimeNanoseconds
+                    let result = trace
+                    DispatchQueue.main.async { self.onTiming?(result) }
+                    if msg["ok"] as? Bool == false { report("Live rejected " + action) }
                 }
             default: break
             }
@@ -256,6 +264,7 @@ public final class LiveBridge {
         for var command in commands {
             nextID += 1
             command["id"] = nextID
+            command["sentNs"] = DispatchTime.now().uptimeNanoseconds
             inflight[nextID] = command
             write(command)
             awaitResult(id: nextID, sessionID: session, retried: false)

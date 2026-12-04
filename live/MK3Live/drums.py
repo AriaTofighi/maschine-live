@@ -41,6 +41,7 @@ def visible_rack(devices):
 
 class DrumControls:
     def __init__(self):
+        self.reference = None
         self.binding = None
         self.generation = 0
 
@@ -50,8 +51,15 @@ class DrumControls:
         pads = []
         scene_number = 0
         record = ""
-        if track is not None:
-            rack = visible_rack(track.devices)
+        if self.reference is not None and self.reference not in song.tracks:
+            self.reference = None
+        source = track if track is not None else self.reference
+        candidate = song.view.selected_track if track is None else None
+        can_reference = candidate is not None and candidate in song.tracks and visible_rack(candidate.devices) is not None
+        if source is not None:
+            rack = visible_rack(source.devices)
+            if track is None:
+                notices.append("Layout: " + str(source.name)[:32])
             if rack is None:
                 notices.insert(0, "Fixed bank · no visible Drum Rack")
             else:
@@ -61,7 +69,8 @@ class DrumControls:
                     pads.append(dict(note=int(pad.note), name=str(pad.name)[:32],
                                      occupied=bool(chains), selected=pad == selected,
                                      muted=bool(pad.mute), solo=bool(pad.solo),
-                                     color=int(chains[0].color if chains else track.color)))
+                                     color=int(chains[0].color if chains else source.color)))
+        if track is not None:
             scenes = list(song.scenes)
             if song.view.selected_scene in scenes:
                 index = scenes.index(song.view.selected_scene)
@@ -73,12 +82,13 @@ class DrumControls:
                         record = "start"
                     elif clip.is_recording:
                         record = "finish"
-        binding = (track, rack, slot, clip, record, tuple(p["note"] for p in pads))
+        binding = (track, rack, slot, clip, record, tuple(p["note"] for p in pads), candidate, can_reference)
         if binding != self.binding:
             self.binding = binding
             self.generation += 1
         return dict(target=str(track.name)[:48] if track is not None else "",
                     status=" · ".join(notices), pads=pads, scene=scene_number,
+                    layoutTrack=str(source.name)[:48] if source is not None else "", canReference=can_reference,
                     record=record, generation=self.generation)
 
     def apply(self, cmd, song):
@@ -86,8 +96,11 @@ class DrumControls:
         state = self.snapshot(song)
         if cmd.get("generation") != self.generation:
             return False
-        _, rack, slot, clip, _, _ = self.binding
+        _, rack, slot, clip, _, _, candidate, can_reference = self.binding
         action = cmd.get("action")
+        if action == "drum.reference" and can_reference:
+            self.reference = candidate
+            return True
         if action == "drum.bank" and rack is not None:
             step = cmd.get("delta")
             if type(step) is not int or step not in (-1, 1):

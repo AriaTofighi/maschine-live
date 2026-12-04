@@ -51,3 +51,13 @@ Choose a page in the host or press MIXER or PLUG-IN. The eight top buttons selec
 **Session and Keys.** SCENE opens a 4 × 4 launcher. The four-way control moves the highlighted rectangle. The top four buttons launch its scenes and the next four stop its tracks. Pads send launch and release to the original slot. SHIFT plus an empty slot records on an armed track. KEYBOARD places the root at bottom left. Page arrows change octave, horizontal navigation changes root, and vertical navigation cycles Live scale, chromatic, major and minor.
 
 **Step.** Select a looping MIDI Session clip and press STEP. Button 1 creates a one-bar clip in a selected empty MIDI slot. SELECT + pad sets the pitch. A pad adds a note in an empty step, selects an existing note, or cycles through stacked notes. ERASE + the selected step removes that note ID. Encoders 1–3 edit velocity, length and probability. The four-way encoder changes page, up/down changes subdivision, and SWING + a turn changes the swing applied to new offbeat sixteenths. The LEDs interpolate Live’s clock between snapshots and expire after 650 ms without a fresh anchor.
+
+## Personal install and rollback
+
+Run `./scripts/build-app.sh` to build the signed app with the matching Python package and mapping guide inside. Install both into your user profile by pointing the installer at your actual User Library.
+
+```sh
+python3 scripts/install.py install --library "$HOME/Music/Ableton/User Library"
+```
+
+The default app location is `~/Applications/MK3Live.app`. Relaunch the host and Live to use the installed pair. The bench shows both versions and the protocol version. **Export diagnostics** saves routing, input/display status and the most recent timing summary. To restore the previous pair, use `rollback` in place of `install`. For removal, deselect MK3Live in Live and run `remove` with the same library and app directory. Prior install files are kept under the app directory’s hidden `.mk3live-install` folder. Choose a separate destination with `--app-dir` when testing a clean profile.

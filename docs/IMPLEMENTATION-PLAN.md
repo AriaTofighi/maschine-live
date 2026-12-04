@@ -37,7 +37,7 @@ These are focused engineering days for one Swift and Python developer with regul
 | 3 | Software implemented · Live/Pigments bench pending | Eight-track mixer, relative device controls and Pigments Rack | 2 | 4–7 |
 | 4 | Software implemented · Live launch and keyboard bench pending | Session launcher, Live highlight and scale keyboard | 2 | 3–5 |
 | 5 | Software implemented · Live edits and LED timing pending | MIDI clip editing and a beat-synchronized LED playhead | 2 and 4 | 5–8 |
-| 6 | Planned | Recovery tests, installer and personal release | 3–5 | 3–5 |
+| 6 | Signed pair and local installer tested · physical reliability pending | Recovery tests, installer and personal release | 3–5 | 3–5 |
 | 7 | Planned | Live Places browser, auditioning, preset-loading trial and shortcuts | 6 | 5–9 |
 
 Budget **10–18 days for the playable release**, **25–43 days total for the core controller**, and **30–52 days total with browsing and shortcuts**. The estimate assumes a saved Pigments Rack and auditioning through Live. Estimate direct profiles for un-racked plug-ins, a separate preview engine, production Note Repeat, full NKS support, public distribution or a React editor separately if picked up.

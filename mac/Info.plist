@@ -5,8 +5,8 @@
 <key>CFBundleIdentifier</key><string>local.maschinelive.host</string>
 <key>CFBundleName</key><string>MK3 Live</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.2</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSInputMonitoringUsageDescription</key><string>Read pad, encoder and button reports from the Maschine MK3.</string>
 </dict></plist>

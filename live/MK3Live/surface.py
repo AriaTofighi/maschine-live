@@ -64,6 +64,7 @@ class HardwareBench(ControlSurface):
             self._stop_timer()
             self._wrong_thread = False
         if len(self._intervals) >= 256:
+            self._transport.timing = timing_summary(self._intervals)
             self.log_message(
                 "MK3Live timer ms %s playing=%s | tick ms %s | command queue wait ms %s"
                 % (timing_summary(self._intervals), self.song().is_playing,

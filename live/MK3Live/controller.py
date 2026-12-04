@@ -5,12 +5,14 @@ import time
 
 from .drums import DrumControls
 from .pages import Pages
+from . import __version__
 
 
 class Transport:
     def __init__(self, highlight=None):
         self.pages = Pages(highlight)
         self.session = None
+        self.timing = ""
         self.last_id = 0
         self.results = OrderedDict()
         self.previous = None
@@ -155,8 +157,8 @@ class Transport:
                     self.drums = {"target": "", "status": "Drum routing unavailable", "pads": []}
             volume = self.track.mixer_device.volume
             state = (bool(song.is_playing), float(song.tempo), str(self.track.name)[:256],
-                     self.generation, str(volume.str_for_value(volume.value)), self.drums, self.pages.snapshot(song))
+                     self.generation, str(volume.str_for_value(volume.value)), self.drums, self.pages.snapshot(song), self.timing)
             if state != self.previous:
                 session.reply("snapshot", playing=state[0], tempo=state[1], selected=state[2],
-                              generation=state[3], volume=state[4], drums=state[5], page=state[6])
+                              generation=state[3], volume=state[4], drums=state[5], page=state[6], timing=state[7], scriptVersion=__version__)
                 self.previous = state

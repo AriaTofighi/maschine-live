@@ -32,6 +32,8 @@ final class Host: NSObject, NSApplicationDelegate {
     let status = NSTextField(wrappingLabelWithString: "Hardware input is off.")
     let screens = NSTextField(wrappingLabelWithString: "Displays released")
     let events = NSTextField(wrappingLabelWithString: "No input")
+    let linkVersion = NSTextField(wrappingLabelWithString: "Host 0.2 · Waiting for Remote Script")
+    private var timing = ""
     let route = NSTextField(wrappingLabelWithString: "")
     var window: NSWindow!
     var trace = [String]()
@@ -98,6 +100,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.selectedTrack = ""
                 self.nextLayout = nil
                 self.applyLayout()
+                self.linkVersion.stringValue = id == nil ? "Host 0.2 · Waiting for Remote Script" : "Host 0.2 · Connected"
                 self.liveStatus.stringValue = id == nil ? "Waiting for Live" : "Live connected"
                 self.liveFaces = Array(repeating: .waiting(id == nil ? "Waiting for Live" : "Waiting for state"), count: 2)
                 self.updateDesktopControls()
@@ -124,7 +127,7 @@ final class Host: NSObject, NSApplicationDelegate {
         }
         stack.addArrangedSubview(previewRow)
         stack.addArrangedSubview(controls.toolbar())
-        for view in [route, liveStatus, status, screens, events] { stack.addArrangedSubview(view) }
+        for view in [route, linkVersion, liveStatus, status, screens, events] { stack.addArrangedSubview(view) }
         hitButton.toolTip = "Send MIDI note 36 at velocity 100 for 100 ms."
         let panic = NSButton(title: "Panic", target: self, action: #selector(panicNotes))
         stack.addArrangedSubview(NSStackView(views: [hitButton] + liveButtons + [panic]))
@@ -132,7 +135,8 @@ final class Host: NSObject, NSApplicationDelegate {
         velocityChoice.target = self
         velocityChoice.action = #selector(changeVelocity)
         stack.addArrangedSubview(NSStackView(views: [previousBank, nextBank, velocityChoice]))
-        stack.addArrangedSubview(sessionRecord)
+        stack.addArrangedSubview(NSStackView(views: [sessionRecord,
+            NSButton(title: "Export diagnostics", target: self, action: #selector(exportDiagnostics))]))
         updateDesktopControls()
         panelMode.selectedSegment = 2
         stack.addArrangedSubview(panelMode)
@@ -214,7 +218,12 @@ final class Host: NSObject, NSApplicationDelegate {
         hid.onConnected = { [weak self] connected in
             guard let self else { return }
             self.status.stringValue = connected ? "MK3 connected" : "MK3 disconnected"
-            if connected { self.updateLEDs() } else { self.endTouch(); self.releaseNotes(); self.releasePanels() }
+            if connected { self.updateLEDs() } else {
+                if self.controls.page?.mode != "Drum", self.session != nil { self.controls.select("Drum") }
+                self.endTouch()
+                self.releaseNotes()
+                self.releasePanels()
+            }
         }
         panels.onFrameWritten = { [weak self] panel, time in
             guard let self, self.benchTimer != nil, time >= self.benchStart,
@@ -288,6 +297,11 @@ final class Host: NSObject, NSApplicationDelegate {
             residual = 0
             generation = next
         }
+        let scriptVersion = msg["scriptVersion"] as? String ?? "0.1"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development"
+        timing = msg["timing"] as? String ?? ""
+        linkVersion.stringValue = "Host \(version) · Script \(scriptVersion) · Protocol 1" +
+            (timing.isEmpty ? "" : " · Timer ms " + timing)
         selectedTrack = name
         tempo = bpm
         livePlaying = playing
@@ -405,6 +419,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     @objc private func willSleep() {
+        if controls.page?.mode != "Drum", session != nil { controls.select("Drum") }
         controls.cancelTouches()
         shiftHeld = false
         endTouch()
@@ -620,6 +635,21 @@ final class Host: NSObject, NSApplicationDelegate {
         capturing.toggle()
         if capturing { trace.removeAll(keepingCapacity: true); traceFull = false }
         latest = capturing ? "Capturing" : "Capture stopped"
+    }
+
+    @objc private func exportDiagnostics() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "MK3 Live diagnostics.json"
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let url = panel.url else { return }
+            let report: [String: Any] = ["versions": self.linkVersion.stringValue, "midi": self.route.stringValue,
+                "input": self.status.stringValue, "panels": self.screens.stringValue, "rate": self.rate.stringValue,
+                "live": self.liveStatus.stringValue, "page": self.controls.page?.mode ?? "Drum",
+                "timer_ms": self.timing, "captured_samples": self.trace.count, "capture_full": self.traceFull,
+                "system": ProcessInfo.processInfo.operatingSystemVersionString]
+            do { try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted,.sortedKeys]).write(to: url, options: .atomic) }
+            catch { self.status.stringValue = error.localizedDescription }
+        }
     }
 
     @objc func exportTrace() {

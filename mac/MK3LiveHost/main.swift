@@ -7,10 +7,27 @@ import PerformanceMIDI
 
 final class Host: NSObject, NSApplicationDelegate {
     let input = HardwareInput()
+    private let hardwarePresence = HardwarePresence()
     var hid: MK3HIDEngine { input.hid }
     let performance = PerformancePads()
     var bank: PadBank { performance.snapshot }
-    let inputTrace = InputTrace()
+    let captureSaveStatus = Text.caption("Captures save in MK3Live/Captures.")
+    lazy var inputTrace = InputTrace { [weak self] result in
+        DispatchQueue.main.async {
+            switch result {
+            case .success(let file):
+                self?.captureSaveStatus.stringValue = "Capture saved in MK3Live/Captures."
+                self?.captureSaveStatus.toolTip = file.path
+                self?.verificationWindow?.readCaptures()
+            case .failure(let error):
+                self?.captureSaveStatus.stringValue = "Save failed. Use Export TSV… to keep this capture."
+                self?.captureSaveStatus.toolTip = error.localizedDescription
+                self?.verificationWindow?.showError(error)
+            }
+        }
+    }
+    var verificationWindow: VerificationWindow?
+    lazy var liveVerification = LiveVerificationLog()
     var bridge: LiveBridge?
     private var activity: NSObjectProtocol?
     var session: String? { didSet { updateActivity() } }
@@ -159,6 +176,9 @@ final class Host: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 if self.commandTimings.count == 256 { self.commandTimings.removeFirst() }
                 self.commandTimings.append(trace)
+                if let check = LiveCheck.acknowledged(trace) {
+                    self.recordLiveCheck(check.control, page: check.page, action: check.action)
+                }
             }
             server.onClockOffset = { [weak self] offset in self?.controls.clockOffset = offset }
             server.onState = { [weak self] id, state in self?.receiveSnapshot(id, state: state) }
@@ -187,11 +207,17 @@ final class Host: NSObject, NSApplicationDelegate {
                 self?.schedulePadFeedback()
             }
         }
-        performance.onSend = { [inputTrace] message in
+        performance.onSend = { [inputTrace] message, pad in
             inputTrace.record(.midiSent, Int(message[1]), Int(message[2]), Int(message[0]), captureOnly: true)
+            if let pad { inputTrace.record(.padMidiSent, pad, Int(message[1]), Int(message[0]), captureOnly: true) }
         }
-        performance.onShortcut = { [weak self] event in
-            DispatchQueue.main.async { self?.liveAction(event == .undo ? "edit.undo" : "edit.redo") }
+        performance.onShortcut = { [weak self] event, pad in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let action = event == .undo ? "edit.undo" : "edit.redo"
+                if let pad { self.fromHardware(.pad(pad)) { self.liveAction(action) } }
+                else { self.liveAction(action) }
+            }
         }
         performance.onError = { [weak self] error in
             DispatchQueue.main.async { self?.route.stringValue = error.localizedDescription }
@@ -199,25 +225,25 @@ final class Host: NSObject, NSApplicationDelegate {
         hid.onPadSample = { [weak self] pad, pressure in
             guard let self else { return }
             self.inputTrace.record(.pad, pad, pressure)
-            let delivered = self.input.deliverPerformance { self.performance.sample(pad, pressure: pressure) }
+            let delivered = self.input.deliverPerformance { self.performance.sample(pad, pressure: pressure, hardware: true) }
             if !delivered {
-                self.input.deliverControl { self.samplePad(pad, pressure: pressure) }
+                self.input.deliverControl { self.fromHardware(.pad(pad)) { self.samplePad(pad, pressure: pressure, hardware: true) } }
             }
         }
         hid.onKnobDelta = { [weak self] i, delta, span in
             guard let self else { return }
             self.inputTrace.record(.knob, i, delta, span)
-            self.input.deliverControl(affectsPads: false) { self.turnKnob(i, delta: delta, span: span) }
+            self.input.deliverControl(affectsPads: false) { self.fromHardware(.knob(i)) { self.turnKnob(i, delta: delta, span: span) } }
         }
         hid.onEvent = { [weak self] event in
             guard let self else { return }
             switch event {
             case .button(let button, let down):
                 self.inputTrace.record(.button, button.rawValue, down ? 1 : 0)
-                self.input.deliverControl { self.handleButton(button, down: down) }
+                self.input.deliverControl { self.fromHardware(.button(button)) { self.handleButton(button, down: down) } }
             case .encoder(let step):
                 self.inputTrace.record(.encoder, 0, step)
-                self.input.deliverControl(affectsPads: false) { self.controls.axis(step) }
+                self.input.deliverControl(affectsPads: false) { self.fromHardware(.encoder) { self.controls.axis(step) } }
             case .strip(let position): self.inputTrace.record(.strip, 0, position ?? -1)
             default: break
             }
@@ -234,6 +260,7 @@ final class Host: NSObject, NSApplicationDelegate {
                   time - self.benchStart < 5_000_000_000 else { return }
             self.transfers[panel] += 1
         }
+        panels.autoRetryInterval = 3
         panels.onStatus = { [weak self] state in
             guard let self else { return }
             self.panelReady = state == .connected
@@ -262,6 +289,31 @@ final class Host: NSObject, NSApplicationDelegate {
             }
         }
         if let timer { RunLoop.main.add(timer, forMode: .common) }
+        hardwarePresence.start { [weak self] present in
+            guard let self else { return }
+            if present {
+                if !self.inputStarted { self.toggleInput() }
+                if !self.displaysWanted { self.claim() }
+            } else if self.inputStarted || self.displaysWanted {
+                self.stopInput()
+            }
+        }
+    }
+
+    private func fromHardware(_ control: HardwareControl, _ body: () -> Void) {
+        let page = (shiftHeld ? "Shift + " : "") + (controls.page?.mode ?? "Drum")
+        LiveBridge.$hardwareOrigin.withValue(["control": control.key, "page": page], operation: body)
+    }
+
+    func recordLiveCheck(_ key: String, page: String, action: String, observed: Bool = false) {
+        do {
+            if try liveVerification.record(control: key, page: page, action: action, observed: observed) {
+                verificationWindow?.refresh()
+            }
+        } catch {
+            captureSaveStatus.stringValue = "Couldn’t save Live verification: " + error.localizedDescription
+            verificationWindow?.showError(error)
+        }
     }
 
     private func turnKnob(_ i: Int, delta: Int, span: Int) {
@@ -307,7 +359,6 @@ final class Host: NSObject, NSApplicationDelegate {
             if self.controls.page?.mode != "Drum", self.session != nil { self.controls.select("Drum") }
             self.endTouch()
             self.releaseNotes()
-            self.releasePanels()
         }
     }
 
@@ -422,8 +473,8 @@ final class Host: NSObject, NSApplicationDelegate {
         updateLEDs()
     }
 
-    func samplePad(_ pad: Int, pressure: Int) {
-        if !controls.pad(pad, pressure: pressure) { performance.sample(pad, pressure: pressure) }
+    func samplePad(_ pad: Int, pressure: Int, hardware: Bool = false) {
+        if !controls.pad(pad, pressure: pressure, hardware: hardware) { performance.sample(pad, pressure: pressure, hardware: hardware) }
     }
 
     func schedulePadFeedback() {
@@ -747,12 +798,13 @@ final class Host: NSObject, NSApplicationDelegate {
 
     @objc func toggleCapture() {
         captureButton.title = inputTrace.toggle() ? "Stop Capture" : "Start Capture"
+        verificationWindow?.updateCaptureGuidance()
     }
 
-    @objc func exportDiagnostics() {
+    @objc func exportDiagnostics(_ sender: Any?) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "MK3 Live diagnostics.json"
-        panel.beginSheetModal(for: window) { result in
+        panel.beginSheetModal(for: (sender as? NSView)?.window ?? NSApp.keyWindow ?? window) { result in
             guard result == .OK, let url = panel.url else { return }
             let report: [String: Any] = ["versions": self.linkVersion.stringValue, "midi": self.route.stringValue,
                 "input": self.status.stringValue, "panels": self.screens.stringValue, "rate": self.rate.stringValue,
@@ -766,13 +818,12 @@ final class Host: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func exportTrace() {
+    @objc func exportTrace(_ sender: Any?) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "mk3-input.tsv"
-        panel.beginSheetModal(for: window) { result in
+        panel.beginSheetModal(for: (sender as? NSView)?.window ?? NSApp.keyWindow ?? window) { result in
             guard result == .OK, let url = panel.url else { return }
-            let lines = ["uptime_ns\tkind\tindex\tvalue\tspan"] + self.inputTrace.captured.map(\.line)
-            do { try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8) }
+            do { try InputTrace.write(self.inputTrace.captured, to: url) }
             catch { self.status.stringValue = error.localizedDescription }
         }
     }
@@ -782,9 +833,11 @@ final class Host: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         session = nil
         NotificationCenter.default.removeObserver(self)
+        hardwarePresence.stop()
         bridge?.stop()
         timer?.invalidate()
         stopInput()
+        inputTrace.finishAndWait()
         midi = nil
         if lockFD >= 0 { close(lockFD) }
     }

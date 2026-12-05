@@ -65,8 +65,8 @@ extension Host {
         }
         let start = Card("Get Started", rows: [
             step(1, "In Live, choose MK3Live as a Control Surface. The Live light turns green when it connects."),
-            step(2, "Arm a MIDI track whose input is MK3 Performance, then turn on MK3 input."),
-            step(3, "Turn on Displays to show Live on the MK3 screens.")
+            step(2, "Arm a MIDI track with an instrument and select MK3 Performance as its input."),
+            step(3, "Connect your MK3. Input and displays start automatically. Allow Input Monitoring if macOS asks.")
         ])
 
         let rows: [[NSView]] = PageGuide.pages.map { page in

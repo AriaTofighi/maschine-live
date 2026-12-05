@@ -16,6 +16,8 @@ python3 scripts/install.py install --library "$HOME/Music/Ableton/User Library"
 
 This installs the app to `~/Applications` and the Remote Script to your User Library. Use your own User Library path if it is somewhere else, then restart Live.
 
+The first build creates a personal **MK3Live Local Build** signing identity in your default macOS keychain. Keep that identity so macOS can recognize later builds and retain your Input Monitoring approval. When upgrading from an older ad-hoc build, allow the installed app once and reopen it.
+
 ## Set up Live
 
 1. In **Settings › Link, Tempo & MIDI**, choose **MK3Live** as a Control Surface. Set its Input and Output to **None**.
@@ -27,8 +29,8 @@ If notes play twice, turn off **Track** for the Maschine's own MIDI port.
 ## Play
 
 1. Open **MK3Live**. The **Live** light turns green once Live is connected.
-2. Turn on **MK3 input**. The first time, macOS asks for Input Monitoring. Allow it, then reopen the app.
-3. Turn on **Displays** to show Live on the MK3 screens.
+2. Connect the MK3. The app starts input and claims the displays when it finds the controller, including after a reconnect. If macOS requests **Input Monitoring**, allow MK3Live and reopen it.
+3. To use the controller with another app, turn off **MK3 input** and **Displays**. The switches stay off until you turn them on, reconnect the controller, or relaunch MK3Live.
 
 Pads play at a fixed velocity of 100. Choose another velocity mode in the **Pads** section.
 
@@ -71,7 +73,26 @@ Group buttons can run your own shortcuts. Edit `~/Library/Application Support/MK
 
 The app works without the hardware. Open **Window › On-Screen Controller** (⌘K) for virtual pads, knobs and buttons. **Test Pad** plays the bottom-left pad.
 
+## Measure pad response
+
+**Window › Hardware Verification** shows the full-size MK3 panel and the three rear audio knobs. Select a control to see its test and evidence. Use **Start Capture**, work the physical control, and **Stop Capture** to update the checklist. Checks accumulate across the TSVs in the app’s Captures folder.
+
+Switch between **Hardware input** (a complete gesture), **MIDI output** (a pad’s note-on and note-off at the host), and **Live confirmed** (a successful Remote Script command reply or an observation you logged in Live). Knob rotation and touch have separate checks. For MIDI, record a note in Live and use **Log an observation in Live…** on that pad to document receipt. The app keeps dated, page-specific Live checks in `~/Library/Application Support/MK3Live/verified-live.json`. [Native Instruments’ MK3 panel layout](https://docs.native-instruments.com/online-guides/maschine-accessibility/en/maschine-hardware-layout.html)
+
+With **MK3 input** on, open **Window › Diagnostics** (⌥⌘D) and choose **Start Capture**. Tap a pad a known number of times, releasing fully each time, then choose **Stop Capture**. The app saves a new TSV in `~/Library/Application Support/MK3Live/Captures/`. It also saves when the buffer fills or you quit during a capture.
+
+Run the analyzer with no filename to read the newest capture. You can also pass the path to an older TSV.
+
+```sh
+python3 scripts/analyze-pad-trace.py
+python3 scripts/analyze-pad-trace.py --press 300 --release 160
+```
+
+Compare each pad’s replayed presses and releases with your strike count. The first run uses the host defaults of 256 and 180. **Trial P/R** gives per-pad starting values from completed strikes. **Fast** counts short release-to-press gaps. The neighbor table includes weak signals below the press threshold and shows how many could cross it. Use `--help` to adjust the timing windows, neighbor pressure floor and peak ratio.
+
 ## Troubleshooting
+
+- **Silence in headphones:** With Maschine MK3 selected as Live’s audio output device, enable stereo **3/4** in **Settings › Audio › Output Config**. On the Main track choose **Main Out › 3/4** for instruments and clips, and **Cue Out › 3/4** for preview audio and the metronome. [NI headphone output assignments](https://support.native-instruments.com/support/solutions/articles/69000879976-using-a-native-instruments-audio-interface-as-system-audio-output)
 
 - **Displays say "In use by…"**: Native Instruments' background agents own the screens. Quit them and turn **Displays** on again:
   ```sh

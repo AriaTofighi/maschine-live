@@ -8,14 +8,14 @@ final class PerformancePads {
     private let lock = NSLock()
     private let timers = DispatchQueue(label: "mk3live.peak", qos: .userInteractive)
     private var bank = PadBank()
-    private var peaks = [Int: (pressure: Int, deadline: DispatchTime, timer: DispatchSourceTimer)]()
+    private var peaks = [Int: (pressure: Int, hardware: Bool, deadline: DispatchTime, timer: DispatchSourceTimer)]()
     private var deferredNotes: [UInt8]?
     private var velocity = VelocityMode.fixed
     private var shifted = false
     private var port: PerformancePort?
     var onEdge: ((Int, Bool) -> Void)?
-    var onShortcut: ((PadEvent) -> Void)?
-    var onSend: (([UInt8]) -> Void)?
+    var onShortcut: ((PadEvent, Int?) -> Void)?
+    var onSend: (([UInt8], Int?) -> Void)?
     var onError: ((Error) -> Void)?
 
     var snapshot: PadBank { lock.withLock { bank } }
@@ -42,7 +42,7 @@ final class PerformancePads {
         }
     }
 
-    func sample(_ pad: Int, pressure: Int) {
+    func sample(_ pad: Int, pressure: Int, hardware: Bool = false) {
         lock.withLock {
             let now = DispatchTime.now()
             if let peak = peaks[pad] {
@@ -62,11 +62,11 @@ final class PerformancePads {
                         if self.peaks[pad]?.deadline == deadline { self.finishPeak(pad) }
                     }
                 }
-                peaks[pad] = (pressure, deadline, timer)
+                peaks[pad] = (pressure, hardware, deadline, timer)
                 timer.schedule(deadline: deadline, leeway: .nanoseconds(0))
                 timer.resume()
             } else {
-                emit(pad, pressure: pressure, shift: shifted)
+                emit(pad, pressure: pressure, shift: shifted, hardware: hardware)
             }
         }
     }
@@ -74,15 +74,15 @@ final class PerformancePads {
     private func finishPeak(_ pad: Int) {
         guard let peak = peaks.removeValue(forKey: pad) else { return }
         peak.timer.cancel()
-        emit(pad, pressure: peak.pressure, shift: false)
+        emit(pad, pressure: peak.pressure, shift: false, hardware: peak.hardware)
     }
 
-    private func emit(_ pad: Int, pressure: Int, shift: Bool) {
+    private func emit(_ pad: Int, pressure: Int, shift: Bool, hardware: Bool) {
         let before = bank.isSounding(pad)
         let strength = velocity.velocity(peak: pressure, threshold: bank.press)
         switch bank.input(pad, pressure: pressure, shift: shift, velocity: strength) {
-        case .midi(let message): send(message)
-        case let event?: onShortcut?(event)
+        case .midi(let message): send(message, source: hardware ? pad : nil)
+        case let event?: onShortcut?(event, hardware ? pad : nil)
         case nil: break
         }
         if before != bank.isSounding(pad) {
@@ -94,11 +94,11 @@ final class PerformancePads {
         }
     }
 
-    private func send(_ message: [UInt8]) {
+    private func send(_ message: [UInt8], source: Int? = nil) {
         do {
             guard let port else { return }
             try port.send(message)
-            onSend?(message)
+            onSend?(message, source)
         } catch { onError?(error) }
     }
 

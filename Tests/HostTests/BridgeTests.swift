@@ -30,6 +30,13 @@ final class BridgeTests: XCTestCase {
         var volumes = [String]()
         let actions = ["Play", "Volume +", "Volume −", "Stop"]
         var decodedCount = 0
+        let playReply = expectation(description: "physical play command acknowledged with its origin")
+        bridge.onTiming = { trace in
+            if trace["action"] as? String == "transport.play" {
+                XCTAssertEqual(LiveCheck.acknowledged(trace)?.control, "button.play")
+                playReply.fulfill()
+            } else { XCTAssertNil(LiveCheck.acknowledged(trace)) }
+        }
         bridge.onDecodedSnapshot = { _, _, page in
             XCTAssertEqual(page?.mode, "Drum")
             decodedCount += 1
@@ -47,7 +54,9 @@ final class BridgeTests: XCTestCase {
                 guard let button = host.liveButtons.first(where: { $0.title == actions[index] }) else { return XCTFail("Missing desktop control") }
                 volumes.append(msg["volume"] as? String ?? "")
                 XCTAssertTrue(button.isEnabled)
-                button.performClick(nil)
+                if actions[index] == "Play" {
+                    LiveBridge.$hardwareOrigin.withValue(["control": "button.play", "page": "Drum"]) { button.performClick(nil) }
+                } else { button.performClick(nil) }
             }
         }
         try bridge.start(port: 0)
@@ -58,7 +67,7 @@ final class BridgeTests: XCTestCase {
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         proc.arguments = ["-B", root.appendingPathComponent("Tests/virtual_live.py").path, key.path, String(port), "--slow-command"]
         try proc.run()
-        wait(for: [stopped], timeout: 9)
+        wait(for: [stopped, playReply], timeout: 9)
         proc.waitUntilExit()
         XCTAssertEqual(proc.terminationStatus, 0)
         XCTAssertEqual(decodedCount, states.count)

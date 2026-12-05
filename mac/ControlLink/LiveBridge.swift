@@ -7,6 +7,8 @@ import PadKit
 /// One ordered control connection. Performance MIDI bypasses this queue.
 public final class LiveBridge {
     public typealias Message = [String: Any]
+    /// Set only around a physical input handler. Keep attribution local to the host.
+    @TaskLocal public static var hardwareOrigin: [String: String]?
     public var onSession: ((String?) -> Void)?
     public var onSnapshot: ((Message) -> Void)?
     public var onDecodedSnapshot: ((Message, DrumLayout?, ControlPage?) -> Void)?
@@ -192,6 +194,8 @@ public final class LiveBridge {
                     trace["applyNs"] = msg.applyNs
                     trace["finishNs"] = msg.finishNs
                     trace["depth"] = msg.depth
+                    trace["hardware"] = command["_hardware"]
+                    trace["mode"] = command["mode"]
                     trace["action"] = action
                     trace["sentNs"] = command["sentNs"]
                     trace["returnedNs"] = DispatchTime.now().uptimeNanoseconds
@@ -258,6 +262,7 @@ public final class LiveBridge {
     }
 
     public func command(_ action: String, session expected: String?, fields: Message) {
+        let origin = Self.hardwareOrigin
         queue.async { [self] in
             guard self.authenticated, let id = self.session, id == expected else { return }
             if action == "gesture.held" || action == "page.held" {
@@ -267,6 +272,7 @@ public final class LiveBridge {
                 }) { return }
             }
             var message = fields
+            message["_hardware"] = origin
             message["kind"] = "command"
             message["session"] = id
             message["action"] = action
@@ -318,6 +324,7 @@ public final class LiveBridge {
             command["id"] = nextID
             command["sentNs"] = DispatchTime.now().uptimeNanoseconds
             inflight[nextID] = command
+            command.removeValue(forKey: "_hardware")
             write(command)
         }
     }

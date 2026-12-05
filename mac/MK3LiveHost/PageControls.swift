@@ -203,7 +203,7 @@ final class PageControls: NSObject {
         return true
     }
 
-    func pad(_ index: Int, pressure: Int) -> Bool {
+    func pad(_ index: Int, pressure: Int, hardware: Bool = false) -> Bool {
         if pressure <= host.bank.release && controlPads.remove(index) != nil {
             host.schedulePadFeedback()
             send("padUp", ["index": index])
@@ -215,7 +215,7 @@ final class PageControls: NSObject {
         }
         guard pendingMode != nil || ["Session", "Step"].contains(page?.mode ?? "") else { return false }
         if host.bank.isDown(index) {
-            if pressure <= host.bank.release { host.performance.sample(index, pressure: 0) }
+            if pressure <= host.bank.release { host.performance.sample(index, pressure: 0, hardware: hardware) }
         } else if pressure >= host.bank.press {
             controlPads.insert(index)
             host.schedulePadFeedback()

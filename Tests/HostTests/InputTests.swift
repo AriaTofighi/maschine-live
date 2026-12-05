@@ -4,6 +4,35 @@ import PadKit
 @testable import MK3LiveHost
 
 final class InputTests: XCTestCase {
+    func testAutosaveKeepsSeparateStoppedFullAndInProgressCaptures() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var files = [URL]()
+        let trace = InputTrace(directory: root.appendingPathComponent("Captures")) { result in
+            switch result {
+            case .success(let url): files.append(url)
+            case .failure(let error): XCTFail(error.localizedDescription)
+            }
+        }
+        XCTAssertTrue(trace.toggle())
+        trace.record(.pad, 12, 600)
+        XCTAssertFalse(trace.toggle())
+        XCTAssertTrue(trace.toggle())
+        for _ in 0..<32768 { trace.record(.pad, 0, 20) }
+        XCTAssertTrue(trace.counts.full)
+        XCTAssertTrue(trace.toggle())
+        trace.record(.pad, 15, 0)
+        trace.finishAndWait()
+        trace.finishAndWait()
+        XCTAssertEqual(files.count, 3)
+        XCTAssertEqual(Set(files).count, 3)
+        let rows = try files.map { try String(contentsOf: $0, encoding: .utf8).components(separatedBy: "\n") }
+        XCTAssertEqual(rows.map(\.count), [2, 32769, 2])
+        XCTAssertEqual(rows.first?.first, "uptime_ns\tkind\tindex\tvalue\tspan")
+        XCTAssertTrue(rows.first?.last?.hasSuffix("\tpad\t12\t600\t0") == true)
+        XCTAssertTrue(rows.last?.last?.hasSuffix("\tpad\t15\t0\t0") == true)
+    }
+
     func testPeakExpiresWithoutServicingMainAndDefersBankUntilRelease() {
         let pads = PerformancePads()
         pads.setVelocity(.peak4ms)

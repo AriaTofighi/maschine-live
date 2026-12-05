@@ -216,6 +216,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         displayState.stringValue = displaysWanted && !panelReady && problem == nil ? "Claiming…" : ""
         displayNotice.stringValue = displaysWanted ? problem ?? "" : ""
         setVisible(displayNotice, !displayNotice.stringValue.isEmpty)
+        verificationWindow?.updateCaptureGuidance()
     }
 
     @objc func inputSwitched() {
@@ -237,6 +238,11 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
 
     // MARK: Diagnostics
 
+    @objc func showVerification() {
+        if verificationWindow == nil { verificationWindow = VerificationWindow(host: self) }
+        verificationWindow?.show()
+    }
+
     @objc func showBench() {
         if let benchWindow { benchWindow.makeKeyAndOrderFront(nil); return }
         panelMode.controlSize = .regular
@@ -251,7 +257,8 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         ])
         let capture = Card("Input Capture", rows: [
             Controls.hstack([captureButton, Controls.push("Export TSV…", target: self, action: #selector(exportTrace))]),
-            events
+            events, captureSaveStatus,
+            Controls.push("Hardware Verification…", target: self, action: #selector(showVerification))
         ])
         let report = Card("Report", rows: [
             linkVersion,
@@ -291,6 +298,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             .separator(),
             item("On-Screen Controller", #selector(PageControls.showControls), "k", target: controls),
+            item("Hardware Verification", #selector(showVerification), target: self),
             item("Diagnostics", #selector(showBench), "d", [.command, .option], target: self)
         ])
         NSApp.windowsMenu = windowMenu.submenu

@@ -1,15 +1,14 @@
 import AppKit
 
 enum Theme {
-    static let window = NSColor(srgbRed: 0.071, green: 0.071, blue: 0.078, alpha: 1)
-    static let stage = NSColor(srgbRed: 0.035, green: 0.035, blue: 0.039, alpha: 1)
-    static let card = NSColor(srgbRed: 0.106, green: 0.106, blue: 0.118, alpha: 1)
-    static let stroke = NSColor(white: 1, alpha: 0.07)
-    static let primaryText = NSColor(white: 1, alpha: 0.92)
-    static let secondaryText = NSColor(white: 1, alpha: 0.55)
-    static let tertiaryText = NSColor(white: 1, alpha: 0.34)
-    static let accent = NSColor(srgbRed: 1.0, green: 0.55, blue: 0.2, alpha: 1)
-    static let idle = NSColor(white: 1, alpha: 0.24)
+    static let stage = NSColor.black
+    static let card = NSColor(white: 1, alpha: 0.045)
+    static let stroke = NSColor.separatorColor
+    static let primaryText = NSColor.labelColor
+    static let secondaryText = NSColor.secondaryLabelColor
+    static let tertiaryText = NSColor.tertiaryLabelColor
+    static let accent = NSColor(srgbRed: 1.0, green: 0.62, blue: 0.24, alpha: 1)
+    static let idle = NSColor.quaternaryLabelColor
 }
 
 /// A filled, rounded rectangle with a hairline border.
@@ -45,26 +44,28 @@ final class Card: Surface {
     let content = NSStackView()
 
     init(_ title: String, rows: [NSView]) {
-        super.init(fill: Theme.card, radius: 12)
+        super.init(fill: Theme.card, radius: 6)
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 12
         content.translatesAutoresizingMaskIntoConstraints = false
         content.setHuggingPriority(.defaultHigh, for: .vertical)
-        content.addArrangedSubview(Text.section(title))
-        content.setCustomSpacing(14, after: content.arrangedSubviews[0])
+        if !title.isEmpty {
+            content.addArrangedSubview(Text.section(title))
+            content.setCustomSpacing(10, after: content.arrangedSubviews[0])
+        }
         for row in rows {
             content.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         }
         addSubview(content)
         NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
-            content.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -16)
+            content.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            content.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -12)
         ])
-        let snug = content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16)
+        let snug = content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)
         snug.priority = .init(200)
         snug.isActive = true
     }
@@ -85,20 +86,14 @@ enum Text {
 
     static func caption(_ string: String = "") -> NSTextField {
         let field = NSTextField(wrappingLabelWithString: string)
-        field.font = .systemFont(ofSize: 11.5)
+        field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         field.textColor = Theme.secondaryText
         field.isSelectable = false
         return field
     }
 
     static func section(_ string: String) -> NSTextField {
-        let field = NSTextField(labelWithString: "")
-        field.attributedStringValue = NSAttributedString(string: string.uppercased(), attributes: [
-            .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-            .foregroundColor: Theme.tertiaryText,
-            .kern: 1.1
-        ])
-        return field
+        label(string, size: 13, weight: .semibold)
     }
 }
 
@@ -168,6 +163,16 @@ enum Controls {
         return stack
     }
 
+    /// A short vertical separator between groups in a bar.
+    static func divider() -> NSView {
+        let line = NSBox()
+        line.boxType = .separator
+        line.translatesAutoresizingMaskIntoConstraints = false
+        line.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        line.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        return line
+    }
+
     /// Gives buttons in a row equal widths.
     static func equalWidths(_ views: [NSView]) {
         guard let first = views.first else { return }
@@ -227,11 +232,29 @@ final class StatusPill: Surface {
     override var toolTip: String? { didSet { refresh() } }
 }
 
-/// The window background, which also lets the window be dragged from empty space.
-final class Backdrop: NSView {
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() { layer?.backgroundColor = Theme.window.cgColor }
+/// The window background: the system's window material, draggable from empty space.
+final class Backdrop: NSVisualEffectView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        material = .windowBackground
+        blendingMode = .behindWindow
+        state = .followsWindowActiveState
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
     override var mouseDownCanMoveWindow: Bool { true }
+}
+
+/// A one-pixel separator line.
+final class Hairline: NSBox {
+    init() {
+        super.init(frame: .zero)
+        boxType = .separator
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 /// A live mirror of one hardware display.
@@ -240,7 +263,7 @@ final class DisplayPreview: NSImageView {
         super.init(frame: .zero)
         imageScaling = .scaleProportionallyUpOrDown
         wantsLayer = true
-        layer?.cornerRadius = 5
+        layer?.cornerRadius = 3
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.backgroundColor = NSColor.black.cgColor

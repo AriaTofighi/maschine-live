@@ -33,7 +33,7 @@ enum PageGuide {
 final class KeyBadge: Surface {
     init(_ title: String) {
         super.init(fill: NSColor(white: 1, alpha: 0.08), radius: 4, border: false)
-        let label = Text.label(title, size: 10, weight: .semibold, color: Theme.secondaryText)
+        let label = Text.label(title.capitalized, size: 11, weight: .medium, color: Theme.secondaryText)
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
@@ -63,7 +63,7 @@ extension Host {
             row.alignment = .firstBaseline
             return row
         }
-        let start = Card("Get Started", rows: [
+        let start = Card("Get started", rows: [
             step(1, "In Live, choose MK3Live as a Control Surface. The Live light turns green when it connects."),
             step(2, "Arm a MIDI track with an instrument and select MK3 Performance as its input."),
             step(3, "Connect your MK3. Input and displays start automatically. Allow Input Monitoring if macOS asks.")
@@ -86,12 +86,11 @@ extension Host {
         grid.column(at: 0).width = 92
         let pages = Card("Pages", rows: [grid])
 
-        let hint = Text.caption("Press a page button on the MK3 or choose a page at the top of the window.")
-        var footer: [NSView] = [hint]
+        var views: [NSView] = [start, pages]
         if fullGuideURL != nil {
-            footer.append(Controls.push("Open Full Guide", target: self, action: #selector(openFullGuide)))
+            views.append(Controls.row(NSView(), [Controls.push("Open Full Guide", target: self, action: #selector(openFullGuide))]))
         }
-        let column = Controls.column([start, pages, Controls.row(footer[0], Array(footer.dropFirst()))], spacing: 12,
+        let column = Controls.column(views, spacing: 12,
                                      insets: NSEdgeInsets(top: 8, left: 16, bottom: 16, right: 16))
         column.widthAnchor.constraint(equalToConstant: 600).isActive = true
         let window = Host.makeWindow(title: "Maschine Live Guide", content: column, utility: true)

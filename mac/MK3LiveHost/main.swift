@@ -11,12 +11,12 @@ final class Host: NSObject, NSApplicationDelegate {
     var hid: MK3HIDEngine { input.hid }
     let performance = PerformancePads()
     var bank: PadBank { performance.snapshot }
-    let captureSaveStatus = Text.caption("Captures save in MK3Live/Captures.")
+    let captureSaveStatus = Text.caption()
     lazy var inputTrace = InputTrace { [weak self] result in
         DispatchQueue.main.async {
             switch result {
             case .success(let file):
-                self?.captureSaveStatus.stringValue = "Capture saved in MK3Live/Captures."
+                self?.captureSaveStatus.stringValue = "Saved to MK3Live/Captures"
                 self?.captureSaveStatus.toolTip = file.path
                 self?.verificationWindow?.readCaptures()
             case .failure(let error):
@@ -43,7 +43,9 @@ final class Host: NSObject, NSApplicationDelegate {
     var displaysWanted = false
     var bridgeError: String?
     let livePill = StatusPill("Live")
-    let mk3Pill = StatusPill("MK3 input", capsule: false)
+    var noticeBar: NSView?
+    var settingsButton: NSButton?
+    let mk3Pill = StatusPill("MK3", capsule: false)
     let displayPill = StatusPill("Displays", capsule: false)
     let inputState = Text.label("", size: 12, color: Theme.secondaryText)
     let displayState = Text.label("", size: 12, color: Theme.secondaryText)
@@ -196,8 +198,8 @@ final class Host: NSObject, NSApplicationDelegate {
             bridge = server
         } catch { bridgeError = error.localizedDescription }
         buildInterface()
-        NotificationCenter.default.addObserver(self, selector: #selector(previewVisibilityChanged),
-            name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(previewVisibilityChanged(_:)),
+            name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         refreshPanels()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep),
             name: NSWorkspace.willSleepNotification, object: nil)
@@ -377,7 +379,7 @@ final class Host: NSObject, NSApplicationDelegate {
             default:
                 _ = MK3InputMonitoringAccess.request()
                 status.stringValue = "Input Monitoring is off"
-                inputNotice.stringValue = "Allow MK3 Live in System Settings › Privacy & Security › Input Monitoring, then reopen the app."
+                inputNotice.stringValue = "Allow Maschine Live in Input Monitoring, then reopen it."
             }
         }
         updateIndicators()
@@ -535,7 +537,7 @@ final class Host: NSObject, NSApplicationDelegate {
         controls.chooser.isEnabled = session != nil
     }
 
-    @objc private func hitPad() {
+    @objc func hitPad() {
         guard hitButton.isEnabled else { return }
         // HID index 12 is the bottom-left printed pad.
         samplePad(12, pressure: bank.press)
@@ -713,8 +715,16 @@ final class Host: NSObject, NSApplicationDelegate {
         refreshPanels()
     }
 
-    @objc private func previewVisibilityChanged() {
-        if window.occlusionState.contains(.visible) {
+    /// The main window or the verification faceplate is showing the displays.
+    var previewVisible: Bool {
+        window?.occlusionState.contains(.visible) == true ||
+            verificationWindow?.window.occlusionState.contains(.visible) == true
+    }
+
+    @objc private func previewVisibilityChanged(_ note: Notification) {
+        guard let changed = note.object as? NSWindow,
+              changed === window || changed === verificationWindow?.window else { return }
+        if changed.occlusionState.contains(.visible) {
             submittedFaces = [nil, nil]
             renderPanels()
         }
@@ -737,7 +747,7 @@ final class Host: NSObject, NSApplicationDelegate {
         guard !changed.isEmpty else { return }
         if !continuous { urgentRender = true }
         guard !renderPending else { return }
-        let preview = window?.occlusionState.contains(.visible) == true
+        let preview = previewVisible
         guard preview || panelReady else { return }
         if !urgentRender && DispatchTime.now() < nextRender {
             if scheduledRender == nil {
@@ -774,9 +784,11 @@ final class Host: NSObject, NSApplicationDelegate {
             }
             let completed = images
             let finish = {
-                if self.window?.occlusionState.contains(.visible) == true {
+                if self.previewVisible {
                     for (panel, image) in completed {
-                        self.previews[panel].image = NSImage(cgImage: image, size: NSSize(width: 480, height: 272))
+                        let frame = NSImage(cgImage: image, size: NSSize(width: 480, height: 272))
+                        self.previews[panel].image = frame
+                        self.verificationWindow?.mirror(panel, frame)
                     }
                 }
                 self.renderPending = false

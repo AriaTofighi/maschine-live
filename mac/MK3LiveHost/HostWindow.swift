@@ -2,6 +2,7 @@ import AppKit
 import MK3Kit
 
 extension NSToolbarItem.Identifier {
+    static let transport = NSToolbarItem.Identifier("transport")
     static let pages = NSToolbarItem.Identifier("pages")
     static let status = NSToolbarItem.Identifier("status")
     static let controller = NSToolbarItem.Identifier("controller")
@@ -20,7 +21,6 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
                               backing: .buffered, defer: false)
         window.title = title
         window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = true
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = backdrop
         NSLayoutConstraint.activate([
@@ -41,75 +41,98 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.mainMenu = mainMenu()
         controls.prepare()
-        controls.chooser.controlSize = .large
 
-        velocityChoice.addItems(withTitles: ["Fixed velocity", "First contact", "Peak · 2 ms", "Peak · 4 ms"])
+        velocityChoice.addItems(withTitles: ["Fixed", "First Contact", "Peak · 2 ms", "Peak · 4 ms"])
+        velocityChoice.selectItem(at: velocityMode.rawValue)
         velocityChoice.target = self
         velocityChoice.action = #selector(changeVelocity)
+        velocityChoice.toolTip = "Pad velocity"
         panelMode.selectedSegment = 2
         frameRate.selectedSegment = 2
         panicButton.hasDestructiveAction = true
-        panicButton.toolTip = "Release every held note"
+        panicButton.toolTip = "Release every held note (⌘.)"
         hitButton.toolTip = "Play the bottom-left pad"
         inputSwitch.target = self
         inputSwitch.action = #selector(inputSwitched)
         displaySwitch.target = self
         displaySwitch.action = #selector(displaySwitched)
-        for notice in [inputNotice, displayNotice] { notice.isHidden = true; notice.preferredMaxLayoutWidth = 240 }
+        for toggle in [inputSwitch, displaySwitch] { toggle.controlSize = .mini }
+        for notice in [inputNotice, displayNotice] {
+            notice.isHidden = true
+            notice.maximumNumberOfLines = 2
+            notice.textColor = Theme.primaryText
+        }
 
-        let stage = Surface(fill: Theme.stage, radius: 14)
-        let screens = Controls.hstack(previews, spacing: 16)
+        // Hardware screens: true black, edge to edge, like the MK3's glass.
+        let stage = NSView()
+        stage.wantsLayer = true
+        stage.layer?.backgroundColor = Theme.stage.cgColor
+        stage.translatesAutoresizingMaskIntoConstraints = false
+        let screens = Controls.hstack(previews, spacing: 14)
         screens.translatesAutoresizingMaskIntoConstraints = false
         stage.addSubview(screens)
         NSLayoutConstraint.activate([
-            screens.topAnchor.constraint(equalTo: stage.topAnchor, constant: 18),
-            screens.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -18),
-            screens.leadingAnchor.constraint(equalTo: stage.leadingAnchor, constant: 18),
-            screens.trailingAnchor.constraint(equalTo: stage.trailingAnchor, constant: -18)
+            screens.topAnchor.constraint(equalTo: stage.topAnchor, constant: 14),
+            screens.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -14),
+            screens.leadingAnchor.constraint(equalTo: stage.leadingAnchor, constant: 16),
+            screens.trailingAnchor.constraint(equalTo: stage.trailingAnchor, constant: -16)
         ])
+
+        // A notice bar appears only when something needs attention.
+        let warning = NSImageView(image: NSImage(systemSymbolName: "exclamationmark.triangle.fill",
+                                                 accessibilityDescription: "Attention")!)
+        warning.contentTintColor = .systemYellow
+        let settings = Controls.push("Open Settings", target: self, action: #selector(openInputMonitoring), size: .small)
+        let messages = NSStackView(views: [inputNotice, displayNotice])
+        messages.orientation = .vertical
+        messages.alignment = .leading
+        messages.spacing = 2
+        let notices = Controls.hstack([warning, messages, NSView(), settings], spacing: 8)
+        notices.edgeInsets = NSEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
+        notices.isHidden = true
+        noticeBar = notices
+        self.settingsButton = settings
+
+        // One control bar, grouped by hairlines, in the spirit of Live's own status bar.
+        let speaker = NSImageView(image: NSImage(systemSymbolName: "speaker.wave.2.fill", accessibilityDescription: "Volume")!)
+        speaker.contentTintColor = Theme.secondaryText
+        volumeValue.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        volumeValue.alignment = .right
+        volumeValue.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        let volume = Controls.hstack([speaker, volumeValue, liveButtons[2], liveButtons[3]], spacing: 4)
+        let pads = Controls.hstack([velocityChoice, previousBank, nextBank, reference], spacing: 4)
+        liveStatus.font = .systemFont(ofSize: 11)
         liveStatus.alignment = .center
         liveStatus.isHidden = true
+        let hardware = Controls.hstack([mk3Pill, inputSwitch, displayPill, displaySwitch], spacing: 6)
+        hardware.setCustomSpacing(14, after: inputSwitch)
+        let bar = Controls.hstack([volume, Controls.divider(), pads, NSView(), liveStatus, NSView(),
+                                   hardware, Controls.divider(), panicButton], spacing: 12)
+        bar.edgeInsets = NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 12)
+        bar.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        for case let spacer in bar.arrangedSubviews where type(of: spacer) == NSView.self {
+            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        }
+        for control in [velocityChoice, panicButton, reference] { control.controlSize = .small }
+        for case let button as NSButton in [liveButtons[2], liveButtons[3], previousBank, nextBank] as [NSView] {
+            button.controlSize = .small
+            button.bezelStyle = .accessoryBarAction
+            button.isBordered = true
+        }
+        velocityChoice.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        panicButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        reference.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
 
-        let transportRow = Controls.hstack([liveButtons[0], liveButtons[1], sessionRecord])
-        transportRow.distribution = .fillEqually
-        let transport = Card("Transport", rows: [
-            transportRow,
-            Controls.row("Volume", [volumeValue, liveButtons[2], liveButtons[3]])
-        ])
-        let actions = Controls.hstack([hitButton, panicButton])
-        actions.distribution = .fillEqually
-        let pads = Card("Pads", rows: [
-            Controls.row("Velocity", [velocityChoice]),
-            Controls.row("Bank", [previousBank, nextBank]),
-            reference,
-            actions
-        ])
-        let hardware = Card("Hardware", rows: [
-            Controls.row(mk3Pill, [inputState, inputSwitch]),
-            inputNotice,
-            Controls.row(displayPill, [displayState, displaySwitch]),
-            displayNotice
-        ])
-        let cards = Controls.hstack([transport, pads, hardware], spacing: 14)
-        cards.alignment = .top
-        cards.distribution = .fillEqually
-        for card in cards.arrangedSubviews { card.bottomAnchor.constraint(equalTo: cards.bottomAnchor).isActive = true }
-
-        let diagnostics = NSButton(title: "Diagnostics", target: self, action: #selector(showBench))
-        diagnostics.isBordered = false
-        diagnostics.image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "Diagnostics")
-        diagnostics.imagePosition = .imageOnly
-        diagnostics.contentTintColor = Theme.tertiaryText
-        diagnostics.toolTip = "Diagnostics"
-        let footer = Controls.row(route, [versionFooter, diagnostics])
-
-        let column = Controls.column([stage, liveStatus, cards, footer], spacing: 16,
-                                     insets: NSEdgeInsets(top: 6, left: 24, bottom: 14, right: 24))
-        column.setCustomSpacing(10, after: stage)
-        column.setCustomSpacing(18, after: cards)
+        let column = NSStackView(views: [stage, notices, Hairline(), bar])
+        column.orientation = .vertical
+        column.spacing = 0
+        for view in column.arrangedSubviews {
+            view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        }
 
         window = Host.makeWindow(title: "Maschine Live", content: column)
         window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = false
         let toolbar = NSToolbar(identifier: "main")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -125,10 +148,12 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         if NSApp.isActive { window.makeKeyAndOrderFront(nil) } else { window.orderBack(nil) }
     }
 
+    @objc func openInputMonitoring() { NSWorkspace.shared.open(MK3InputMonitoringAccess.settingsURL) }
+
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, .pages, .flexibleSpace, .status, .space, .controller]
+        [.transport, .flexibleSpace, .pages, .flexibleSpace, .status, .controller]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -139,6 +164,15 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: id)
         switch id {
+        case .transport:
+            let buttons = [liveButtons[0], liveButtons[1], sessionRecord]
+            for button in buttons {
+                button.bezelStyle = .toolbar
+                button.controlSize = .large
+                button.widthAnchor.constraint(equalToConstant: 34).isActive = true
+            }
+            item.label = "Transport"
+            item.view = Controls.hstack(buttons, spacing: 2)
         case .pages:
             item.label = "Page"
             item.view = controls.chooser
@@ -205,7 +239,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         if case .busy = panels.status {
             switch panels.lastError {
             case MK3DisplayError.exclusivelyOwned(let owner)?: problem = "In use by \(owner)"
-            case MK3DisplayError.interfaceNotFound?: problem = "Connect the MK3 to claim its displays"
+            case MK3DisplayError.interfaceNotFound?: problem = "Connect the MK3 to use its displays."
             case let error?: problem = error.localizedDescription
             case nil: problem = "Displays unavailable"
             }
@@ -214,8 +248,12 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         displayPill.toolTip = panelReady ? "Showing Live" : displaysWanted ? (problem ?? "Claiming…") : "Released"
         displaySwitch.state = displaysWanted ? .on : .off
         displayState.stringValue = displaysWanted && !panelReady && problem == nil ? "Claiming…" : ""
+        inputSwitch.toolTip = mk3Pill.toolTip
+        displaySwitch.toolTip = displayPill.toolTip
         displayNotice.stringValue = displaysWanted ? problem ?? "" : ""
         setVisible(displayNotice, !displayNotice.stringValue.isEmpty)
+        settingsButton?.isHidden = inputNotice.stringValue.isEmpty || inputStarted
+        if let noticeBar { setVisible(noticeBar, !inputNotice.isHidden || !displayNotice.isHidden) }
         verificationWindow?.updateCaptureGuidance()
     }
 
@@ -247,7 +285,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         if let benchWindow { benchWindow.makeKeyAndOrderFront(nil); return }
         panelMode.controlSize = .regular
         frameRate.controlSize = .regular
-        let display = Card("Display Test", rows: [
+        let display = Card("Display test", rows: [
             Controls.row("Panels", [panelMode]),
             Controls.row("Frame rate", [frameRate]),
             NSButton(checkboxWithTitle: "Use region writes", target: self, action: #selector(toggleRegionWrites(_:))),
@@ -255,13 +293,13 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
                              Controls.push("Measure 5 s", target: self, action: #selector(startBenchmark))]),
             rate
         ])
-        let capture = Card("Input Capture", rows: [
+        let capture = Card("Input capture", rows: [
             Controls.hstack([captureButton, Controls.push("Export TSV…", target: self, action: #selector(exportTrace))]),
             events, captureSaveStatus,
             Controls.push("Hardware Verification…", target: self, action: #selector(showVerification))
         ])
         let report = Card("Report", rows: [
-            linkVersion,
+            linkVersion, route,
             Controls.push("Export Diagnostics…", target: self, action: #selector(exportDiagnostics))
         ])
         let column = Controls.column([display, capture, report], spacing: 12,
@@ -329,6 +367,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
                 .separator()
             ] + pages + [
                 .separator(),
+                item("Test Pad", #selector(hitPad), "t", target: self),
                 item("Panic", #selector(panicNotes), ".", target: self)
             ]),
             windowMenu,
@@ -341,6 +380,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         switch item.action {
         case #selector(toggleInput): item.state = inputStarted ? .on : .off
         case #selector(toggleDisplays): item.state = displaysWanted ? .on : .off
+        case #selector(hitPad): return hitButton.isEnabled
         case #selector(choosePage(_:)):
             item.state = controls.chooser.selectedSegment == item.tag ? .on : .off
             return session != nil

@@ -2,27 +2,32 @@ import AppKit
 import PadKit
 import MK3Kit
 
-private final class PanelDiagram: NSView {
-    override var isFlipped: Bool { true }
+extension NSToolbarItem.Identifier {
+    static let capture = NSToolbarItem.Identifier("capture")
+    static let layer = NSToolbarItem.Identifier("layer")
 }
 
-final class VerificationWindow: NSObject {
+final class VerificationWindow: NSObject, NSToolbarDelegate {
     private unowned let host: Host
     let window: NSWindow
-    private let board = PanelDiagram(frame: NSRect(x: 0, y: 0, width: 728, height: 510))
-    private let layerChoice = NSSegmentedControl(labels: ["Hardware input", "MIDI output", "Live confirmed"],
-                                                trackingMode: .selectOne, target: nil, action: nil)
-    private let summary = Text.caption()
-    private let name = Text.label("", size: 19, weight: .semibold)
+    private let stage = FaceplateStage()
+    private var board: FaceplateView { stage.plate }
+    let layerChoice = NSSegmentedControl(labels: ["Input", "MIDI", "Live"], trackingMode: .selectOne, target: nil, action: nil)
+    let capture = NSButton()
+    private let summary = Text.label("", size: 11, color: Theme.secondaryText)
+    private let name = Text.label("", size: 17, weight: .semibold)
     private let instruction = Text.caption()
-    private let latestResult = Text.caption()
+    private let latestResult = Text.label("", size: 11, color: Theme.tertiaryText)
+    private let inputValue = Text.label()
+    private let midiValue = Text.label()
+    private let liveValue = Text.label()
+    private var midiRow: NSGridRow!
     private let details = NSTextView.scrollableTextView()
     private var detail: NSTextView { details.documentView as! NSTextView }
-    private let capture = NSButton()
     private let permission = NSButton()
     private let observe = NSButton()
     private let reveal = NSButton()
-    private var buttons = [HardwareControl: NSButton]()
+    private var buttons = [HardwareControl: HardwareKey]()
     private var names = [HardwareControl: String]()
     private var selected = HardwareControl.pad(12)
     private let reader = DispatchQueue(label: "mk3live.verification-reader", qos: .utility)
@@ -38,72 +43,176 @@ final class VerificationWindow: NSObject {
 
     init(host: Host) {
         self.host = host
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1008, height: 635),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
         super.init()
         window.title = "Hardware Verification"
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)
-        window.center()
-        window.setFrameAutosaveName("MK3HardwareVerification")
+        window.contentMinSize = NSSize(width: 820, height: 520)
         layerChoice.selectedSegment = 0
         layerChoice.target = self
         layerChoice.action = #selector(changeLayer)
+        layerChoice.segmentDistribution = .fillEqually
+        layerChoice.setToolTip("Hardware input", forSegment: 0)
+        layerChoice.setToolTip("Host MIDI output", forSegment: 1)
+        layerChoice.setToolTip("Confirmed in Ableton Live", forSegment: 2)
+        layerChoice.widthAnchor.constraint(equalToConstant: 210).isActive = true
+        capture.title = "Start Capture"
+        capture.image = NSImage(systemSymbolName: "record.circle", accessibilityDescription: nil)
+        capture.imagePosition = .imageLeading
+        capture.bezelStyle = .toolbar
         capture.target = self
         capture.action = #selector(toggleCapture)
-        capture.bezelStyle = .rounded
+
+        let toolbar = NSToolbar(identifier: "verification")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        toolbar.centeredItemIdentifiers = [.layer]
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+
         permission.title = "Open Input Monitoring…"
         permission.target = self
         permission.action = #selector(openInputSettings)
-        permission.bezelStyle = .rounded
+        permission.bezelStyle = .push
+        permission.controlSize = .small
         permission.isHidden = true
-        observe.title = "Log an observation in Live…"
+        observe.title = "Log Observation…"
         observe.target = self
         observe.action = #selector(logObservation)
-        observe.bezelStyle = .rounded
-        instruction.identifier = NSUserInterfaceItemIdentifier("gestureInstructions")
-        instruction.preferredMaxLayoutWidth = 200
-        instruction.textColor = Theme.primaryText
-        latestResult.identifier = NSUserInterfaceItemIdentifier("captureResult")
-        latestResult.preferredMaxLayoutWidth = 200
-        detail.isEditable = false
-        detail.drawsBackground = false
-        detail.font = .systemFont(ofSize: 12)
-        detail.textColor = Theme.primaryText
-        detail.textContainerInset = NSSize(width: 0, height: 4)
-        details.hasVerticalScroller = true
-        details.drawsBackground = false
-        details.heightAnchor.constraint(equalToConstant: 208).isActive = true
-        reveal.title = "Show capture in Finder"
+        observe.bezelStyle = .push
+        observe.toolTip = "Note what changed in Live"
+        reveal.title = "Show in Finder"
+        reveal.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "Show in Finder")
+        reveal.imagePosition = .imageOnly
+        reveal.toolTip = "Show capture in Finder"
         reveal.target = self
         reveal.action = #selector(revealCapture)
-        reveal.bezelStyle = .rounded
-        let inspector = Card("Selected control", rows: [name, instruction, latestResult, details, reveal, observe])
-        inspector.widthAnchor.constraint(equalToConstant: 236).isActive = true
-        buildBoard()
-        board.widthAnchor.constraint(equalToConstant: 728).isActive = true
-        board.heightAnchor.constraint(equalToConstant: 510).isActive = true
-        let body = Controls.hstack([board, inspector], spacing: 12)
-        body.alignment = .top
-        let header = Controls.hstack([layerChoice, capture, permission], spacing: 20)
-        let layout = Controls.column([header, summary, body], spacing: 12,
-                                     insets: NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16))
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        layout.layoutSubtreeIfNeeded()
-        layout.frame = NSRect(origin: .zero, size: layout.fittingSize)
-        scroll.documentView = layout
-        window.contentView = scroll
-        window.contentMinSize = NSSize(width: 680, height: 450)
+        reveal.bezelStyle = .push
+        instruction.identifier = NSUserInterfaceItemIdentifier("gestureInstructions")
+        instruction.preferredMaxLayoutWidth = 228
+        latestResult.identifier = NSUserInterfaceItemIdentifier("captureResult")
+        latestResult.lineBreakMode = .byWordWrapping
+        latestResult.maximumNumberOfLines = 2
+        latestResult.preferredMaxLayoutWidth = 228
+        detail.isEditable = false
+        detail.drawsBackground = false
+        detail.font = .systemFont(ofSize: 11)
+        detail.textColor = Theme.secondaryText
+        detail.textContainerInset = .zero
+        details.hasVerticalScroller = true
+        details.autohidesScrollers = true
+        details.drawsBackground = false
+        details.borderType = .noBorder
 
+        func label(_ text: String) -> NSTextField { Text.label(text, color: Theme.secondaryText) }
+        for value in [inputValue, midiValue, liveValue] { value.alignment = .right }
+        let grid = NSGridView(views: [[label("Input"), inputValue], [label("MIDI"), midiValue], [label("Live"), liveValue]])
+        grid.rowSpacing = 8
+        grid.column(at: 1).xPlacement = .trailing
+        midiRow = grid.row(at: 1)
+
+        let actions = Controls.hstack([observe, reveal], spacing: 8)
+        observe.setContentHuggingPriority(.init(1), for: .horizontal)
+        let inspector = NSStackView(views: [name, instruction, permission, Hairline(), grid, latestResult, details])
+        inspector.orientation = .vertical
+        inspector.alignment = .leading
+        inspector.spacing = 10
+        inspector.setCustomSpacing(6, after: name)
+        inspector.setCustomSpacing(14, after: permission)
+        inspector.setCustomSpacing(14, after: grid)
+        let footer = NSStackView(views: [actions, summary])
+        footer.orientation = .vertical
+        footer.alignment = .leading
+        footer.spacing = 12
+        let side = NSVisualEffectView()
+        side.material = .sidebar
+        side.blendingMode = .behindWindow
+        side.translatesAutoresizingMaskIntoConstraints = false
+        for stack in [inspector, footer] {
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            side.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 16),
+                stack.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -16)
+            ])
+        }
+        for view in [instruction, grid, latestResult, details, actions] as [NSView] {
+            view.widthAnchor.constraint(equalTo: inspector.widthAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            inspector.topAnchor.constraint(equalTo: side.topAnchor, constant: 20),
+            footer.bottomAnchor.constraint(equalTo: side.bottomAnchor, constant: -14),
+            inspector.bottomAnchor.constraint(lessThanOrEqualTo: footer.topAnchor, constant: -12),
+            details.heightAnchor.constraint(lessThanOrEqualToConstant: 220)
+        ])
+
+        buildBoard()
+        let backdrop = Backdrop()
+        let divider = NSBox()
+        divider.boxType = .separator
+        for view in [stage, divider, side] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            backdrop.addSubview(view)
+        }
+        let top = backdrop.safeAreaLayoutGuide.topAnchor
+        NSLayoutConstraint.activate([
+            stage.topAnchor.constraint(equalTo: top),
+            stage.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
+            stage.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor),
+            stage.trailingAnchor.constraint(equalTo: divider.leadingAnchor),
+            divider.topAnchor.constraint(equalTo: top),
+            divider.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1),
+            divider.trailingAnchor.constraint(equalTo: side.leadingAnchor),
+            side.topAnchor.constraint(equalTo: top),
+            side.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor),
+            side.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
+            side.widthAnchor.constraint(equalToConstant: 260)
+        ])
+        window.contentView = backdrop
+        if let screen = NSScreen.main?.visibleFrame {
+            window.setContentSize(NSSize(width: min(1180, screen.width - 40), height: min(800, screen.height - 40)))
+        }
+        window.center()
+        window.setFrameAutosaveName("MK3HardwareVerification.v2")
+    }
+
+    // MARK: Toolbar
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.capture, .flexibleSpace, .layer, .flexibleSpace]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: id)
+        switch id {
+        case .capture: item.label = "Capture"; item.view = capture
+        case .layer: item.label = "Evidence"; item.view = layerChoice
+        default: return nil
+        }
+        return item
     }
 
     func show() {
+        for (panel, preview) in host.previews.enumerated() { mirror(panel, preview.image) }
         refresh()
         readCaptures()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Shows the current hardware display frame on the drawn screens.
+    func mirror(_ panel: Int, _ image: NSImage?) {
+        guard board.screens.indices.contains(panel) else { return }
+        board.screens[panel].image = image
     }
 
     func readCaptures() {
@@ -144,34 +253,31 @@ final class VerificationWindow: NSObject {
         }
     }
 
-    func showError(_ error: Error) { summary.stringValue = error.localizedDescription }
+    func showError(_ error: Error) { latestResult.stringValue = error.localizedDescription }
 
     func updateCaptureGuidance() {
         let active = host.inputTrace.isActive
         let control = names[selected] ?? selected.key
         capture.title = active ? "Stop Capture" : "Start Capture"
+        capture.image = NSImage(systemSymbolName: active ? "stop.circle.fill" : "record.circle", accessibilityDescription: nil)
+        capture.contentTintColor = active ? .systemRed : nil
         capture.isEnabled = active || (host.inputStarted && host.mk3Connected)
         permission.isHidden = host.inputStarted || host.inputNotice.stringValue.isEmpty
-        let gesture = selected.gesture(named: control)
         if !host.inputStarted {
-            instruction.stringValue = (host.inputNotice.stringValue.isEmpty
-                ? "Connect your MK3 or turn on MK3 input in the main window." : host.inputNotice.stringValue) + "\n" + gesture
+            instruction.stringValue = host.inputNotice.stringValue.isEmpty ? "Turn on MK3 input." : host.inputNotice.stringValue
         } else if !host.mk3Connected {
-            instruction.stringValue = "Waiting for the MK3. Check its USB connection and power.\n" + gesture
+            instruction.stringValue = "Waiting for the MK3…"
         } else {
-            instruction.stringValue = (active ? "Recording. " : "Click Start Capture. ") + gesture + " Then click Stop Capture."
+            instruction.stringValue = selected.gesture(named: control)
         }
+        instruction.textColor = host.inputStarted && host.mk3Connected ? Theme.secondaryText : .systemYellow
         if let latest {
-            if latest[selected]?.complete == true {
-                latestResult.stringValue = "Last saved capture ✓ Complete gesture for " + control + "."
-            } else if latest[selected]?.seen == true {
-                latestResult.stringValue = "Last saved capture recorded part of the gesture for " + control + "."
-            } else if latest.values.contains(where: { $0.seen }) {
-                latestResult.stringValue = "Last saved capture received other input. No gesture for " + control + "."
-            } else {
-                latestResult.stringValue = "Last saved capture received no hardware input."
-            }
-        } else { latestResult.stringValue = "Awaiting the first saved capture." }
+            if latest[selected]?.complete == true { latestResult.stringValue = "Last capture: complete" }
+            else if latest[selected]?.seen == true { latestResult.stringValue = "Last capture: partial" }
+            else if latest.values.contains(where: { $0.seen }) { latestResult.stringValue = "Last capture: not this control" }
+            else { latestResult.stringValue = "Last capture: no input" }
+        } else { latestResult.stringValue = "" }
+        latestResult.isHidden = latestResult.stringValue.isEmpty
     }
 
     @objc private func openInputSettings() { NSWorkspace.shared.open(MK3InputMonitoringAccess.settingsURL) }
@@ -197,11 +303,11 @@ final class VerificationWindow: NSObject {
         let control = selected, page = host.controls.page?.mode ?? "Drum"
         let alert = NSAlert()
         alert.messageText = "What changed in Ableton Live?"
-        alert.informativeText = "\(names[control] ?? control.key) · \(page). Describe what you saw or heard."
+        alert.informativeText = "\(names[control] ?? control.key) · \(page)"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 330, height: 24))
         field.placeholderString = "e.g. Recorded MIDI note 36 on the Drums track"
         alert.accessoryView = field
-        alert.addButton(withTitle: "Save observation")
+        alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
         alert.beginSheetModal(for: window) { response in
@@ -217,135 +323,166 @@ final class VerificationWindow: NSObject {
         let layer = layerChoice.selectedSegment
         let log = host.liveVerification
         let verified = Set(log.checks.map(\.control))
-        var count = 0
+        let tint: NSColor = [NSColor.white, .systemTeal, .systemGreen][layer]
+        let padTint: NSColor = [NSColor(srgbRed: 0.72, green: 0.84, blue: 1, alpha: 1), .systemTeal, .systemGreen][layer]
+        var count = 0, partials = 0
         for (key, button) in buttons {
             let info = proof.controls[key]
             let complete = [info?.complete == true, info?.note != nil, verified.contains(key.key)][layer]
             let partial = layer == 0 && info?.seen == true && !complete
-            let mark = complete ? "✓ " : partial ? "◐ " : ""
             if complete { count += 1 }
-            let color = complete ? NSColor.systemMint : partial ? .systemYellow : NSColor(white: 0.82, alpha: 1)
-            let title = mark + (button.identifier?.rawValue ?? "")
-            button.attributedTitle = NSAttributedString(string: title, attributes: [.font: button.font!, .foregroundColor: color])
-            button.layer?.borderWidth = key == selected ? 2 : 0.7
-            button.layer?.borderColor = (key == selected ? NSColor.systemOrange : Theme.stroke).cgColor
+            if partial { partials += 1 }
+            if case .pad = key { button.tint = padTint } else { button.tint = tint }
+            button.light = complete ? .on : partial ? .partial : .off
+            button.selected = key == selected
+            button.needsDisplay = true
             button.setAccessibilityLabel("\(names[key] ?? key.key), \(complete ? "verified" : partial ? "partial" : "untested")")
         }
-        let criteria = ["complete input gestures", "pads with matching MIDI note pairs", "controls confirmed in Live"][layer]
-        summary.stringValue = "\(count) \(criteria)  ·  \(captureCount) saved captures  ·  ✓ Verified   ◐ Partial   Unmarked = no evidence" + readStatus
+        let total = layer == 1 ? 16 : buttons.count
+        let line = NSMutableAttributedString()
+        let font = NSFont.systemFont(ofSize: 11)
+        func add(_ text: String, _ color: NSColor) {
+            line.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
+        }
+        add("● ", tint); add("\(count) of \(total)", Theme.secondaryText)
+        if layer == 0 { add("   ● ", Theme.accent); add("\(partials) partial", Theme.secondaryText) }
+        add("   \(captureCount) capture\(captureCount == 1 ? "" : "s")" + readStatus, Theme.tertiaryText)
+        summary.attributedStringValue = line
+
         let info = proof.controls[selected]
         name.stringValue = names[selected] ?? selected.key
-        var lines = ["HARDWARE INPUT", info?.complete == true ? "✓ Complete gesture captured." :
-                        info?.seen == true ? "◐ Partial gesture captured." : "Awaiting a capture."]
-        reveal.isEnabled = selectedFile != nil
-        if case .pad = selected {
-            lines += ["", "HOST MIDI OUTPUT"]
-            if let note = info?.note {
-                lines.append(info?.attributed == true ? "✓ Sent note \(note) on and off from this pad." :
-                    "✓ Note \(note) on and off matched both pad edges in an older capture (default note map).")
-            } else { lines.append("Awaiting a matching note pair.") }
+        func mark(_ text: String, _ color: NSColor) -> NSAttributedString {
+            NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: color])
         }
-        lines += ["", "ABLETON LIVE"]
+        inputValue.attributedStringValue = info?.complete == true ? mark("Complete", .systemGreen)
+            : info?.seen == true ? mark("Partial", Theme.accent) : mark("—", Theme.tertiaryText)
+        if case .pad = selected { midiRow.isHidden = false } else { midiRow.isHidden = true }
+        if let note = info?.note {
+            midiValue.attributedStringValue = mark(info?.attributed == true ? "Note \(note)" : "Note \(note) · inferred", .systemGreen)
+            midiValue.toolTip = info?.attributed == true ? nil : "Matched by the default note map in an older capture"
+        } else { midiValue.attributedStringValue = mark("—", Theme.tertiaryText) }
         let checks = log.checks.filter { $0.control == selected.key }
-        if checks.isEmpty {
-            lines.append(selected == .button(.mute) ? "The physical Mute button currently has no Live action assigned." :
-                "Awaiting a successful Live command reply or your observation in Live.")
+        if let last = checks.last {
+            liveValue.attributedStringValue = mark(last.observed ? "Observed" : "Confirmed", .systemGreen)
+        } else {
+            liveValue.attributedStringValue = mark(selected == .button(.mute) ? "Unassigned" : "—", Theme.tertiaryText)
         }
-        for check in checks.reversed() {
-            lines += ["\(check.observed ? "Observed" : "Acknowledged") · \(check.page)",
-                      check.action, check.date.formatted(date: .abbreviated, time: .shortened)]
+        var lines = checks.reversed().map {
+            "\($0.page) · \($0.action)\n\($0.date.formatted(date: .abbreviated, time: .shortened))"
         }
         if let error = log.loadError { lines.append(error.localizedDescription) }
-        detail.string = lines.joined(separator: "\n")
+        detail.string = lines.joined(separator: "\n\n")
         detail.scrollToBeginningOfDocument(nil)
+        details.isHidden = lines.isEmpty
+        reveal.isEnabled = selectedFile != nil
         observe.isEnabled = info?.complete == true
     }
 
-    private func add(_ control: HardwareControl, _ label: String, _ rect: NSRect, name: String? = nil, radius: CGFloat = 5) {
-        let button = NSButton(frame: rect)
-        button.isBordered = false
-        button.title = label
-        button.font = .systemFont(ofSize: rect.height < 23 ? 9 : 11, weight: .medium)
-        button.wantsLayer = true
-        button.layer?.backgroundColor = NSColor(white: 0.15, alpha: 1).cgColor
-        button.layer?.cornerRadius = radius
-        button.target = self
-        button.action = #selector(selectControl(_:))
-        button.toolTip = name ?? label
-        button.identifier = NSUserInterfaceItemIdentifier(label)
-        buttons[control] = button
-        names[control] = name ?? label
-        board.addSubview(button)
+    // MARK: Faceplate
+
+    @discardableResult
+    private func add(_ control: HardwareControl, _ shape: HardwareKey.Shape, legend: String, name: String,
+                     _ rect: NSRect) -> HardwareKey {
+        let key = HardwareKey(shape, legend: legend, frame: rect)
+        key.target = self
+        key.action = #selector(selectControl(_:))
+        key.toolTip = name
+        key.identifier = NSUserInterfaceItemIdentifier(name)
+        buttons[control] = key
+        names[control] = name
+        board.addSubview(key)
+        return key
+    }
+
+    private func key(_ button: MK3Button, _ name: String, _ rect: NSRect, legend: String? = nil) {
+        add(.button(button), .key, legend: legend ?? name.uppercased(), name: name, rect)
     }
 
     private func buildBoard() {
-        board.wantsLayer = true
-        board.layer?.backgroundColor = NSColor(white: 0.09, alpha: 1).cgColor
-        board.layer?.cornerRadius = 14
-        func row(_ items: [(MK3Button, String)], _ x: Int, _ y: Int, _ w: Int, _ h: Int = 23) {
-            for (n, item) in items.enumerated() {
-                add(.button(item.0), item.1, NSRect(x: x + n*(w+4), y: y, width: w, height: h))
+        let top = FaceplateView.Layout.top
+        func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSRect { NSRect(x: x, y: top + y, width: w, height: h) }
+        func circle(_ cx: CGFloat, _ cy: CGFloat, _ radius: CGFloat) -> NSRect {
+            NSRect(x: cx - radius, y: top + cy - radius, width: radius * 2, height: radius * 2)
+        }
+
+        // Rear panel
+        for (n, item) in [(9, "Phones"), (10, "Main Volume"), (8, "Mic Gain")].enumerated() {
+            let x = FaceplateView.Layout.rearLegends[n].1
+            add(.knob(item.0), .knob, legend: "", name: "Rear · \(item.1)",
+                NSRect(x: x - 10, y: 8, width: 20, height: 20))
+        }
+
+        // Left of the screens: two columns of mode keys.
+        let left: [[(MK3Button, String, String?)]] = [
+            [(.channelMidi, "Channel", nil), (.plugin, "Plug-in", nil)],
+            [(.arranger, "Arranger", nil), (.mixer, "Mixer", nil)],
+            [(.browser, "Browser", nil), (.sampling, "Sampling", nil)],
+            [(.arrowLeft, "Page Left", "◀"), (.arrowRight, "Page Right", "▶")],
+            [(.fileSave, "File", nil), (.settings, "Settings", nil)],
+            [(.auto, "Auto", nil), (.macroSet, "Macro", nil)]]
+        for (row, items) in left.enumerated() {
+            for (col, item) in items.enumerated() {
+                key(item.0, item.1, r(22 + CGFloat(col) * 88, 16 + CGFloat(row) * 40, 80, 26), legend: item.2)
             }
         }
-        func label(_ title: String, _ rect: NSRect, screen: Bool = false) {
-            let field = Text.label(title, size: screen ? 13 : 10, weight: .medium, color: screen ? .systemTeal : Theme.secondaryText)
-            field.frame = rect
-            if screen {
-                field.alignment = .center
-                field.drawsBackground = true
-                field.backgroundColor = NSColor(white: 0.055, alpha: 1)
-            }
-            board.addSubview(field)
-        }
-        // Positions follow NI's Maschine Hardware Layout, viewed from the player.
-        let left: [[(MK3Button, String)]] = [
-            [(.channelMidi,"Channel"),(.plugin,"Plug-in")],[(.arranger,"Arranger"),(.mixer,"Mixer")],
-            [(.browser,"Browser"),(.sampling,"Sampling")],[(.arrowLeft,"Page ◀"),(.arrowRight,"Page ▶")],
-            [(.fileSave,"File"),(.settings,"Settings")],[(.auto,"Auto"),(.macroSet,"Macro")]]
-        for (r, items) in left.enumerated() { row(items, 12, 12+r*25, 69, 22) }
+
+        // Screen buttons, screens and the eight touch knobs.
         for i in 0..<8 {
-            let x = 198+i*64
+            let x = 214 + CGFloat(i) * 85
             let button = MK3Button.allCases.first { $0.displayButtonIndex == i }!
             let touch = MK3Button.allCases.first { $0.knobTouchIndex == i }!
-            add(.button(button), "\(i+1)", NSRect(x: x, y: 12, width: 58, height: 23), name: "Screen button \(i+1)")
-            add(.knob(i), "\(i+1)", NSRect(x: x+4, y: 106, width: 48, height: 36), name: "Knob \(i+1) · turn", radius: 15)
-            add(.button(touch), "Touch", NSRect(x: x, y: 145, width: 58, height: 18), name: "Knob \(i+1) · touch")
+            add(.button(button), .key, legend: "", name: "Screen Button \(i + 1)", r(x + 4, 16, 77, 22))
+            add(.button(touch), .knobTouch, legend: "", name: "Knob \(i + 1) · Touch", circle(x + 42.5, 296, 32))
+            add(.knob(i), .knob, legend: "", name: "Knob \(i + 1)", circle(x + 42.5, 296, 23))
         }
-        label("", NSRect(x: 198, y: 42, width: 249, height: 56), screen: true)
-        label("", NSRect(x: 455, y: 42, width: 249, height: 56), screen: true)
-        label("4D ENCODER", NSRect(x: 14, y: 179, width: 115, height: 15))
-        row([(.navUp,"▲")], 49, 197, 42, 19)
-        add(.button(.navLeft), "◀", NSRect(x: 12, y: 219, width: 30, height: 23), name: "4D encoder · left")
-        add(.button(.navPush), "Push", NSRect(x: 44, y: 219, width: 50, height: 23), name: "4D encoder · push")
-        add(.button(.navRight), "▶", NSRect(x: 96, y: 219, width: 31, height: 23), name: "4D encoder · right")
-        row([(.navDown,"▼")], 49, 245, 42, 19)
-        add(.encoder, "Turn", NSRect(x: 12, y: 269, width: 55, height: 22), name: "4D encoder · turn")
-        add(.button(.navTouch), "Touch", NSRect(x: 71, y: 269, width: 56, height: 22), name: "4D encoder · touch")
-        for (r, item) in [(MK3Button.volume,"Volume"),(.swing,"Swing"),(.tempo,"Tempo")].enumerated() {
-            row([item], 135, 194+r*31, 52, 27)
+
+        // 4-D encoder: touch ring, turn, push and four tilt directions.
+        add(.button(.navTouch), .encoderTouch, legend: "", name: "Encoder · Touch", circle(100, 432, 53))
+        add(.encoder, .encoder, legend: "", name: "Encoder · Turn", circle(100, 432, 44))
+        add(.button(.navPush), .encoderPush, legend: "", name: "Encoder · Push", circle(100, 432, 16))
+        let arrows: [(MK3Button, HardwareKey.Direction, String, CGFloat, CGFloat)] = [
+            (.navUp, .up, "Up", 100, 364), (.navDown, .down, "Down", 100, 500),
+            (.navLeft, .left, "Left", 32, 432), (.navRight, .right, "Right", 168, 432)]
+        for (button, direction, title, cx, cy) in arrows {
+            add(.button(button), .arrow(direction), legend: "", name: "Encoder · \(title)", circle(cx, cy, 9))
         }
-        row([(.noteRepeat,"Note repeat")], 191, 194, 84, 39)
-        row([(.lock,"Lock")], 191, 238, 84, 39)
-        row([(.pitch,"Pitch"),(.mod,"Mod"),(.performFX,"Perform"),(.notes,"Notes")], 12, 299, 63)
-        add(.strip, "Touch strip", NSRect(x: 12, y: 327, width: 264, height: 26))
+        for (n, item) in [(MK3Button.volume, "Volume"), (.swing, "Swing"), (.tempo, "Tempo")].enumerated() {
+            key(item.0, item.1, r(200, 374 + CGFloat(n) * 40, 80, 30))
+        }
+        key(.noteRepeat, "Note Repeat", r(296, 374, 150, 52))
+        key(.lock, "Lock", r(296, 434, 150, 52))
+
+        // Performance keys, touch strip, groups and transport.
+        let perform: [(MK3Button, String)] = [(.pitch, "Pitch"), (.mod, "Mod"), (.performFX, "Perform"), (.notes, "Notes")]
+        for (n, item) in perform.enumerated() { key(item.0, item.1, r(22 + CGFloat(n) * 108, 524, 100, 24)) }
+        add(.strip, .strip, legend: "", name: "Touch Strip", r(22, 558, 424, 28))
         for i in 0..<8 {
             let group = MK3Button.allCases.first { $0.groupIndex == i }!
-            let letter = Array("ABCDEFGH")[i]
-            add(.button(group), String(letter), NSRect(x: 12+(i%4)*67, y: 363+(i/4)*25, width: 63, height: 22), name: "Group \(letter)")
+            let letter = String(Array("ABCDEFGH")[i])
+            key(group, "Group \(letter)", r(22 + CGFloat(i % 4) * 108, 600 + CGFloat(i / 4) * 30, 100, 24), legend: letter)
         }
-        row([(.restart,"Restart"),(.erase,"Erase"),(.tap,"Tap"),(.follow,"Follow")], 12, 425, 63)
-        row([(.play,"Play"),(.rec,"Rec"),(.stop,"Stop"),(.shift,"Shift")], 12, 453, 63)
-        row([(.fixedVel,"Fixed vel"),(.padMode,"Pad mode"),(.keyboard,"Keyboard"),(.chords,"Chords"),(.step,"Step")], 289, 179, 81, 26)
-        let modes: [(MK3Button,String)] = [(.scene,"Scene"),(.pattern,"Pattern"),(.events,"Events"),(.variation,"Variation"),
-                                          (.duplicate,"Duplicate"),(.select,"Select"),(.solo,"Solo"),(.mute,"Mute")]
-        for (i,item) in modes.enumerated() { row([item], 289, 213+i*33, 81, 29) }
+        let transport: [[(MK3Button, String)]] = [
+            [(.restart, "Restart"), (.erase, "Erase"), (.tap, "Tap"), (.follow, "Follow")],
+            [(.play, "Play"), (.rec, "Rec"), (.stop, "Stop"), (.shift, "Shift")]]
+        for (row, items) in transport.enumerated() {
+            for (col, item) in items.enumerated() {
+                key(item.0, item.1, r(22 + CGFloat(col) * 108, 668 + CGFloat(row) * 30, 100, 24))
+            }
+        }
+
+        // Pad mode row, the left column and the 4 × 4 pads.
+        key(.fixedVel, "Fixed Vel", r(470, 340, 80, 24))
+        for (n, item) in [(MK3Button.padMode, "Pad Mode"), (.keyboard, "Keyboard"), (.chords, "Chords"), (.step, "Step")].enumerated() {
+            key(item.0, item.1, r(562 + CGFloat(n) * 84, 340, 76, 24))
+        }
+        let column: [(MK3Button, String)] = [(.scene, "Scene"), (.pattern, "Pattern"), (.events, "Events"),
+                                             (.variation, "Variation"), (.duplicate, "Duplicate"), (.select, "Select"),
+                                             (.solo, "Solo"), (.mute, "Mute")]
+        for (n, item) in column.enumerated() { key(item.0, item.1, r(470, 382 + CGFloat(n) * 42, 80, 34)) }
         for hid in 0..<16 {
-            let printed = PadBank.printedIndex(hid)+1
-            add(.pad(hid), "\(printed)", NSRect(x: 374+(hid%4)*85, y: 213+(hid/4)*66, width: 81, height: 62), name: "Pad \(printed)")
-        }
-        label("REAR · FACING JACKS", NSRect(x: 14, y: 487, width: 130, height: 16))
-        for (n, item) in [(9,"Phones"),(10,"Main volume"),(8,"Mic gain")].enumerated() {
-            add(.knob(item.0), item.1, NSRect(x: 148+n*108, y: 484, width: 102, height: 21), name: "Rear · \(item.1)")
+            let printed = PadBank.printedIndex(hid) + 1
+            add(.pad(hid), .pad, legend: "\(printed)", name: "Pad \(printed)",
+                r(562 + CGFloat(hid % 4) * 84, 382 + CGFloat(hid / 4) * 84, 76, 76))
         }
     }
 }

@@ -92,7 +92,8 @@ final class VerificationTests: XCTestCase {
 
         try XCTUnwrap(switches.first { $0.toolTip == "Mute" }).performClick(nil)
         let guide = try XCTUnwrap(views.compactMap { $0 as? NSTextField }.first { $0.identifier?.rawValue == "gestureInstructions" })
-        let capture = try XCTUnwrap(views.compactMap { $0 as? NSButton }.first { $0.title == "Start Capture" })
+        let capture = panel.capture
+        XCTAssertEqual(capture.title, "Start Capture")
         XCTAssertFalse(capture.isEnabled)
         XCTAssertTrue(guide.stringValue.contains("MK3 input"))
         host.inputStarted = true

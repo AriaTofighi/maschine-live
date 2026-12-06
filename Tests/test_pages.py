@@ -45,6 +45,19 @@ class PageTests(unittest.TestCase):
         self.pages.snapshot(self.song)
         self.assertEqual(self.rings[-1], (-1, -1, -1, -1, False))
 
+    def test_mixer_buttons_choose_layer_and_returns(self):
+        self.command("mode", mode="Mixer")
+        state = self.pages.snapshot(self.song)
+        self.assertEqual(state["softLabels"][:4], ["Volume", "Pan", "Sends", "Returns"])
+        self.assertEqual(state["softActive"], [0])
+        self.assertTrue(self.command("soft", index=1, generation=state["generation"]))
+        state = self.pages.snapshot(self.song)
+        self.assertEqual((state["subtitle"], state["softActive"]), ("Pan", [1]))
+        self.assertTrue(self.command("soft", index=3, generation=state["generation"]))
+        state = self.pages.snapshot(self.song)
+        self.assertEqual((state["title"], state["softActive"]), ("Returns", [1, 3]))
+        self.assertFalse(self.command("soft", index=5, generation=state["generation"]))
+
     def test_device_quantized_steps_and_disabled_controls(self):
         parameter = self.tracks[0].mixer_device.volume
         parameter.name = "Mode"

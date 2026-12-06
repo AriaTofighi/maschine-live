@@ -9,9 +9,9 @@ enum PageGuide {
 
     static let pages = [
         Page(name: "Drum", button: "PAD MODE",
-             summary: "Play the armed Drum Rack. Hold MUTE, SOLO, SELECT or ERASE + pad to control individual drums."),
+             summary: "Play the armed Drum Rack. D1–D4 undo, redo, capture and quantize. Hold MUTE, SOLO, SELECT or ERASE + pad to control one drum."),
         Page(name: "Mixer", button: "MIXER",
-             summary: "Eight vertical channel strips with live peak meters, faders, pan and sends. D1–D8 select or toggle Mute, Solo and Arm."),
+             summary: "Eight channel strips with meters and faders. D1–D4 switch between Volume, Pan, Sends and Returns. Group A–H select tracks."),
         Page(name: "Device", button: "PLUG-IN",
              summary: "Curated Ableton Push banks and 6-page Pigments mapping. D1–D8 jump directly to parameter banks; Push 4D to enter Racks."),
         Page(name: "Channel", button: "CHANNEL",
@@ -23,7 +23,7 @@ enum PageGuide {
         Page(name: "Chords", button: "CHORDS",
              summary: "Play diatonic triads, 7ths, 9ths and sus chords locked to Live’s scale. Slide the Touch Strip in NOTES mode to strum."),
         Page(name: "Step", button: "STEP",
-             summary: "Program notes with per-step velocity bars and live playhead. Knobs 1–4 edit velocity, length, probability and swing."),
+             summary: "Program notes step by step. Knobs 1–4 edit velocity, length, chance and swing."),
         Page(name: "Browser", button: "BROWSER",
              summary: "Browse Live Places or all Arturia Pigments NKS presets by Type/Character/Bank with instant audio previews and 1-press loading.")
     ]

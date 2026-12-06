@@ -126,7 +126,7 @@ final class ControllerFeedbackTests: XCTestCase {
             host.receiveSnapshot("test", state: try JSONDecoder().decode(LiveState.self, from: bytes))
         }
         func shownIndex() -> Int? {
-            guard case let .drums(layout, sel) = host.liveFaces[0] else { return nil }
+            guard case let .drums(layout, sel, _) = host.liveFaces[0] else { return nil }
             return sel ?? layout.pads.firstIndex(where: \.selected)
         }
 

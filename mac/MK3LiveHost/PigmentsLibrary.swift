@@ -195,9 +195,9 @@ final class PigmentsLibrary {
             rows: rows,
             totalCount: filtered.count,
             selectedIndex: index,
-            typeFilter: selectedType ?? "All Types",
-            charFilter: selectedCharacter ?? "All Chars",
-            bankFilter: selectedBank ?? "All Banks",
+            typeFilter: selectedType ?? "Any type",
+            charFilter: selectedCharacter ?? "Any character",
+            bankFilter: selectedBank ?? "Any bank",
             presetName: current?.name ?? (loading ? "Scanning Pigments…" : "No Pigments presets"),
             author: current?.author ?? "",
             bank: current?.bank ?? "",
@@ -206,7 +206,7 @@ final class PigmentsLibrary {
             macroNames: current?.macroNames ?? [],
             comment: current?.comment ?? "",
             autoPreview: autoPreview,
-            status: status.isEmpty ? (autoPreview ? "Auto-preview on · D8 Load to \(trackName)" : "D5 Preview · D8 Load to \(trackName)") : status,
+            status: status.isEmpty ? (trackName.isEmpty ? "" : "Loads onto \(trackName)") : status,
             canLoad: current != nil && !trackName.isEmpty
         )
     }

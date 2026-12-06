@@ -83,3 +83,36 @@ final class SongwritingTests: XCTestCase {
         XCTAssertEqual(right.height, 272)
     }
 }
+
+final class NoteRepeatTests: XCTestCase {
+    func testArpOrdersHeldNotes() {
+        let held: [UInt8] = [67, 60, 64, 60]
+        XCTAssertEqual(NoteRepeater.arpOrder(held, style: .up), [60, 64, 67])
+        XCTAssertEqual(NoteRepeater.arpOrder(held, style: .down), [67, 64, 60])
+        XCTAssertEqual(NoteRepeater.arpOrder(held + [72], style: .upDown), [60, 64, 67, 72, 67, 64])
+        XCTAssertEqual(NoteRepeater.arpOrder([60, 64], style: .upDown), [60, 64])
+    }
+
+    func testRatesAndGridAlignment() {
+        XCTAssertEqual(NoteRepeater.beats(division: 2, triplet: false), 0.25)
+        XCTAssertEqual(NoteRepeater.beats(division: 3, triplet: true), 0.125 * 2 / 3, accuracy: 1e-9)
+        // At 120 BPM a beat is 0.5 s: from beat 1.1 the next 1/16 line is 1.25, 75 ms away.
+        XCTAssertEqual(NoteRepeater.secondsToGrid(beat: 1.1, step: 0.25, tempo: 120), 0.075, accuracy: 1e-9)
+        // A line under 4 ms away is skipped so the first hit and the grid don't double up.
+        XCTAssertEqual(NoteRepeater.secondsToGrid(beat: 1.249, step: 0.25, tempo: 120), 0.1255, accuracy: 1e-9)
+    }
+
+    func testStatusReflectsArpAndLatch() {
+        let repeater = NoteRepeater()
+        XCTAssertNil(repeater.status)
+        repeater.setArpMode(true)
+        repeater.setDivision(1)
+        repeater.toggleTriplet()
+        repeater.setArpStyle(.down)
+        repeater.toggleLatch()
+        XCTAssertEqual(repeater.status, NoteRepeatStatus(division: 1, triplet: true, latched: true, arp: "Down"))
+        XCTAssertEqual(repeater.status?.rateLabel, "1/8T")
+        repeater.toggleLatch()
+        XCTAssertNil(repeater.status)
+    }
+}

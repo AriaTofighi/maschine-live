@@ -84,14 +84,14 @@ class Launcher:
         scene_names = [str(s.name)[:14] or ("Scene %d" % (self.y + i + 1)) for i, s in enumerate(scenes)]
         col_names = [str(t.name)[:28] for t in tracks]
         soft_labels = [scene_names[i] if i < len(scene_names) else "" for i in range(4)] + [
-            ("■ " + col_names[i][:10]) if i < len(col_names) else "" for i in range(4)
+            ("Stop " + col_names[i][:9]) if i < len(col_names) else "" for i in range(4)
         ]
         return dict(mode="Session", title="Session", generation=pages.generation, pads=labels, lights=lights,
                     padColors=colors,
                     columns=col_names, scenes=[str(s.name)[:28] for s in scenes],
                     columnColors=[int(getattr(t, "color", 0) or 0) for t in tracks],
                     softLabels=soft_labels,
-                    footer="1–4: launch scene · 5–8: stop track · REC + empty: record · ERASE + pad: delete")
+                    footer="")
 
     def apply(self, pages, song, cmd):
         action = cmd["action"]
@@ -160,13 +160,13 @@ class Keys:
     def snapshot(self, pages, song):
         root, mode, notes = self.compute(song)
         pages.bind(("Keys", tuple(notes), self.scale))
-        return dict(mode="Keys", title="Keys · %s · %s" % (NOTE_NAMES[root], mode),
+        return dict(mode="Keys", title="%s %s" % (NOTE_NAMES[root], mode), subtitle="Octave %d" % self.octave,
                     generation=pages.generation, notes=notes,
                     pads=[NOTE_NAMES[n % 12] + str(n // 12 - 2) if n >= 0 else "—" for n in notes],
                     lights=["off" if n < 0 else "root" if n % 12 == root else "key" for n in notes],
-                    softLabels=["Oct ◀", "Oct ▶", "Root ◀", "Root ▶", "Scale ◀", "Scale ▶", "Chords", "Device"],
+                    softLabels=["Octave −", "Octave +", "Root −", "Root +", "Scale −", "Scale +", "Chords", "Device"],
                     softKeys=[0, 1, 2, 3, 4, 5, 6, 7],
-                    footer="Arrows: octave · 4D: root · Up/down: scale")
+                    footer="")
 
     def apply(self, pages, song, cmd):
         self.snapshot(pages, song)
@@ -294,15 +294,17 @@ class Chords:
         pages.bind(("Chords", tuple(tuple(c) for c in hid_chords), self.scale, self.chord_type, self.inversion))
         return dict(
             mode="Chords",
-            title="Chords · %s %s · %s" % (NOTE_NAMES[root], mode, ctype),
+            title="%s %s" % (NOTE_NAMES[root], mode),
+            subtitle="%s · Inversion %d · Octave %d" % (ctype, self.inversion, self.octave),
             generation=pages.generation,
             notes=roots,
             chords=hid_chords,
             pads=labels,
             lights=lights,
-            softLabels=["Triad", "7th", "9th", "Sus4", "Inv %d" % self.inversion, "Oct %d" % self.octave, "Keys", "Device"],
+            softLabels=["Triad", "7th", "9th", "Sus2" if self.chord_type == 3 else "Sus4", "Inversion", "Octave", "Keys", "Device"],
+            softActive=[min(self.chord_type, 3)] if self.chord_type < 5 else [],
             softKeys=[0, 1, 2, 3, 4, 5, 6, 7],
-            footer="D1-4: voicing · D5: inv · Arrows: octave · 4D: root/scale",
+            footer="",
         )
 
     def apply(self, pages, song, cmd):

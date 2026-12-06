@@ -253,9 +253,9 @@ class Pages:
         rows = []
         if mode == "Mixer":
             layer = self.layers[self.layer]
-            title = ("Returns/Main" if self.returns else "Mixer") + " · " + layer
-            if layer == "Send" and self.send < len(song.return_tracks):
-                title += " " + name(song.return_tracks[self.send])
+            title = "Returns" if self.returns else "Mixer"
+            send_name = name(song.return_tracks[self.send]) if self.send < len(song.return_tracks) else "Send"
+            subtitle = ("Send " + send_name) if layer == "Send" else layer
             for track, param in zip(strips, params):
                 if param is not None:
                     value = self.format_value(param) if param.is_enabled else "Disabled"
@@ -283,11 +283,14 @@ class Pages:
                     arm=bool(getattr(track, "arm", False)),
                     canArm=bool(getattr(track, "can_be_armed", False)),
                 ))
-            footer = "D1-8: select/toggle · 4D: layer · Push: returns"
+            active = [self.layer] if self.layer < 3 else []
+            if self.returns:
+                active.append(3)
             return dict(
-                mode=mode, generation=self.generation, title=title, rows=rows, footer=footer,
+                mode=mode, generation=self.generation, title=title, subtitle=subtitle, rows=rows, footer="",
                 banks=list(self.layers), activeBank=self.layer,
-                softLabels=[r["label"][:12] for r in rows],
+                softLabels=["Volume", "Pan", send_name[:12] if self.layer == 2 else "Sends", "Returns", "", "", "", ""],
+                softActive=active,
             )
         if mode == "Channel":
             track = strips[0]
@@ -302,23 +305,19 @@ class Pages:
             mute_on = bool(getattr(track, "mute", False))
             solo_on = bool(getattr(track, "solo", False))
             arm_on = bool(getattr(track, "arm", False))
-            soft_labels = [
-                "Mute ●" if mute_on else "Mute",
-                "Solo ●" if solo_on else "Solo",
-                "Arm ●" if arm_on else "Arm",
-                "AutoMon",
-                "◀ Track",
-                "Track ▶",
-                "Device",
-                "Lock ●" if self.locked_device else "Lock",
-            ]
+            monitor = ("Monitor: In", "Monitor: Auto", "Monitor: Off")
+            monitor_state = int(getattr(track, "current_monitoring_state", 1) or 0)
+            soft_labels = ["Mute", "Solo", "Arm", monitor[monitor_state] if 0 <= monitor_state < 3 else "Monitor",
+                           "Prev track", "Next track", "Device", "Lock"]
+            active = [i for i, on in enumerate((mute_on, solo_on, arm_on)) if on] + ([7] if self.locked_device else [])
             return dict(
                 mode=mode, generation=self.generation,
-                title="Channel · " + name(track),
+                title=name(track), subtitle="Channel",
                 rows=rows,
                 softLabels=soft_labels,
+                softActive=active,
                 softKeys=[i for i in range(8)],
-                footer="Selected track strip · D1-3: M/S/Arm · D5-6: Track",
+                footer="Sends and cue",
             )
         # Device mode (with Push2 / v3 / Pigments curated banks!)
         device = self.device(song)
@@ -336,11 +335,11 @@ class Pages:
         if self.rack_stack and len(soft_labels) < 8:
             while len(soft_labels) < 7:
                 soft_labels.append("")
-            soft_labels.append("◀ Rack")
+            soft_labels.append("Exit rack")
         if is_unconfigured_pigments(device):
             footer = "Unconfigured VST3 · Right-click Pigments -> Save as Default Config"
         else:
-            footer = "D1-8: bank · 4D: device · Push: enter rack · Shift: fine"
+            footer = ""
         return dict(
             mode=mode,
             generation=self.generation,
@@ -349,6 +348,7 @@ class Pages:
             banks=bank_names,
             activeBank=self.device_bank,
             softLabels=soft_labels,
+            softActive=[self.device_bank - win] if 0 <= self.device_bank - win < len(visible_banks) else [],
             softKeys=[i for i, lbl in enumerate(soft_labels) if lbl],
             deviceChain=chain_names,
             activeDevice=active_dev,
@@ -505,17 +505,23 @@ class Pages:
             if index == 7:
                 return self.toggle_device_lock(song)
             return False
-        if type(index) is not int or not 0 <= index < len(params):
-            return False
         if self.mode == "Mixer" and action == "page.soft":
-            if self.layer < 3:
-                song.view.selected_track = strips[index]
-            elif self.switch_available(song, strips[index]):
-                field = self.layers[self.layer].lower()
-                setattr(strips[index], field, not getattr(strips[index], field))
+            # D1 Volume, D2 Pan, D3 Sends (again: next send), D4 Returns.
+            if index in (0, 1):
+                self.layer = index
+            elif index == 2:
+                sends = len(getattr(song, "return_tracks", ()) or ())
+                if self.layer == 2 and sends:
+                    self.send = (self.send + 1) % sends
+                self.layer = 2
+            elif index == 3:
+                self.returns = not self.returns
+                self.offset = 0
             else:
                 return False
             return True
+        if type(index) is not int or not 0 <= index < len(params):
+            return False
         param = params[index]
         token = cmd.get("gesture")
         touch = self.gestures.get(index)

@@ -29,7 +29,8 @@ final class BrowserTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
         defer { try? FileManager.default.removeItem(at: file) }
         try ShortcutProfile.restore(file)
-        XCTAssertEqual(try ShortcutProfile.read(file).match("g1", mode: "Mixer", shift: false)?.track, "Drums")
+        // Group A–H select tracks 1–8 unless the user binds them.
+        XCTAssertNil(try ShortcutProfile.read(file).match("g1", mode: "Mixer", shift: false))
         let binding = ["mode": "Device", "control": "g2", "modifier": "shift", "action": "edit.undo"]
         func write(_ items: [[String: String]]) throws {
             try JSONSerialization.data(withJSONObject: ["version": 1, "bindings": items]).write(to: file)

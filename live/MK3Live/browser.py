@@ -77,7 +77,7 @@ class Places:
                     found = child
                     break
             if found is None:
-                self.status = "Preset not indexed yet in Live"
+                self.status = "Live hasn’t indexed this preset yet"
                 return False
             node = found
         if not getattr(node, "is_loadable", False):
@@ -192,15 +192,18 @@ class Places:
                 for i,e in enumerate(self.entries[bank:bank+8])]
         if audio_target:
             number = list(track.clip_slots).index(slot) + 1
-            load = "D8 Load into empty audio slot · %s · Scene %d" % (str(track.name)[:24], number)
+            load = "Loads into an empty audio slot on %s, scene %d" % (str(track.name)[:24], number)
         elif preset_target:
-            load = "D8 Load preset · " + str(track.name)[:24]
+            load = "Loads onto " + str(track.name)[:24]
         else:
-            load = "D8 Load unavailable"
-        soft_labels = ["Places", "Pigments", "◀ Back", "Open", "", "", "Stop Prev", "Load" if self.target else ""]
+            load = "Can’t load this onto the selected track"
+        soft_labels = ["Places", "Pigments", "Back" if self.stack else "", "Open" if item and item.is_folder else "",
+                       "", "", "Stop", "Load" if self.target else ""]
+        location = " › ".join(str(entry.name) for entry, *_ in self.stack[-2:]) if self.stack else "Places"
         return dict(mode="Browser", generation=pages.generation, title=str(item.name)[:48] if item else "Empty folder",
                     rows=rows, softKeys=([6, 7] if self.target else [6]), softLabels=soft_labels,
-                    footer=load, preview=self.status or "4D: browse · Push: open · D7: cancel preview",
+                    location=location[:64], softActive=[0],
+                    footer=load, preview=self.status or "",
                     localFile=str(path)[:2048] if sample else None)
 
     def apply(self, pages, song, cmd):
@@ -247,7 +250,7 @@ class Places:
                 before = tuple(track.devices)
                 self.provider().load_item(item)
                 if tuple(track.devices) == before:
-                    self.status = "Preset load requested · verify in Live"
+                    self.status = "Load sent. Check the track in Live."
                     return True
             self.status = "Loaded " + str(item.name)[:32]
             return True

@@ -50,10 +50,14 @@ final class PanelTests: XCTestCase {
         let left = try pixels(.track(name: "Drums", tempo: 120))
         XCTAssertTrue(try left == pixels(.track(name: "Drums", tempo: 120)))
         XCTAssertFalse(try left == pixels(.track(name: "Synth", tempo: 120)))
-        XCTAssertFalse(try left == pixels(.track(name: "Drums", tempo: 128)))
-        let right = try pixels(.transport(playing: true, volume: "-6 dB"))
-        XCTAssertFalse(try right == pixels(.transport(playing: false, volume: "-6 dB")))
-        XCTAssertFalse(try right == pixels(.transport(playing: true, volume: "-3 dB")))
+        // Tempo and transport state live on the right display's status line.
+        let playing = StatusContext(trackName: "Drums", playing: true, tempo: 120)
+        var stopped = playing; stopped.playing = false
+        var faster = playing; faster.tempo = 128
+        let right = try pixels(.transport(playing: true, volume: "-6 dB", status: playing))
+        XCTAssertFalse(try right == pixels(.transport(playing: false, volume: "-6 dB", status: stopped)))
+        XCTAssertFalse(try right == pixels(.transport(playing: true, volume: "-6 dB", status: faster)))
+        XCTAssertFalse(try right == pixels(.transport(playing: true, volume: "-3 dB", status: playing)))
     }
 
     func testRetainedDrumDetailRenderingMatchesFullRedraw() throws {

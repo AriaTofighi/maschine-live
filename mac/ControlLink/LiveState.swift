@@ -13,6 +13,14 @@ public struct TrackStrip: Decodable, Equatable {
     public let isMidi: Bool
 }
 
+/// Live's song position at a moment on the Remote Script's monotonic clock.
+public struct SongClock: Decodable, Equatable {
+    public let ns: UInt64
+    public let beat: Double
+    public let tempo: Double
+    public let running: Bool
+}
+
 /// State fields shared by full snapshots and partial revisions.
 public struct LiveState: Decodable {
     public var selected: String?
@@ -34,6 +42,7 @@ public struct LiveState: Decodable {
     public var deviceLocked: Bool?
     public var padNotes: [Int]?
     public var padChords: [[Int]]?
+    public var clock: SongClock?
 
     mutating func apply(_ patch: Self, drumsChanged: Bool, pageChanged: Bool,
                         padNotesChanged: Bool = false, padChordsChanged: Bool = false) {
@@ -54,6 +63,7 @@ public struct LiveState: Decodable {
         if let value = patch.sessionRecord { sessionRecord = value }
         if let value = patch.looping { looping = value }
         if let value = patch.deviceLocked { deviceLocked = value }
+        if let value = patch.clock { clock = value }
         if padNotesChanged { padNotes = patch.padNotes }
         if padChordsChanged { padChords = patch.padChords }
     }

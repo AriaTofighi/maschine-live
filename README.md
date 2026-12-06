@@ -40,17 +40,25 @@ Switch pages with the buttons on the MK3 or the page bar at the top of the windo
 
 | Page | MK3 button | What it does |
 | --- | --- | --- |
-| Drum | PAD MODE | Pads play the armed Drum Rack. Arrows change bank. REC records into the scene shown on the display. TAP sets tempo. SHIFT + pad 1 / 2 undo and redo. |
-| Mixer | MIXER | Top buttons select a track or toggle Mute, Solo or Arm. Knobs adjust. The 4-way knob changes layer and send. Push it for returns. |
+| Drum | PAD MODE | Pads play the armed Drum Rack. Arrows change bank. Buttons 1–4 undo, redo, capture MIDI and quantize. REC records into the scene shown on the display. TAP sets tempo, SHIFT + TAP toggles the metronome. |
+| Mixer | MIXER | Buttons 1–4 show Volume, Pan, Sends (press again for the next send) and Returns. Knobs adjust. Group A–H select tracks. |
 | Device | PLUG-IN | Knobs edit the selected device. Hold SHIFT for fine moves. The 4-way knob picks a device. |
 | Session | SCENE | Pads launch a 4 × 4 block of clips. Top buttons launch scenes and stop tracks. Hold REC and press an empty slot to record. |
 | Keys | KEYBOARD | Pads play notes. Arrows change octave. The 4-way knob changes root and scale. |
 | Step | STEP | Pads add or select steps in the selected MIDI clip. Knobs 1–3 set velocity, length and probability. SELECT + pad sets pitch. ERASE + pad deletes. |
 | Browser | BROWSER | Browse Places and your User Library with the 4-way knob. Button 8 loads the selection. Button 7 stops the preview. |
 
+## Note Repeat
+
+Hold **NOTE REPEAT** and play pads. On Drum, held pads repeat together. On Keys and Chords, held notes play one at a time as an arpeggio. While Live is playing, repeats land on Live's beat grid.
+
+While Note Repeat is on, buttons 1–4 pick 1/4, 1/8, 1/16 or 1/32, and button 5 switches to triplets. On Keys and Chords, buttons 6–8 choose Up, Down or Up & down. On Drum, button 8 latches. SHIFT + NOTE REPEAT also latches. Press NOTE REPEAT again to stop.
+
+FOLLOW toggles Live's Follow.
+
 ## Shortcuts
 
-Group buttons can run your own shortcuts. Edit `~/Library/Application Support/MK3Live/mappings.json`, then choose **Controller › Reload Shortcuts** (⇧⌘R).
+Group A–H select tracks 1–8. Group buttons can also run your own shortcuts. Edit `~/Library/Application Support/MK3Live/mappings.json`, then choose **Controller › Reload Shortcuts** (⇧⌘R).
 
 ```json
 {

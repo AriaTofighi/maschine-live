@@ -15,9 +15,8 @@ public struct ShortcutProfile: Codable {
     private static let protected = ["shift.pad1", "shift.pad2", "none.tap", "swing.encoder", "none.noteRepeat"]
     private static let controls = Set((1...8).map { "g" + String($0) } + ["notes", "restart", "fileSave"])
     public static let modes = ["Drum", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser"]
-    public static let factory = ShortcutProfile(version: 1, bindings: [
-        Binding(control: "g1", mode: "*", modifier: "none", action: "edit.drums", track: "Drums")
-    ])
+    /// Group A–H select tracks 1–8 by default; add bindings to override them.
+    public static let factory = ShortcutProfile(version: 1, bindings: [])
 
     public func validate() throws {
         func invalid(_ reason: String) -> NSError {

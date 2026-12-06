@@ -76,6 +76,17 @@ class Transport:
             tracks = getattr(song, "tracks", None)
         return list(tracks) if tracks else []
 
+    def _song_clock(self, song):
+        """Anchor Live's beat position to the monotonic clock; re-anchored when transport or tempo changes."""
+        playing = bool(song.is_playing)
+        tempo = float(song.tempo)
+        key = (playing, tempo)
+        if getattr(self, "_clock_key", None) != key:
+            self._clock_key = key
+            self._clock = dict(ns=time.monotonic_ns(), beat=float(getattr(song, "current_song_time", 0.0) or 0.0),
+                               tempo=tempo, running=playing)
+        return self._clock
+
     def _track_strip_snapshot(self, song):
         tracks = self._visible_tracks(song)
         if not tracks:
@@ -209,6 +220,12 @@ class Transport:
             view = self.application().view
             showing_arranger = bool(view.is_view_visible("Arranger"))
             view.show_view("Session" if showing_arranger else "Arranger")
+            return True
+        if action == "view.follow":
+            view = getattr(song, "view", None)
+            if view is None or not hasattr(view, "follow_song"):
+                return False
+            view.follow_song = not bool(view.follow_song)
             return True
         if action == "device.lock":
             return self.pages.toggle_device_lock(song)
@@ -449,6 +466,7 @@ class Transport:
             sessionRecord=bool(getattr(song, "session_record", False)),
             looping=bool(getattr(song, "loop", False)),
             deviceLocked=self.pages.locked_device is not None,
+            clock=self._song_clock(song),
         )
         # Keep pad note/chord maps live when screens show Device/Mixer/Channel/Browser while pads are in Keys/Chords!
         if pad_mode == "Keys" and mode != "Keys":

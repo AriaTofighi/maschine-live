@@ -72,7 +72,9 @@ class VolumeTests(unittest.TestCase):
         self.session.replies.get_nowait()  # ordered acknowledgement
         update = self.session.replies.get_nowait()
         self.assertEqual(update["base"], full["revision"])
-        self.assertEqual(update["changes"], {"playing": True})
+        # Starting transport re-anchors the song clock Note Repeat syncs to.
+        self.assertEqual(set(update["changes"]), {"playing", "clock"})
+        self.assertTrue(update["changes"]["clock"]["running"])
         self.session.resync.set()
         self.control.next_state = 0
         self.tick()

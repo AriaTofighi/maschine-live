@@ -3,6 +3,8 @@ from contextlib import contextmanager
 import math
 import time
 
+NOTE_NAMES = ("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B")
+
 
 @contextmanager
 def undo_step(song):
@@ -72,10 +74,10 @@ class Steps:
         slot, eligible, cells, start, end = self.read(pages, song)
         clip = self.clip
         create = eligible and slot is not None and not slot.has_clip
-        state = dict(mode="Step", generation=pages.generation, title="Step · select a looping MIDI clip",
+        state = dict(mode="Step", generation=pages.generation, title="Step",
                      softKeys=[0] if create else [],
-                     softLabels=["Create Clip"] + [""] * 7 if create else [""] * 8,
-                     footer="Button 1: Create clip" if create else "Select an editable MIDI Session clip")
+                     softLabels=["New clip"] + [""] * 7 if create else [""] * 8,
+                     footer="Press New clip to start a pattern" if create else "Select a MIDI clip in Session View")
         if not clip:
             return state
         width = self.durations[self.grid]
@@ -88,7 +90,8 @@ class Steps:
             if cell:
                 light = "clip"
                 vel = int(max(getattr(n, "velocity", 100) for n in cell))
-                label += " •" + (str(len(cell)) if len(cell) > 1 else "")
+                if len(cell) > 1:
+                    label += " ×%d" % len(cell)
                 for note in cell:
                     if note.note_id == self.note_id:
                         selected, light = note, "root"
@@ -98,20 +101,19 @@ class Steps:
             velocities.append(vel)
         swing_val = float(getattr(song, "swing_amount", 0.0) or 0.0)
         if selected is not None:
-            detail = "ID %d · vel %d · %.3f beats · %.0f%%" % (selected.note_id, selected.velocity,
-                                                                 selected.duration, selected.probability * 100)
+            detail = "Selected note"
             step_rows = [
                 dict(label="Velocity", value="%d" % int(selected.velocity), norm=round(selected.velocity / 127.0, 4), bipolar=False, quantized=False, disabled=False),
-                dict(label="Length", value="%.2f bt" % selected.duration, norm=round(min(1.0, selected.duration / max(width * 4, 0.25)), 4), bipolar=False, quantized=False, disabled=False),
-                dict(label="Prob", value="%.0f%%" % (selected.probability * 100), norm=round(selected.probability, 4), bipolar=False, quantized=False, disabled=False),
+                dict(label="Length", value="%g beats" % round(selected.duration, 3), norm=round(min(1.0, selected.duration / max(width * 4, 0.25)), 4), bipolar=False, quantized=False, disabled=False),
+                dict(label="Chance", value="%.0f%%" % (selected.probability * 100), norm=round(selected.probability, 4), bipolar=False, quantized=False, disabled=False),
                 dict(label="Swing", value="%.0f%%" % (swing_val * 100), norm=round(swing_val, 4), bipolar=False, quantized=False, disabled=False),
             ]
         else:
-            detail = "Pad: add/select · Erase + pad: remove · Select + pad: pitch"
+            detail = "Tap a step to add or select it"
             step_rows = [
                 dict(label="Velocity", value="—", norm=0.0, bipolar=False, quantized=False, disabled=True),
                 dict(label="Length", value="—", norm=0.0, bipolar=False, quantized=False, disabled=True),
-                dict(label="Prob", value="—", norm=0.0, bipolar=False, quantized=False, disabled=True),
+                dict(label="Chance", value="—", norm=0.0, bipolar=False, quantized=False, disabled=True),
                 dict(label="Swing", value="%.0f%%" % (swing_val * 100), norm=round(swing_val, 4), bipolar=False, quantized=False, disabled=False),
             ]
         # Index zero is the physical bottom-left. Wire/display arrays use top-left HID order.
@@ -129,9 +131,10 @@ class Steps:
                                           pageStart=float(start), width=width, running=running))
             self.next_anchor = now + 0.12
         bar_length = song.signature_numerator * 4 / song.signature_denominator
-        soft_labels = ["Page ◀", "Page ▶", "Pitch -", "Pitch +", "1/8", "1/16", "1/32", "1/16T"]
-        state.update(title="Step · %d · %s · bar %d · page %d" %
-                     (self.pitch, self.grids[self.grid], math.floor(start / bar_length) + 1, self.page + 1),
+        soft_labels = ["Page −", "Page +", "Pitch −", "Pitch +", "1/8", "1/16", "1/32", "1/16T"]
+        state.update(title="%s%d (%d)" % (NOTE_NAMES[self.pitch % 12], self.pitch // 12 - 2, self.pitch),
+                     subtitle="Bar %d · Page %d" % (math.floor(start / bar_length) + 1, self.page + 1),
+                     softActive=[4 + self.grid],
                      pads=[labels[i] for i in hid], lights=[lights[i] for i in hid],
                      velocities=[velocities[i] for i in hid],
                      rows=step_rows,

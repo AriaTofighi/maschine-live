@@ -1,6 +1,30 @@
 import Foundation
 import PadKit
 
+/// What the screens show while Note Repeat is held or latched.
+public struct NoteRepeatStatus: Equatable {
+    /// 0 = 1/4, 1 = 1/8, 2 = 1/16, 3 = 1/32.
+    public var division: Int
+    public var triplet: Bool
+    public var latched: Bool
+    /// "Up", "Down" or "Up & down" when held notes play one at a time; nil when they repeat together.
+    public var arp: String?
+
+    public init(division: Int = 2, triplet: Bool = false, latched: Bool = false, arp: String? = nil) {
+        self.division = division
+        self.triplet = triplet
+        self.latched = latched
+        self.arp = arp
+    }
+
+    public static let divisions = ["1/4", "1/8", "1/16", "1/32"]
+    public static let arpStyles = ["Up", "Down", "Up & down"]
+
+    public var rateLabel: String {
+        (Self.divisions.indices.contains(division) ? Self.divisions[division] : "1/16") + (triplet ? "T" : "")
+    }
+}
+
 /// Persistent bottom-bar metadata rendered across both displays.
 public struct StatusContext: Equatable {
     public var trackName: String
@@ -14,13 +38,13 @@ public struct StatusContext: Equatable {
     public var deviceLocked: Bool
     public var masterMode: String
     public var stripMode: String
-    public var noteRepeatLabel: String
+    public var noteRepeat: NoteRepeatStatus?
     public var touchedKnobs: Set<Int>
 
     public init(trackName: String = "", trackColor: Int = 0, padMode: String = "Drum",
                 playing: Bool = false, recording: Bool = false, tempo: Double = 120,
                 metronome: Bool = false, autoArm: Bool = false, deviceLocked: Bool = false,
-                masterMode: String = "", stripMode: String = "Pitch", noteRepeatLabel: String = "",
+                masterMode: String = "", stripMode: String = "Pitch", noteRepeat: NoteRepeatStatus? = nil,
                 touchedKnobs: Set<Int> = []) {
         self.trackName = trackName
         self.trackColor = trackColor
@@ -33,7 +57,7 @@ public struct StatusContext: Equatable {
         self.deviceLocked = deviceLocked
         self.masterMode = masterMode
         self.stripMode = stripMode
-        self.noteRepeatLabel = noteRepeatLabel
+        self.noteRepeat = noteRepeat
         self.touchedKnobs = touchedKnobs
     }
 }
@@ -57,6 +81,10 @@ public struct ControlPage: Decodable, Equatable {
     public let mode: String
     public let generation: Int
     public let title: String?
+    /// Right-aligned detail beside the title, such as "Octave 3".
+    public let subtitle: String?
+    /// Browser folder path shown above the list.
+    public let location: String?
     public private(set) var rows: [Row]?
     public let footer: String?
     public let preview: String?
@@ -72,6 +100,8 @@ public struct ControlPage: Decodable, Equatable {
     public let scenes: [String]?
     public let softKeys: [Int]?
     public let softLabels: [String]?
+    /// Screen buttons whose label is currently switched on.
+    public let softActive: [Int]?
     public let banks: [String]?
     public let activeBank: Int?
     public let deviceChain: [String]?

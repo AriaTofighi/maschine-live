@@ -170,6 +170,7 @@ final class PageControls: NSObject {
         }
         let modeChanged = page?.mode != next.mode
         page = next
+        host.syncRepeatMode(page: next.mode)
         if modeChanged && next.mode != "Browser" && pigmentsBrowserActive {
             pigmentsBrowserActive = false
         }
@@ -245,10 +246,18 @@ final class PageControls: NSObject {
             return true
         }
 
-        // Screen buttons select Note Repeat division while Note Repeat is active!
-        if host.noteRepeater.isEnabled, let i = button.displayButtonIndex, i < NoteRepeater.Rate.allCases.count {
-            if down, let rate = NoteRepeater.Rate(rawValue: i) {
-                host.noteRepeater.setRate(rate)
+        // While Note Repeat is on: D1–D4 pick the division, D5 toggles triplets,
+        // D6–D8 pick the arp direction on Keys/Chords, D8 latches on Drum.
+        if host.noteRepeater.isEnabled, let i = button.displayButtonIndex {
+            if down {
+                let repeater = host.noteRepeater
+                switch i {
+                case 0...3: repeater.setDivision(i)
+                case 4: repeater.toggleTriplet()
+                case 5...7 where repeater.isArp: repeater.setArpStyle(NoteRepeater.ArpStyle(rawValue: i - 5) ?? .up)
+                case 7: repeater.toggleLatch(); updatePadRouting()
+                default: break
+                }
                 host.updateLEDs()
                 host.updateLiveFaces()
             }
@@ -341,7 +350,7 @@ final class PageControls: NSObject {
                 host.bridge?.command(host.shiftHeld ? "transport.loop" : "transport.restart", session: host.session, fields: [:])
                 return true
             case .follow:
-                host.bridge?.command("transport.metronome", session: host.session, fields: [:])
+                host.bridge?.command("view.follow", session: host.session, fields: [:])
                 return true
             case .duplicate:
                 host.bridge?.command("clip.duplicate", session: host.session, fields: [:])
@@ -425,6 +434,15 @@ final class PageControls: NSObject {
             case .navPush: if down { host.loadCurrentPigmentsPreset() }; return true
             default: break
             }
+        }
+
+        // Drum page: D1–D4 are Undo, Redo, Capture and Quantize, as labelled on the left display.
+        if (page == nil || page?.mode == "Drum") && pendingMode == nil, let i = button.displayButtonIndex {
+            if down, i < 4 {
+                let action = ["edit.undo", "edit.redo", "transport.capture", "clip.quantize"][i]
+                host.bridge?.command(action, session: host.session, fields: action == "clip.quantize" ? ["amount": 1.0] : [:])
+            }
+            return true
         }
 
         guard let page, page.mode != "Drum" || pendingMode != nil else { return false }

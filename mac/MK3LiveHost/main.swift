@@ -431,7 +431,7 @@ final class Host: NSObject, NSApplicationDelegate {
         if down && button == .rec { self.recordSlot() }
         if down && button == .arrowLeft { self.bankDown() }
         if down && button == .arrowRight { self.bankUp() }
-        if down && button == .tap { self.liveAction("transport.tap") }
+        if down && button == .tap { self.liveAction(self.shiftHeld ? "transport.metronome" : "transport.tap") }
         if button == .knobTouch1 {
             if down, self.session != nil, self.generation != 0 {
                 self.gesture = UUID().uuidString
@@ -506,11 +506,16 @@ final class Host: NSObject, NSApplicationDelegate {
         selectedColor = state.selectedColor ?? selectedColor
         tempo = bpm
         noteRepeater.setTempo(bpm)
+        if let clock = state.clock {
+            noteRepeater.setClock(hostNs: controls.clockOffset.map { Double(clock.ns) + $0 },
+                                  beat: clock.beat, tempo: clock.tempo, running: clock.running)
+        }
         livePlaying = playing
         volume = state.volume ?? ""
         volumeValue.stringValue = volume
         if let tracks = state.tracks { self.tracks = tracks }
         if let pm = state.padMode { self.activePadMode = pm }
+        syncRepeatMode(page: state.page?.mode)
         if let m = state.metronome { self.metronome = m }
         if let a = state.autoArm { self.autoArm = a }
         if let r = state.sessionRecord { self.sessionRecordOn = r }
@@ -600,9 +605,15 @@ final class Host: NSObject, NSApplicationDelegate {
             deviceLocked: deviceLocked,
             masterMode: controls.masterMode.rawValue,
             stripMode: controls.stripMode.rawValue,
-            noteRepeatLabel: noteRepeater.isEnabled ? noteRepeater.currentRate.label : "",
+            noteRepeat: noteRepeater.status,
             touchedKnobs: controls.touched
         )
+    }
+
+    /// Keys and Chords arpeggiate held notes; drum pads repeat together.
+    func syncRepeatMode(page: String? = nil) {
+        let melodic = ["Keys", "Chords"]
+        noteRepeater.setArpMode(melodic.contains(activePadMode) || melodic.contains(page ?? controls.page?.mode ?? ""))
     }
 
     func updateLiveFaces(continuous: Bool = false) {
@@ -615,14 +626,25 @@ final class Host: NSObject, NSApplicationDelegate {
                 : nil
             let pad = layout.hasRack ? (selectedIndex.map { layout.pads[$0] } ?? layout.pads[0]) : nil
             let left = layout.hasRack
-                ? PanelFace.drums(layout, selectedIndex: selectedIndex)
-                : .track(name: selectedTrack, tempo: tempo)
-            let label = layout.record == "finish" ? "Finish" : "Session Record"
-            let destination = layout.target.isEmpty ? layout.status : layout.scene.flatMap { $0 > 0 ? $0 : nil }.map { "\(label) · \(layout.target) · Scene \($0)" } ?? ""
-            liveFaces = [left, .drumDetail(pad: pad, editTrack: selectedTrack, tempo: tempo,
-                                          playing: livePlaying, volume: volume, recordTarget: destination)]
+                ? PanelFace.drums(layout, selectedIndex: selectedIndex, status: status)
+                : .track(name: selectedTrack, tempo: tempo, status: status)
+            let scene = layout.scene.flatMap { $0 > 0 ? $0 : nil }
+            let destination: String
+            if layout.target.isEmpty {
+                destination = layout.status
+            } else if let scene {
+                destination = layout.record == "finish"
+                    ? "Recording into \(layout.target), scene \(scene). REC finishes."
+                    : "REC records into \(layout.target), scene \(scene)"
+            } else {
+                destination = ""
+            }
+            liveFaces = [left, .drumDetail(pad: pad, editTrack: layout.target.isEmpty ? selectedTrack : layout.target,
+                                          tempo: tempo, playing: livePlaying, volume: volume,
+                                          recordTarget: destination, status: status)]
         } else {
-            liveFaces = [.track(name: selectedTrack, tempo: tempo), .transport(playing: livePlaying, volume: volume)]
+            liveFaces = [.track(name: selectedTrack, tempo: tempo, status: status),
+                         .transport(playing: livePlaying, volume: volume, status: status)]
         }
         if let page = controls.page, page.mode != "Drum" {
             if page.mode == "Browser" {
@@ -953,9 +975,18 @@ final class Host: NSObject, NSApplicationDelegate {
             }
             let soft: [MK3Button] = [.d1, .d2, .d3, .d4, .d5, .d6, .d7, .d8]
             for (i, button) in soft.enumerated() {
-                if noteRepeater.isEnabled {
-                    let active = i == noteRepeater.currentRate.rawValue
-                    lights.setWhiteButton(button, brightness: active ? 63 : (i < NoteRepeater.Rate.allCases.count ? 18 : 0))
+                if let r = noteRepeater.status {
+                    let active: Bool
+                    let enabled: Bool
+                    switch i {
+                    case 0...3: active = i == r.division; enabled = true
+                    case 4: active = r.triplet; enabled = true
+                    case 5...7 where r.arp != nil:
+                        active = NoteRepeatStatus.arpStyles.firstIndex(of: r.arp!) == i - 5; enabled = true
+                    case 7: active = r.latched; enabled = true
+                    default: active = false; enabled = false
+                    }
+                    lights.setWhiteButton(button, brightness: active ? 63 : enabled ? 18 : 0)
                     continue
                 }
                 if mode == "Browser" && controls.pigmentsBrowserActive {
@@ -967,26 +998,23 @@ final class Host: NSObject, NSApplicationDelegate {
                 let enabled: Bool
                 let highlighted: Bool
                 switch mode {
-                case "Mixer":
-                    enabled = i < (page?.rows?.count ?? 0)
-                    highlighted = i < (page?.rows?.count ?? 0) && page?.rows?[i].selected == true
+                case "Mixer", "Channel":
+                    enabled = page?.softLabels?.indices.contains(i) == true && page?.softLabels?[i].isEmpty == false
+                    highlighted = page?.softActive?.contains(i) == true
                 case "Device":
                     enabled = page?.softKeys?.contains(i) == true
                     highlighted = (page?.activeBank ?? -1) % 8 == i && enabled
-                case "Channel":
-                    enabled = true
-                    highlighted = false
                 case "Session":
                     enabled = i < (page?.scenes?.count ?? 0) || (i >= 4 && i - 4 < (page?.columns?.count ?? 0))
                     highlighted = false
                 case "Keys", "Chords", "Step":
                     enabled = page?.softKeys?.contains(i) == true
-                    highlighted = page?.activeBank == i
+                    highlighted = page?.softActive?.contains(i) == true
                 case "Browser":
                     enabled = page?.softKeys?.contains(i) == true || (i == 1 && pigments.isAvailable)
                     highlighted = false
-                default:
-                    enabled = false
+                default: // Drum: D1–D4 are Undo, Redo, Capture, Quantize
+                    enabled = i < 4
                     highlighted = false
                 }
                 lights.setWhiteButton(button, brightness: highlighted ? 63 : enabled ? 28 : 0)

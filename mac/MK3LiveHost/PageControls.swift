@@ -43,8 +43,17 @@ final class PageControls: NSObject {
         mappingStatus.toolTip = mappingStatus.stringValue
     }
 
-    @objc private func reloadMappings() { loadMappings() }
-    @objc private func restoreMappings() { loadMappings(restore: true) }
+    @objc func reloadMappings() { loadMappings(); reportMappings() }
+    @objc func restoreMappings() { loadMappings(restore: true); reportMappings() }
+
+    /// Shortcuts reload silently unless the file could not be read.
+    private func reportMappings() {
+        guard !mappingStatus.stringValue.hasSuffix("loaded") else { return }
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t load shortcuts"
+        alert.informativeText = mappingStatus.stringValue
+        alert.runModal()
+    }
 
     private func mapped(_ control: String) -> Bool {
         guard let b = mappings.match(control, mode: page?.mode ?? "Drum", shift: host.shiftHeld) else { return false }
@@ -282,136 +291,5 @@ final class PageControls: NSObject {
         for (i, token) in tokens { send("release", ["index": i, "gesture": token]) }
         tokens.removeAll()
         remainder = Array(repeating: 0, count: 8)
-    }
-
-    private var window: NSWindow?
-
-    @objc func showControls() {
-        if let window { window.makeKeyAndOrderFront(nil); return }
-        func key(_ title: String, tag: Int, symbol: String? = nil, width: CGFloat? = nil) -> NSButton {
-            let button = NSButton(title: title, target: self, action: #selector(desktopControl(_:)))
-            if let symbol {
-                button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-                button.imagePosition = .imageOnly
-                button.toolTip = title
-            }
-            button.bezelStyle = .push
-            button.tag = tag
-            if let width { button.widthAnchor.constraint(equalToConstant: width).isActive = true }
-            return button
-        }
-        func screenRow(_ title: String, _ keys: [NSButton]) -> NSStackView {
-            let label = Text.label(title, size: 12, color: Theme.secondaryText)
-            label.widthAnchor.constraint(equalToConstant: 66).isActive = true
-            let buttons = Controls.hstack(keys, spacing: 6)
-            buttons.distribution = .fillEqually
-            buttons.setHuggingPriority(.defaultLow, for: .horizontal)
-            for key in keys { key.widthAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true }
-            return Controls.hstack([label, buttons], spacing: 6)
-        }
-        let screen = Controls.column([
-            screenRow("Buttons", (0..<8).map { key(String($0 + 1), tag: $0) }),
-            screenRow("Encoders", (0..<8).map { key("Encoder \($0 + 1) up", tag: 16 + $0, symbol: "plus") }),
-            screenRow("", (0..<8).map { key("Encoder \($0 + 1) down", tag: 8 + $0, symbol: "minus") })
-        ], spacing: 6, insets: NSEdgeInsetsZero)
-
-        let empty = NSGridCell.emptyContentView
-        let cross = NSGridView(views: [
-            [empty, key("Up", tag: 28, symbol: "chevron.up", width: 40), empty],
-            [key("Left", tag: 26, symbol: "chevron.left", width: 40), key("Push", tag: 30, symbol: "circle.fill", width: 40),
-             key("Right", tag: 27, symbol: "chevron.right", width: 40)],
-            [empty, key("Down", tag: 29, symbol: "chevron.down", width: 40), empty]
-        ])
-        cross.columnSpacing = 4
-        cross.rowSpacing = 4
-        let banks = Controls.row(Text.label("Bank", size: 12, color: Theme.secondaryText),
-                                 [key("Previous bank", tag: 24, symbol: "chevron.left", width: 40),
-                                  key("Next bank", tag: 25, symbol: "chevron.right", width: 40)])
-
-        let pads = NSGridView(views: (0..<4).map { row in
-            (0..<4).map { col -> NSView in
-                let index = row * 4 + col
-                let number = (3 - row) * 4 + col + 1
-                let pad = NSButton(title: String(number), target: self, action: #selector(desktopPad(_:)))
-                pad.bezelStyle = .flexiblePush
-                pad.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-                pad.tag = index
-                pad.setAccessibilityLabel("Pad \(number)")
-                NSLayoutConstraint.activate([pad.widthAnchor.constraint(equalToConstant: 58),
-                                             pad.heightAnchor.constraint(equalToConstant: 50)])
-                return pad
-            }
-        })
-        pads.columnSpacing = 6
-        pads.rowSpacing = 6
-
-        let modifiers = NSStackView(views: ["Shift", "Select", "Erase", "Swing", "Rec"].enumerated().map { i, name in
-            let button = NSButton(title: name, target: self, action: #selector(modifier(_:)))
-            button.setButtonType(.pushOnPushOff)
-            button.bezelStyle = .push
-            button.tag = i
-            if i == 4 { button.toolTip = "Hold REC: record into an empty slot" }
-            return button
-        })
-        modifiers.orientation = .vertical
-        modifiers.spacing = 6
-        for button in modifiers.arrangedSubviews {
-            button.widthAnchor.constraint(equalTo: modifiers.widthAnchor).isActive = true
-        }
-
-        let shortcuts = Controls.row(Controls.hstack([
-            Controls.push("Group A", target: self, action: #selector(groupA)),
-            Controls.push("Reload", target: self, action: #selector(reloadMappings)),
-            Controls.push("Restore Defaults", target: self, action: #selector(restoreMappings))
-        ]), [mappingStatus])
-
-        let navigation = Card("Navigation", rows: [banks, Controls.centered(cross)])
-        let modifierCard = Card("Modifiers", rows: [modifiers])
-        let lower = Controls.hstack([Card("Pads", rows: [pads]), navigation, modifierCard], spacing: 12)
-        lower.alignment = .top
-        for card in lower.arrangedSubviews { card.bottomAnchor.constraint(equalTo: lower.bottomAnchor).isActive = true }
-        navigation.widthAnchor.constraint(equalTo: modifierCard.widthAnchor, multiplier: 1.35).isActive = true
-        let column = Controls.column([Card("Screen", rows: [screen]), lower, Card("Shortcuts", rows: [shortcuts])],
-                                     spacing: 12, insets: NSEdgeInsets(top: 8, left: 16, bottom: 16, right: 16))
-
-        let panel = Host.makeWindow(title: "Controller", content: column, utility: true)
-        panel.makeKeyAndOrderFront(nil)
-        window = panel
-    }
-
-    @objc private func groupA() { _ = mapped("g1") }
-    @objc private func modifier(_ sender: NSButton) {
-        guard !host.inputStarted else { sender.state = .off; return }
-        let on = sender.state == .on
-        defer { host.updateLEDs() }
-        switch sender.tag {
-        case 0: host.shiftHeld = on
-        case 1: selectHeld = on
-        case 2: eraseHeld = on
-        case 3: swingHeld = on
-        default: recordHeld = on
-        }
-    }
-
-    @objc private func desktopPad(_ button: NSButton) {
-        guard !host.inputStarted else { return }
-        let i = button.tag
-        button.isEnabled = false
-        host.samplePad(i, pressure: 2048)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            if !self.host.inputStarted { self.host.samplePad(i, pressure: 0) }
-            button.isEnabled = true
-        }
-    }
-
-    @objc private func desktopControl(_ button: NSButton) {
-        let i = button.tag % 8
-        switch button.tag / 8 {
-        case 0: send("soft", ["index": i])
-        case 1, 2: send("nudge", ["index": i, "delta": button.tag < 16 ? -1 : 1, "fine": host.shiftHeld])
-        default:
-            let buttons: [MK3Button] = [.arrowLeft,.arrowRight,.navLeft,.navRight,.navUp,.navDown,.navPush]
-            _ = self.button(buttons[i], down: true)
-        }
     }
 }

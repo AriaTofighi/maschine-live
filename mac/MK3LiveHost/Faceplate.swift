@@ -1,7 +1,16 @@
 import AppKit
+import MK3Kit
+
+/// Receives mouse gestures on the drawn controls while the faceplate is played rather than checked.
+protocol HardwareKeyActor: AnyObject {
+    var performing: Bool { get }
+    func began(_ key: HardwareKey)
+    func dragged(_ key: HardwareKey, by points: CGFloat)
+    func ended(_ key: HardwareKey)
+}
 
 /// One physical control drawn the way it looks on the MK3: backlit rubber keys, pads, knobs and the strip.
-/// Verified controls light up, as the hardware does when a key is active.
+/// It lights the way the hardware does, and can be pressed, held, dragged and scrolled like the real thing.
 final class HardwareKey: NSButton {
     enum Shape { case key, pad, knob, knobTouch, encoder, encoderTouch, encoderPush, arrow(Direction), strip }
     enum Direction { case up, down, left, right }
@@ -13,6 +22,52 @@ final class HardwareKey: NSButton {
     var selected = false { didSet { if selected != oldValue { needsDisplay = true } } }
     /// Pads glow in colour; keys glow white.
     var tint = NSColor.white
+    /// How strongly the backlight blooms, 0–1.
+    var bloom: CGFloat = 1
+    var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
+    /// The knob's pointer, in radians from twelve o'clock.
+    var angle: CGFloat = -0.6 { didSet { needsDisplay = true } }
+    var control: HardwareControl?
+    weak var actor: HardwareKeyActor?
+
+    /// Applies a lit state only when it changes, so frequent LED frames redraw just what moved.
+    func show(_ light: Light, tint: NSColor = .white, bloom: CGFloat = 1) {
+        guard light != self.light || tint != self.tint || bloom != self.bloom else { return }
+        self.light = light
+        self.tint = tint
+        self.bloom = bloom
+        needsDisplay = true
+    }
+
+    // MARK: Mouse
+
+    override func mouseDown(with event: NSEvent) {
+        guard let actor, actor.performing else { return super.mouseDown(with: event) }
+        pressed = true
+        actor.began(self)
+        var last = event.locationInWindow.y
+        while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), next.type == .leftMouseDragged {
+            let y = next.locationInWindow.y
+            actor.dragged(self, by: y - last)
+            last = y
+        }
+        pressed = false
+        actor.ended(self)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let actor, actor.performing, turns else { return super.scrollWheel(with: event) }
+        let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 8
+        actor.dragged(self, by: delta)
+    }
+
+    /// Knobs and the encoder respond to dragging and scrolling.
+    var turns: Bool {
+        switch shape {
+        case .knob, .encoder, .knobTouch, .encoderTouch: return true
+        default: return false
+        }
+    }
 
     init(_ shape: Shape, legend: String, frame: NSRect) {
         self.shape = shape
@@ -62,6 +117,25 @@ final class HardwareKey: NSButton {
         case .arrow(let direction): drawArrow(direction)
         case .strip: drawStrip()
         }
+        if pressed { drawPressed() }
+    }
+
+    /// A pressed control sinks slightly and catches more light.
+    private func drawPressed() {
+        let inset = bounds.insetBy(dx: 1, dy: 1)
+        let path: NSBezierPath
+        switch shape {
+        case .knob, .encoder, .encoderPush: path = NSBezierPath(ovalIn: inset)
+        case .knobTouch, .encoderTouch:
+            path = NSBezierPath(ovalIn: inset)
+            NSColor(white: 1, alpha: 0.5).setStroke()
+            path.lineWidth = 2
+            path.stroke()
+            return
+        default: path = NSBezierPath(roundedRect: inset, xRadius: 3, yRadius: 3)
+        }
+        NSColor(white: 1, alpha: 0.16).setFill()
+        path.fill()
     }
 
     private var glow: NSColor {
@@ -111,7 +185,7 @@ final class HardwareKey: NSButton {
         style.lineBreakMode = .byClipping
         let shadow = NSShadow()
         shadow.shadowColor = glows ? color.withAlphaComponent(0.8) : .clear
-        shadow.shadowBlurRadius = glows ? 6 : 0
+        shadow.shadowBlurRadius = glows ? 6 * bloom : 0
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
             .foregroundColor: color, .paragraphStyle: style, .kern: 0.4, .shadow: shadow
@@ -173,9 +247,15 @@ final class HardwareKey: NSButton {
             .draw(in: cap, relativeCenterPosition: NSPoint(x: -0.3, y: -0.5))
         NSColor(white: 0, alpha: 0.6).setStroke()
         cap.stroke()
+        if indicator && large {
+            let a = -CGFloat.pi / 2 + angle
+            let dot = NSPoint(x: c.x + cos(a) * capR * 0.8, y: c.y + sin(a) * capR * 0.8)
+            NSColor(white: 0.7, alpha: 1).setFill()
+            NSBezierPath(ovalIn: NSRect(x: dot.x - 2, y: dot.y - 2, width: 4, height: 4)).fill()
+        }
         if indicator && !large {
             let line = NSBezierPath()
-            let a = -CGFloat.pi / 2 - 0.6
+            let a = -CGFloat.pi / 2 + angle
             line.move(to: NSPoint(x: c.x + cos(a) * capR * 0.35, y: c.y + sin(a) * capR * 0.35))
             line.line(to: NSPoint(x: c.x + cos(a) * capR * 0.92, y: c.y + sin(a) * capR * 0.92))
             line.lineWidth = 2
@@ -272,19 +352,16 @@ final class HardwareKey: NSButton {
 
 /// The MK3's anodised top plate, drawn behind its controls.
 final class FaceplateView: NSView {
-    static let design = NSSize(width: 920, height: 786)
+    /// The controller's top face in design points. Drawing starts 36 points down, where the
+    /// rear panel used to be, so measured positions keep their original coordinates.
     static let body = NSRect(x: 0, y: 36, width: 920, height: 750)
+    static let design = body.size
 
     let screens = [NSImageView(), NSImageView()]
 
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        // Rear panel, seen just behind the top edge.
-        let rear = NSBezierPath(roundedRect: NSRect(x: 40, y: 0, width: Self.design.width - 80, height: 52), xRadius: 3, yRadius: 3)
-        NSColor(white: 0.075, alpha: 1).setFill()
-        rear.fill()
-
         let body = NSBezierPath(roundedRect: Self.body, xRadius: 8, yRadius: 8)
         NSGradient(starting: NSColor(srgbRed: 0.135, green: 0.135, blue: 0.145, alpha: 1),
                    ending: NSColor(srgbRed: 0.095, green: 0.095, blue: 0.105, alpha: 1))!.draw(in: body, angle: 90)
@@ -308,14 +385,6 @@ final class FaceplateView: NSView {
             NSColor.black.setFill()
             NSBezierPath(rect: screen).fill()
         }
-        // Printed rear legends
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 8, weight: .semibold), .foregroundColor: NSColor(white: 0.45, alpha: 1), .kern: 0.4
-        ]
-        for (title, x) in Layout.rearLegends {
-            let string = NSAttributedString(string: title, attributes: attributes)
-            string.draw(at: NSPoint(x: x - string.size().width - 16, y: 13))
-        }
     }
 
     /// Positions in design points, measured from the hardware and viewed from the player.
@@ -325,7 +394,6 @@ final class FaceplateView: NSView {
         static let screens = [NSRect(x: 214, y: top + 58, width: 336, height: 190),
                               NSRect(x: 558, y: top + 58, width: 336, height: 190)]
         static let padWell = NSRect(x: 554, y: top + 374, width: 344, height: 344)
-        static let rearLegends: [(String, CGFloat)] = [("PHONES", 620), ("VOLUME", 730), ("MIC GAIN", 850)]
     }
 
     override func viewDidMoveToSuperview() {
@@ -338,26 +406,46 @@ final class FaceplateView: NSView {
     }
 }
 
-/// Scales the faceplate to whatever room the window gives it.
+/// Scales the faceplate to whatever room the window gives it, or shows a close-up of the screens.
 final class FaceplateStage: NSView {
     let plate = FaceplateView(frame: NSRect(origin: .zero, size: FaceplateView.design))
+    /// The screens with their buttons and knobs, in design points.
+    static let screenRegion = NSRect(x: 196, y: 44, width: 716, height: 330)
+    /// Whether the stage shows only the screens. `reveal` carries the view there.
+    var collapsed = false
+    /// How much of the faceplate shows: 0 is the screens close-up, 1 is the whole controller.
+    var reveal: CGFloat = 1 { didSet { guard reveal != oldValue else { return }; needsLayout = true; needsDisplay = true } }
     private let margin: CGFloat = 20
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
         addSubview(plate)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard reveal < 1 else { return }
+        NSColor(srgbRed: 0.115, green: 0.115, blue: 0.125, alpha: 1 - reveal).setFill()
+        bounds.fill()
+    }
+
     override func layout() {
         super.layout()
-        let design = FaceplateView.design
-        let room = bounds.insetBy(dx: margin, dy: margin)
-        let scale = max(0.3, min(room.width / design.width, room.height / design.height))
-        let size = NSSize(width: design.width * scale, height: design.height * scale)
-        plate.frame = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                             width: size.width, height: size.height)
-        plate.bounds = NSRect(origin: .zero, size: design)
+        let full = FaceplateView.body
+        let t = min(max(reveal, 0), 1), close = Self.screenRegion
+        let region = NSRect(x: close.minX + (full.minX - close.minX) * t, y: close.minY + (full.minY - close.minY) * t,
+                            width: close.width + (full.width - close.width) * t,
+                            height: close.height + (full.height - close.height) * t)
+        let room = bounds.insetBy(dx: margin * t, dy: margin * t)
+        let scale = max(0.3, min(room.width / region.width, room.height / region.height))
+        plate.frame = NSRect(x: room.midX - (region.midX - full.minX) * scale, y: room.midY - (region.midY - full.minY) * scale,
+                             width: full.width * scale, height: full.height * scale)
+        plate.bounds = full
     }
 }

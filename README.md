@@ -50,7 +50,7 @@ Switch pages with the buttons on the MK3 or the page bar at the top of the windo
 
 ## Shortcuts
 
-Group buttons can run your own shortcuts. Edit `~/Library/Application Support/MK3Live/mappings.json`, then choose **Reload** in the Controller window (⌘K).
+Group buttons can run your own shortcuts. Edit `~/Library/Application Support/MK3Live/mappings.json`, then choose **Controller › Reload Shortcuts** (⇧⌘R).
 
 ```json
 {
@@ -71,11 +71,11 @@ Group buttons can run your own shortcuts. Edit `~/Library/Application Support/MK
 
 ## Without the MK3
 
-The app works without the hardware. Open **Window › On-Screen Controller** (⌘K) for virtual pads, knobs and buttons. **Test Pad** plays the bottom-left pad.
+The app works without the hardware. Click or drag the pads, knobs and buttons in the main window to play it. **Test Pad** plays the bottom-left pad.
 
 ## Measure pad response
 
-**Window › Hardware Verification** shows the full-size MK3 panel and the three rear audio knobs. Select a control to see its test and evidence. Use **Start Capture**, work the physical control, and **Stop Capture** to update the checklist. Checks accumulate across the TSVs in the app’s Captures folder.
+**View › Check Controls** (⌘K) opens an inspector beside the controller. On **Input**, click **Start Capture** once. Press and release the highlighted button on the MK3, or follow the displayed gesture for a pad, knob, encoder or strip. The highlight advances to the next unchecked control. You can also use controls in any order. Capture stops and saves when all inputs are verified. To take a break, click **Stop Capture** and the next session will skip your completed checks.
 
 Switch between **Hardware input** (a complete gesture), **MIDI output** (a pad’s note-on and note-off at the host), and **Live confirmed** (a successful Remote Script command reply or an observation you logged in Live). Knob rotation and touch have separate checks. For MIDI, record a note in Live and use **Log an observation in Live…** on that pad to document receipt. The app keeps dated, page-specific Live checks in `~/Library/Application Support/MK3Live/verified-live.json`. [Native Instruments’ MK3 panel layout](https://docs.native-instruments.com/online-guides/maschine-accessibility/en/maschine-hardware-layout.html)
 

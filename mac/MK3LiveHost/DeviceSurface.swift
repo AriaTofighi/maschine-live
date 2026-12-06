@@ -2,15 +2,34 @@ import AppKit
 import PadKit
 import MK3Kit
 
-extension NSToolbarItem.Identifier {
-    static let capture = NSToolbarItem.Identifier("capture")
-    static let layer = NSToolbarItem.Identifier("layer")
-}
-
-final class VerificationWindow: NSObject, NSToolbarDelegate {
-    private unowned let host: Host
-    let window: NSWindow
-    private let stage = FaceplateStage()
+/// The on-screen MK3. It plays like the hardware and mirrors its lights and screens; in check mode it
+/// shows which controls have been verified, with an inspector beside it.
+final class DeviceSurface: NSObject, HardwareKeyActor {
+    private weak var owner: Host?
+    /// The faceplate and, in check mode, the inspector.
+    let view = NSView()
+    let stage = FaceplateStage()
+    private let side = NSVisualEffectView()
+    private let divider = NSBox()
+    private var lastLights = MK3LEDFrame()
+    private var lightsPending = false
+    private var latched = Set<MK3Button>()
+    private var dragRemainder = [HardwareControl: CGFloat]()
+    /// Shows verification evidence and inspects controls instead of playing them.
+    var checking = false {
+        didSet {
+            guard checking != oldValue else { return }
+            if checking {
+                historyLoaded = false
+                readCaptures()
+            } else {
+                stopGuide()
+                applyLights(lastLights)
+            }
+            refresh()
+        }
+    }
+    var performing: Bool { !checking }
     private var board: FaceplateView { stage.plate }
     let layerChoice = NSSegmentedControl(labels: ["Input", "MIDI", "Live"], trackingMode: .selectOne, target: nil, action: nil)
     let capture = NSButton()
@@ -29,10 +48,16 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
     private let reveal = NSButton()
     private var buttons = [HardwareControl: HardwareKey]()
     private var names = [HardwareControl: String]()
+    private var controlOrder = [HardwareControl]()
+    private var guide: CaptureEvidence?
+    private var sampleOffset = 0
+    private var historyLoaded = false
+    private var saving: URL?
+    private var captureError: String?
     private var selected = HardwareControl.pad(12)
     private let reader = DispatchQueue(label: "mk3live.verification-reader", qos: .utility)
     // The reader owns the file index. Saved captures have unique, immutable names.
-    private var filesRead = Set<URL>()
+    private var filesRead = Set<String>()
     private var accumulated = CaptureVerification()
     private var newestFile: URL?
     private var newestEvidence = [HardwareControl: InputProof]()
@@ -42,15 +67,8 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
     private var readStatus = ""
 
     init(host: Host) {
-        self.host = host
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
+        self.owner = host
         super.init()
-        window.title = "Hardware Verification"
-        window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.contentMinSize = NSSize(width: 820, height: 520)
         layerChoice.selectedSegment = 0
         layerChoice.target = self
         layerChoice.action = #selector(changeLayer)
@@ -65,14 +83,6 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
         capture.bezelStyle = .toolbar
         capture.target = self
         capture.action = #selector(toggleCapture)
-
-        let toolbar = NSToolbar(identifier: "verification")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        toolbar.allowsUserCustomization = false
-        toolbar.centeredItemIdentifiers = [.layer]
-        window.toolbar = toolbar
-        window.toolbarStyle = .unified
 
         permission.title = "Open Input Monitoring…"
         permission.target = self
@@ -128,7 +138,6 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
         footer.orientation = .vertical
         footer.alignment = .leading
         footer.spacing = 12
-        let side = NSVisualEffectView()
         side.material = .sidebar
         side.blendingMode = .behindWindow
         side.translatesAutoresizingMaskIntoConstraints = false
@@ -151,62 +160,46 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
         ])
 
         buildBoard()
-        let backdrop = Backdrop()
-        let divider = NSBox()
         divider.boxType = .separator
         for view in [stage, divider, side] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
-            backdrop.addSubview(view)
+            self.view.addSubview(view)
         }
-        let top = backdrop.safeAreaLayoutGuide.topAnchor
+        view.wantsLayer = true
+        view.layer?.masksToBounds = true
+        sideOffset = side.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: Self.inspectorWidth + 1)
         NSLayoutConstraint.activate([
-            stage.topAnchor.constraint(equalTo: top),
-            stage.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
-            stage.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor),
+            sideOffset,
             stage.trailingAnchor.constraint(equalTo: divider.leadingAnchor),
-            divider.topAnchor.constraint(equalTo: top),
-            divider.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor),
+            stage.topAnchor.constraint(equalTo: view.topAnchor),
+            stage.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            stage.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            divider.topAnchor.constraint(equalTo: view.topAnchor),
+            divider.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             divider.widthAnchor.constraint(equalToConstant: 1),
             divider.trailingAnchor.constraint(equalTo: side.leadingAnchor),
-            side.topAnchor.constraint(equalTo: top),
-            side.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor),
-            side.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
-            side.widthAnchor.constraint(equalToConstant: 260)
+            side.topAnchor.constraint(equalTo: view.topAnchor),
+            side.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            side.widthAnchor.constraint(equalToConstant: Self.inspectorWidth)
         ])
-        window.contentView = backdrop
-        if let screen = NSScreen.main?.visibleFrame {
-            window.setContentSize(NSSize(width: min(1180, screen.width - 40), height: min(800, screen.height - 40)))
+        side.isHidden = true
+        divider.isHidden = true
+    }
+
+    static let inspectorWidth: CGFloat = 260
+    /// The running expand, collapse or inspector animation.
+    var morph: Morph?
+    private var sideOffset: NSLayoutConstraint!
+
+    /// How far the inspector has slid in from the right edge: 0 is out of sight, 1 is fully shown.
+    var inspectorReveal: CGFloat = 0 {
+        didSet {
+            guard inspectorReveal != oldValue else { return }
+            sideOffset.constant = (Self.inspectorWidth + 1) * (1 - inspectorReveal)
+            side.isHidden = inspectorReveal == 0
+            divider.isHidden = inspectorReveal == 0
+            view.layoutSubtreeIfNeeded()
         }
-        window.center()
-        window.setFrameAutosaveName("MK3HardwareVerification.v2")
-    }
-
-    // MARK: Toolbar
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.capture, .flexibleSpace, .layer, .flexibleSpace]
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
-    }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        let item = NSToolbarItem(itemIdentifier: id)
-        switch id {
-        case .capture: item.label = "Capture"; item.view = capture
-        case .layer: item.label = "Evidence"; item.view = layerChoice
-        default: return nil
-        }
-        return item
-    }
-
-    func show() {
-        for (panel, preview) in host.previews.enumerated() { mirror(panel, preview.image) }
-        refresh()
-        readCaptures()
-        window.makeKeyAndOrderFront(nil)
     }
 
     /// Shows the current hardware display frame on the drawn screens.
@@ -215,63 +208,149 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
         board.screens[panel].image = image
     }
 
-    func readCaptures() {
+    func readCaptures(afterSaving file: URL? = nil) {
+        guard let directory = owner?.inputTrace.directory else { return }
         reader.async { [self] in
             var errors = [String]()
             do {
-                let urls = try FileManager.default.contentsOfDirectory(at: InputTrace.captureDirectory,
+                let urls = try FileManager.default.contentsOfDirectory(at: directory,
                                                                        includingPropertiesForKeys: nil)
-                if !filesRead.isSubset(of: Set(urls)) {
+                if !filesRead.isSubset(of: Set(urls.map(\.lastPathComponent))) {
                     accumulated = CaptureVerification()
                     filesRead.removeAll()
                     newestFile = nil
                     newestEvidence.removeAll()
                 }
                 for file in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
-                    where file.pathExtension == "tsv" && !filesRead.contains(file) {
+                    where file.pathExtension == "tsv" && !filesRead.contains(file.lastPathComponent) {
                     do {
                         let input = try accumulated.include(String(contentsOf: file, encoding: .utf8), file: file)
                         if file.lastPathComponent >= (newestFile?.lastPathComponent ?? "") {
                             newestFile = file
                             newestEvidence = input
                         }
-                        filesRead.insert(file)
+                        filesRead.insert(file.lastPathComponent)
                     } catch { errors.append(file.lastPathComponent) }
                 }
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {}
             catch { errors.append(error.localizedDescription) }
-            let snapshot = accumulated, count = filesRead.count
+            let snapshot = accumulated, loaded = filesRead
             let last = newestFile == nil ? nil : newestEvidence
             let status = errors.isEmpty ? "" : "  ·  Couldn’t read " + errors.joined(separator: ", ")
             DispatchQueue.main.async {
                 self.latest = last
                 self.proof = snapshot
-                self.captureCount = count
+                self.captureCount = loaded.count
+                self.historyLoaded = true
                 self.readStatus = status
+                if let file, !loaded.contains(file.lastPathComponent),
+                   self.saving == file || (self.guide != nil && self.owner?.inputTrace.file == file) {
+                    self.stopGuide()
+                    self.saving = nil
+                    self.captureError = "Couldn’t read the saved capture."
+                }
+                self.advanceGuide()
+                if let saving = self.saving, loaded.contains(saving.lastPathComponent) { self.saving = nil }
+                // Resume a full buffer after its gestures have made it into the saved checklist.
+                if self.guide != nil, let trace = self.owner?.inputTrace, trace.counts.full,
+                   let file = trace.file, loaded.contains(file.lastPathComponent) {
+                    self.startGuide()
+                }
                 self.refresh()
             }
         }
     }
 
-    func showError(_ error: Error) { latestResult.stringValue = error.localizedDescription }
+    func showError(_ error: Error) {
+        captureError = error.localizedDescription
+        updateCaptureGuidance()
+    }
+
+    func captureSaveFailed(_ error: Error) {
+        stopGuide()
+        saving = nil
+        showError(error)
+    }
+
+    private func startGuide() {
+        guard let host = owner else { return }
+        captureError = nil
+        guide = CaptureEvidence()
+        sampleOffset = 0
+        host.inputTrace.start()
+        host.captureButton.title = "Stop Capture"
+        advanceGuide()
+        refresh()
+    }
+
+    @discardableResult
+    func stopGuide() -> Bool {
+        guard guide != nil, let host = owner else { return false }
+        guide = nil
+        saving = host.inputTrace.file
+        host.inputTrace.stop()
+        host.captureButton.title = "Start Capture"
+        refresh()
+        return true
+    }
+
+    private func inputComplete(_ control: HardwareControl) -> Bool {
+        proof.controls[control]?.complete == true || guide?.evidence[control]?.complete == true
+    }
+
+    private func advanceGuide() {
+        guard guide != nil, historyLoaded else { return }
+        if let next = controlOrder.first(where: { !inputComplete($0) }) {
+            selected = next
+        } else {
+            stopGuide()
+        }
+    }
+
+    func pollGuide() {
+        guard guide != nil, let host = owner else { return }
+        let rows = host.inputTrace.samples(since: sampleOffset)
+        guard !rows.isEmpty else { return }
+        let previous = guide?.evidence
+        for row in rows {
+            guide?.record(row.kind, index: row.index, value: row.value, span: row.span, time: row.time)
+        }
+        sampleOffset += rows.count
+        if previous != guide?.evidence || host.inputTrace.counts.full {
+            advanceGuide()
+            refresh()
+        }
+    }
 
     func updateCaptureGuidance() {
-        let active = host.inputTrace.isActive
+        guard let host = owner else { return }
+        if guide != nil && (!host.inputStarted || !host.mk3Connected) { stopGuide() }
+        let active = host.inputTrace.isActive || guide != nil
         let control = names[selected] ?? selected.key
         capture.title = active ? "Stop Capture" : "Start Capture"
         capture.image = NSImage(systemSymbolName: active ? "stop.circle.fill" : "record.circle", accessibilityDescription: nil)
         capture.contentTintColor = active ? .systemRed : nil
-        capture.isEnabled = active || (host.inputStarted && host.mk3Connected)
+        capture.isEnabled = active || (saving == nil && host.inputStarted && host.mk3Connected)
+        capture.toolTip = layerChoice.selectedSegment == 0 && !active
+            ? "Follow the highlighted controls or use them in any order." : nil
         permission.isHidden = host.inputStarted || host.inputNotice.stringValue.isEmpty
         if !host.inputStarted {
             instruction.stringValue = host.inputNotice.stringValue.isEmpty ? "Turn on MK3 input." : host.inputNotice.stringValue
         } else if !host.mk3Connected {
             instruction.stringValue = "Waiting for the MK3…"
+        } else if saving != nil || (guide != nil && host.inputTrace.counts.full) {
+            instruction.stringValue = "Saving capture…"
+        } else if guide != nil && !historyLoaded {
+            instruction.stringValue = "Reading saved captures…"
+        } else if layerChoice.selectedSegment == 0 && !active && controlOrder.allSatisfy(inputComplete) {
+            instruction.stringValue = "All hardware inputs verified."
         } else {
             instruction.stringValue = selected.gesture(named: control)
         }
         instruction.textColor = host.inputStarted && host.mk3Connected ? Theme.secondaryText : .systemYellow
-        if let latest {
+        if let captureError { latestResult.stringValue = captureError }
+        else if guide != nil { latestResult.stringValue = "Follow the highlight or use controls in any order." }
+        else if let latest {
             if latest[selected]?.complete == true { latestResult.stringValue = "Last capture: complete" }
             else if latest[selected]?.seen == true { latestResult.stringValue = "Last capture: partial" }
             else if latest.values.contains(where: { $0.seen }) { latestResult.stringValue = "Last capture: not this control" }
@@ -282,10 +361,21 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
 
     @objc private func openInputSettings() { NSWorkspace.shared.open(MK3InputMonitoringAccess.settingsURL) }
 
-    @objc private func toggleCapture() { host.toggleCapture() }
-    @objc private func changeLayer() { refresh() }
+    @objc private func toggleCapture() {
+        guard let host = owner else { return }
+        if stopGuide() { return }
+        captureError = nil
+        if layerChoice.selectedSegment == 0 && !host.inputTrace.isActive && !controlOrder.allSatisfy(inputComplete) {
+            startGuide()
+        } else { host.toggleCapture() }
+    }
+
+    @objc private func changeLayer() {
+        stopGuide()
+        refresh()
+    }
     @objc private func selectControl(_ sender: NSButton) {
-        guard let control = buttons.first(where: { $0.value === sender })?.key else { return }
+        guard guide == nil, let control = buttons.first(where: { $0.value === sender })?.key else { return }
         selected = control
         refresh()
     }
@@ -300,6 +390,7 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
     }
 
     @objc private func logObservation() {
+        guard let host = owner else { return }
         let control = selected, page = host.controls.page?.mode ?? "Drum"
         let alert = NSAlert()
         alert.messageText = "What changed in Ableton Live?"
@@ -310,15 +401,22 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
+        guard let window = view.window else { return }
         alert.beginSheetModal(for: window) { response in
             let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if response == .alertFirstButtonReturn && !text.isEmpty {
-                self.host.recordLiveCheck(control.key, page: page, action: text, observed: true)
+                host.recordLiveCheck(control.key, page: page, action: text, observed: true)
             }
         }
     }
 
     func refresh() {
+        guard checking else {
+            for button in buttons.values { button.selected = false }
+            applyLights(lastLights)
+            return
+        }
+        guard let host = owner else { return }
         updateCaptureGuidance()
         let layer = layerChoice.selectedSegment
         let log = host.liveVerification
@@ -328,12 +426,11 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
         var count = 0, partials = 0
         for (key, button) in buttons {
             let info = proof.controls[key]
-            let complete = [info?.complete == true, info?.note != nil, verified.contains(key.key)][layer]
-            let partial = layer == 0 && info?.seen == true && !complete
+            let complete = [inputComplete(key), info?.note != nil, verified.contains(key.key)][layer]
+            let partial = layer == 0 && !complete && (info?.seen == true || guide?.evidence[key]?.seen == true)
             if complete { count += 1 }
             if partial { partials += 1 }
-            if case .pad = key { button.tint = padTint } else { button.tint = tint }
-            button.light = complete ? .on : partial ? .partial : .off
+            button.show(complete ? .on : partial ? .partial : .off, tint: { if case .pad = key { return padTint }; return tint }())
             button.selected = key == selected
             button.needsDisplay = true
             button.setAccessibilityLabel("\(names[key] ?? key.key), \(complete ? "verified" : partial ? "partial" : "untested")")
@@ -354,8 +451,8 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
         func mark(_ text: String, _ color: NSColor) -> NSAttributedString {
             NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: color])
         }
-        inputValue.attributedStringValue = info?.complete == true ? mark("Complete", .systemGreen)
-            : info?.seen == true ? mark("Partial", Theme.accent) : mark("—", Theme.tertiaryText)
+        inputValue.attributedStringValue = inputComplete(selected) ? mark("Complete", .systemGreen)
+            : (info?.seen == true || guide?.evidence[selected]?.seen == true) ? mark("Partial", Theme.accent) : mark("—", Theme.tertiaryText)
         if case .pad = selected { midiRow.isHidden = false } else { midiRow.isHidden = true }
         if let note = info?.note {
             midiValue.attributedStringValue = mark(info?.attributed == true ? "Note \(note)" : "Note \(note) · inferred", .systemGreen)
@@ -378,16 +475,147 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
         observe.isEnabled = info?.complete == true
     }
 
+    // MARK: Hardware lights
+
+    /// Coalesces LED updates to one redraw per run-loop turn.
+    func scheduleLights() {
+        guard !lightsPending else { return }
+        lightsPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let host = self.owner else { return }
+            self.lightsPending = false
+            self.lastLights = host.ledFrame()
+            if !self.checking { self.applyLights(self.lastLights) }
+        }
+    }
+
+    private static let hues: [CGFloat] = [0, 0.0, 0.055, 0.085, 0.12, 0.15, 0.22, 0.33, 0.42, 0.5, 0.47, 0.6, 0.7, 0.75, 0.79, 0.86, 0.93]
+
+    /// The colour an indexed LED byte shows: colour group × 4 + brightness.
+    static func indexedColor(_ byte: UInt8) -> (NSColor, CGFloat)? {
+        let group = Int(byte) / 4, level = Int(byte) % 4
+        guard group > 0 else { return nil }
+        let base = group >= 17 ? NSColor(white: 0.95, alpha: 1)
+            : NSColor(hue: hues[group], saturation: 0.78, brightness: 1, alpha: 1)
+        let strength: CGFloat = [0.28, 0.42, 1, 1][level]
+        return (base.blended(withFraction: 1 - strength, of: NSColor(white: 0.13, alpha: 1))!, strength)
+    }
+
+    private func applyLights(_ frame: MK3LEDFrame) {
+        let buttonsReport = frame.report80, pads = frame.report81
+        for (control, key) in buttons {
+            switch control {
+            case .pad(let i):
+                if let (color, strength) = Self.indexedColor(pads[26 + i]) { key.show(.on, tint: color, bloom: strength) }
+                else { key.show(.off) }
+            case .button(let b):
+                if let addr = b.whiteLEDAddr {
+                    let level = CGFloat(buttonsReport[addr]) / 63
+                    if level > 0 { key.show(.on, tint: NSColor(white: 0.42 + 0.58 * level, alpha: 1), bloom: level) }
+                    else { key.show(.off) }
+                } else if let addr = b.indexedLEDAddr, let (color, strength) = Self.indexedColor(buttonsReport[addr]) {
+                    key.show(.on, tint: color, bloom: strength)
+                } else { key.show(.off) }
+            default: key.show(.off)
+            }
+        }
+    }
+
+    // MARK: Playing the faceplate
+
+    /// Shows a physical press on the drawn control.
+    func press(_ control: HardwareControl, down: Bool) {
+        buttons[control]?.pressed = down
+    }
+
+    /// Turns the drawn knob as the physical one moves.
+    func turn(_ control: HardwareControl, delta: Int, span: Int) {
+        guard let key = buttons[control], span > 0 else { return }
+        key.angle = min(2.4, max(-2.4, key.angle + CGFloat(delta) / CGFloat(span) * 4.8))
+    }
+
+    private static let latching: Set<MK3Button> = [.shift, .select, .erase, .swing]
+
+    func began(_ key: HardwareKey) {
+        guard let host = owner else { return }
+        guard let control = key.control else { return }
+        switch control {
+        case .pad(let i): host.samplePad(i, pressure: 3273)
+        case .button(let b) where Self.latching.contains(b):
+            let on = !latched.contains(b)
+            if on { latched.insert(b) } else { latched.remove(b) }
+            host.handleButton(b, down: on)
+        case .button(let b): host.handleButton(b, down: true)
+        case .knob(let i) where i < 8:
+            if let touch = MK3Button.allCases.first(where: { $0.knobTouchIndex == i }) { host.handleButton(touch, down: true) }
+        case .encoder: host.handleButton(.navTouch, down: true)
+        default: break
+        }
+    }
+
+    func dragged(_ key: HardwareKey, by points: CGFloat) {
+        guard let host = owner else { return }
+        guard let control = key.control else { return }
+        let target: HardwareControl
+        switch control {
+        case .knob(let i) where i < 8: target = control; _ = i
+        case .button(let b) where b.knobTouchIndex != nil: target = .knob(b.knobTouchIndex!)
+        case .encoder, .button(.navTouch): target = .encoder
+        default: return
+        }
+        let total = (dragRemainder[target] ?? 0) + points
+        if target == .encoder {
+            let steps = Int(total / 14)
+            dragRemainder[target] = total - CGFloat(steps) * 14
+            if steps != 0 {
+                host.controls.axis(steps)
+                buttons[.encoder]?.angle += CGFloat(steps) * 0.3
+            }
+        } else if case .knob(let i) = target {
+            let delta = Int(total)
+            dragRemainder[target] = total - CGFloat(delta)
+            if delta != 0 {
+                host.turnKnob(i, delta: delta, span: 256)
+                turn(target, delta: delta, span: 256)
+            }
+        }
+    }
+
+    func ended(_ key: HardwareKey) {
+        guard let host = owner else { return }
+        guard let control = key.control else { return }
+        dragRemainder[control] = nil
+        switch control {
+        case .pad(let i): host.samplePad(i, pressure: 0)
+        case .button(let b) where Self.latching.contains(b): break
+        case .button(let b): host.handleButton(b, down: false)
+        case .knob(let i) where i < 8:
+            if let touch = MK3Button.allCases.first(where: { $0.knobTouchIndex == i }) { host.handleButton(touch, down: false) }
+        case .encoder: host.handleButton(.navTouch, down: false)
+        default: break
+        }
+    }
+
+    /// Releases modifiers latched from the screen, for example when the hardware takes over.
+    func releaseLatches() {
+        guard let host = owner else { return }
+        for b in latched { host.handleButton(b, down: false) }
+        latched.removeAll()
+    }
+
     // MARK: Faceplate
 
     @discardableResult
     private func add(_ control: HardwareControl, _ shape: HardwareKey.Shape, legend: String, name: String,
                      _ rect: NSRect) -> HardwareKey {
         let key = HardwareKey(shape, legend: legend, frame: rect)
+        key.control = control
+        key.actor = self
         key.target = self
         key.action = #selector(selectControl(_:))
         key.toolTip = name
         key.identifier = NSUserInterfaceItemIdentifier(name)
+        controlOrder.append(control)
         buttons[control] = key
         names[control] = name
         board.addSubview(key)
@@ -403,13 +631,6 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
         func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSRect { NSRect(x: x, y: top + y, width: w, height: h) }
         func circle(_ cx: CGFloat, _ cy: CGFloat, _ radius: CGFloat) -> NSRect {
             NSRect(x: cx - radius, y: top + cy - radius, width: radius * 2, height: radius * 2)
-        }
-
-        // Rear panel
-        for (n, item) in [(9, "Phones"), (10, "Main Volume"), (8, "Mic Gain")].enumerated() {
-            let x = FaceplateView.Layout.rearLegends[n].1
-            add(.knob(item.0), .knob, legend: "", name: "Rear · \(item.1)",
-                NSRect(x: x - 10, y: 8, width: 20, height: 20))
         }
 
         // Left of the screens: two columns of mode keys.
@@ -479,8 +700,8 @@ final class VerificationWindow: NSObject, NSToolbarDelegate {
                                              (.variation, "Variation"), (.duplicate, "Duplicate"), (.select, "Select"),
                                              (.solo, "Solo"), (.mute, "Mute")]
         for (n, item) in column.enumerated() { key(item.0, item.1, r(470, 382 + CGFloat(n) * 42, 80, 34)) }
-        for hid in 0..<16 {
-            let printed = PadBank.printedIndex(hid) + 1
+        for printed in 1...16 {
+            let hid = PadBank.printedIndex(printed - 1)
             add(.pad(hid), .pad, legend: "\(printed)", name: "Pad \(printed)",
                 r(562 + CGFloat(hid % 4) * 84, 382 + CGFloat(hid / 4) * 84, 76, 76))
         }

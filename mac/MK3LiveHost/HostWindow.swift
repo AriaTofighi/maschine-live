@@ -6,7 +6,8 @@ extension NSToolbarItem.Identifier {
     static let transport = NSToolbarItem.Identifier("transport")
     static let pages = NSToolbarItem.Identifier("pages")
     static let status = NSToolbarItem.Identifier("status")
-    static let controller = NSToolbarItem.Identifier("controller")
+    static let check = NSToolbarItem.Identifier("check")
+    static let size = NSToolbarItem.Identifier("size")
 }
 
 extension Host: NSToolbarDelegate, NSMenuItemValidation {
@@ -64,20 +65,9 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
             notice.textColor = Theme.primaryText
         }
 
-        // Hardware screens: true black, edge to edge, like the MK3's glass.
-        let stage = NSView()
-        stage.wantsLayer = true
-        stage.layer?.backgroundColor = Theme.stage.cgColor
+        // The on-screen MK3 is the window.
+        let stage = device.view
         stage.translatesAutoresizingMaskIntoConstraints = false
-        let screens = Controls.hstack(previews, spacing: 14)
-        screens.translatesAutoresizingMaskIntoConstraints = false
-        stage.addSubview(screens)
-        NSLayoutConstraint.activate([
-            screens.topAnchor.constraint(equalTo: stage.topAnchor, constant: 14),
-            screens.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -14),
-            screens.leadingAnchor.constraint(equalTo: stage.leadingAnchor, constant: 16),
-            screens.trailingAnchor.constraint(equalTo: stage.trailingAnchor, constant: -16)
-        ])
 
         // A notice bar appears only when something needs attention.
         let warning = NSImageView(image: NSImage(systemSymbolName: "exclamationmark.triangle.fill",
@@ -134,6 +124,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         window = Host.makeWindow(title: "Maschine Live", content: column)
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = false
+        window.styleMask.insert(.resizable)
         let toolbar = NSToolbar(identifier: "main")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -144,17 +135,114 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         showVersions(script: nil)
         updateDesktopControls()
         updateIndicators()
-        fitWindow()
+        collapsed = UserDefaults.standard.bool(forKey: Self.collapsedKey)
+        sizeWindow(animate: false)
         window.center()
+        updateModeControls()
         if NSApp.isActive { window.makeKeyAndOrderFront(nil) } else { window.orderBack(nil) }
     }
 
     @objc func openInputMonitoring() { NSWorkspace.shared.open(MK3InputMonitoringAccess.settingsURL) }
 
+    // MARK: Size and mode
+
+    static let collapsedKey = "collapsedToDisplays"
+    private static let barHeight: CGFloat = 39
+
+    var collapsed: Bool {
+        get { device.stage.collapsed }
+        set { device.stage.collapsed = newValue }
+    }
+
+    /// Sizes the window to the faceplate, or to the screens close-up, keeping its top edge in place.
+    func sizeWindow(animate: Bool) {
+        guard let window else { return }
+        let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let chrome = window.frame.height - window.contentLayoutRect.height
+        let notices = noticeBar.map { $0.isHidden ? 0 : $0.fittingSize.height } ?? 0
+        let below = Self.barHeight + notices
+        let inspector = device.checking ? DeviceSurface.inspectorWidth + 1 : 0
+        let design = FaceplateView.design
+        var size: NSSize
+        let minimum: NSSize
+        if collapsed {
+            let region = FaceplateStage.screenRegion
+            let width = min(900, screen.width - inspector - 40)
+            size = NSSize(width: width, height: width * region.height / region.width + below)
+            minimum = NSSize(width: 520 + inspector, height: 300 + chrome)
+        } else {
+            let plateHeight = min(design.height * 0.92, screen.height - chrome - below - 40 - 24)
+            let plateWidth = plateHeight * design.width / design.height
+            size = NSSize(width: plateWidth + 40, height: plateHeight + 40 + below)
+            minimum = NSSize(width: 640 + inspector, height: 520 + chrome)
+        }
+        size.width += inspector
+        var frame = window.frame
+        let top = frame.maxY
+        frame.size = NSSize(width: size.width, height: size.height + chrome)
+        frame.origin.y = top - frame.height
+        frame.origin.x = min(max(frame.origin.x, screen.minX), screen.maxX - frame.width)
+        frame.origin.y = max(frame.origin.y, screen.minY)
+
+        let target = Morph.State(frame: frame, reveal: collapsed ? 0 : 1, inspector: device.checking ? 1 : 0)
+        let current = Morph.State(frame: window.frame, reveal: device.stage.reveal, inspector: device.inspectorReveal)
+        let morph = device.morph ?? Morph(window: window) { [weak self, weak window] state in
+            guard let self, let window else { return }
+            self.device.inspectorReveal = state.inspector
+            self.device.stage.reveal = state.reveal
+            window.setFrame(state.frame, display: true)
+        }
+        device.morph = morph
+        // Let the window pass through sizes between the two layouts while it moves.
+        window.contentMinSize = NSSize(width: min(minimum.width, window.contentMinSize.width),
+                                       height: min(minimum.height, window.contentMinSize.height))
+        let settle: () -> Void = { [weak window] in window?.contentMinSize = minimum }
+        if animate && window.isVisible {
+            morph.run(from: current, to: target, finished: settle)
+        } else {
+            morph.jump(to: target, finished: settle)
+        }
+    }
+
+    @objc func toggleCollapsed() {
+        if !collapsed && device.checking { device.checking = false }
+        collapsed.toggle()
+        UserDefaults.standard.set(collapsed, forKey: Self.collapsedKey)
+        updateModeControls()
+        sizeWindow(animate: true)
+    }
+
+    @objc func toggleChecking() {
+        if collapsed {
+            collapsed = false
+            UserDefaults.standard.set(false, forKey: Self.collapsedKey)
+        }
+        device.checking.toggle()
+        if device.checking { device.releaseLatches() }
+        updateModeControls()
+        sizeWindow(animate: true)
+    }
+
+    /// Swaps playing tools for checking tools in the toolbar.
+    func updateModeControls() {
+        let checking = device.checking
+        for view in [liveButtons[0], liveButtons[1], sessionRecord, controls.chooser] as [NSView] { view.isHidden = checking }
+        device.capture.isHidden = !checking
+        device.layerChoice.isHidden = !checking
+        checkButton.state = checking ? .on : .off
+        checkButton.image = NSImage(systemSymbolName: checking ? "checkmark.seal.fill" : "checkmark.seal",
+                                    accessibilityDescription: "Check Controls")
+        checkButton.contentTintColor = checking ? .controlAccentColor : nil
+        sizeButton.image = NSImage(systemSymbolName: collapsed ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",
+                                   accessibilityDescription: collapsed ? "Show Controller" : "Show Displays Only")
+        sizeButton.toolTip = collapsed ? "Show the whole controller (⌘\\)" : "Show only the displays (⌘\\)"
+        device.updateCaptureGuidance()
+    }
+
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.transport, .flexibleSpace, .pages, .flexibleSpace, .status, .controller]
+        [.transport, .flexibleSpace, .pages, .flexibleSpace, .status, .check, .size]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -173,20 +261,19 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
                 button.widthAnchor.constraint(equalToConstant: 34).isActive = true
             }
             item.label = "Transport"
-            item.view = Controls.hstack(buttons, spacing: 2)
+            item.view = Controls.hstack(buttons + [device.capture], spacing: 2)
         case .pages:
             item.label = "Page"
-            item.view = controls.chooser
+            item.view = Controls.hstack([controls.chooser, device.layerChoice], spacing: 0)
         case .status:
             item.label = "Status"
             item.view = livePill
-        case .controller:
-            item.label = "Controller"
-            item.toolTip = "On-Screen Controller"
-            item.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "On-Screen Controller")
-            item.isBordered = true
-            item.target = controls
-            item.action = #selector(PageControls.showControls)
+        case .check:
+            item.label = "Check Controls"
+            item.view = checkButton
+        case .size:
+            item.label = "Size"
+            item.view = sizeButton
         default: return nil
         }
         return item
@@ -194,22 +281,10 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
 
     // MARK: State
 
-    /// Shows or hides a view and resizes the window to its content when that changes.
+    /// Shows or hides a view; the faceplate gives up or takes back the room.
     func setVisible(_ view: NSView, _ visible: Bool) {
         guard view.isHidden == visible else { return }
         view.isHidden = !visible
-        DispatchQueue.main.async { [weak self] in self?.fitWindow() }
-    }
-
-    func fitWindow() {
-        guard let window, let content = window.contentView, let column = content.subviews.first else { return }
-        content.layoutSubtreeIfNeeded()
-        let height = column.fittingSize.height + content.safeAreaInsets.top
-        guard abs(content.frame.height - height) > 0.5 else { return }
-        var frame = window.frame
-        frame.origin.y += frame.height - height
-        frame.size.height = height
-        window.setFrame(frame, display: true, animate: window.isVisible)
     }
 
     func showVersions(script: String?) {
@@ -255,7 +330,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         setVisible(displayNotice, !displayNotice.stringValue.isEmpty)
         settingsButton?.isHidden = inputNotice.stringValue.isEmpty || inputStarted
         if let noticeBar { setVisible(noticeBar, !inputNotice.isHidden || !displayNotice.isHidden) }
-        verificationWindow?.updateCaptureGuidance()
+        device.updateCaptureGuidance()
     }
 
     @objc func inputSwitched() {
@@ -278,8 +353,8 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
     // MARK: Diagnostics
 
     @objc func showVerification() {
-        if verificationWindow == nil { verificationWindow = VerificationWindow(host: self) }
-        verificationWindow?.show()
+        if !device.checking { toggleChecking() }
+        window.makeKeyAndOrderFront(nil)
     }
 
     @objc func showBench() {
@@ -299,7 +374,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         let capture = Card("Input capture", rows: [
             Controls.hstack([captureButton, Controls.push("Export TSV…", target: self, action: #selector(exportTrace))]),
             events, captureSaveStatus,
-            Controls.push("Hardware Verification…", target: self, action: #selector(showVerification))
+            Controls.push("Check Controls", target: self, action: #selector(showVerification))
         ])
         let report = Card("Report", rows: [
             linkVersion, route,
@@ -339,9 +414,11 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         let windowMenu = menu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             .separator(),
-            item("On-Screen Controller", #selector(PageControls.showControls), "k", target: controls),
-            item("Hardware Verification", #selector(showVerification), target: self),
             item("Diagnostics", #selector(showBench), "d", [.command, .option], target: self)
+        ])
+        let viewMenu = menu("View", [
+            item("Show Displays Only", #selector(toggleCollapsed), "\\", target: self),
+            item("Check Controls", #selector(toggleChecking), "k", target: self)
         ])
         NSApp.windowsMenu = windowMenu.submenu
         var helpItems = [item("Maschine Live Guide", #selector(showGuide), "?", target: self)]
@@ -394,9 +471,13 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
             ] + pages + [
                 .separator(),
                 item("Test Pad", #selector(hitPad), "t", target: self),
-                item("Panic", #selector(panicNotes), ".", target: self)
+                item("Panic", #selector(panicNotes), ".", target: self),
+                .separator(),
+                item("Reload Shortcuts", #selector(PageControls.reloadMappings), "r", [.command, .shift], target: controls),
+                item("Restore Default Shortcuts", #selector(PageControls.restoreMappings), target: controls)
             ]),
             padsMenu,
+            viewMenu,
             windowMenu,
             helpMenu
         ].forEach(root.addItem)
@@ -408,6 +489,8 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         case #selector(toggleInput): item.state = inputStarted ? .on : .off
         case #selector(toggleDisplays): item.state = displaysWanted ? .on : .off
         case #selector(hitPad): return hitButton.isEnabled
+        case #selector(toggleCollapsed): item.title = collapsed ? "Show Controller" : "Show Displays Only"
+        case #selector(toggleChecking): item.state = device.checking ? .on : .off
         case #selector(choosePage(_:)):
             item.state = controls.chooser.selectedSegment == item.tag ? .on : .off
             return session != nil

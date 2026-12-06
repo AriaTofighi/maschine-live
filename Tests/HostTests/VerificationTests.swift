@@ -78,12 +78,12 @@ final class VerificationTests: XCTestCase {
     func testDiagramContainsEveryPhysicalInputOnce() throws {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()
-        let panel = VerificationWindow(host: host)
-        panel.refresh()
+        let panel = DeviceSurface(host: host)
+        panel.checking = true
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-        let views = descendants(try XCTUnwrap(panel.window.contentView))
+        let views = descendants(panel.view)
         let switches = views.compactMap { $0 as? NSButton }.filter { $0.target === panel && $0.identifier != nil && $0.toolTip != nil }
-        XCTAssertEqual(switches.count, MK3Button.allCases.count + 16 + 11 + 2)
+        XCTAssertEqual(switches.count, MK3Button.allCases.count + 16 + 8 + 2)
         XCTAssertEqual(switches.first { $0.toolTip == "Pad 1" }?.title, "1")
         let pad13 = try XCTUnwrap(switches.first { $0.toolTip == "Pad 13" })
         let pad1 = try XCTUnwrap(switches.first { $0.toolTip == "Pad 1" })
@@ -102,5 +102,137 @@ final class VerificationTests: XCTestCase {
         XCTAssertTrue(capture.isEnabled)
         XCTAssertTrue(guide.stringValue.contains("Press and release Mute on the MK3"))
         XCTAssertGreaterThan(guide.fittingSize.height, 0)
+    }
+
+    func testGuidedCaptureSkipsSavedAndOutOfOrderGesturesAndResumes() throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let host = MK3LiveHost.Host()
+        host.inputTrace = InputTrace(directory: directory) { [weak host] result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let file): host?.device.readCaptures(afterSaving: file)
+                case .failure(let error): XCTFail(error.localizedDescription)
+                }
+            }
+        }
+        host.inputStarted = true
+        host.mk3Connected = true
+        let panel = host.device
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let views = descendants(panel.view)
+        let instruction = try XCTUnwrap(views.compactMap { $0 as? NSTextField }.first {
+            $0.identifier?.rawValue == "gestureInstructions"
+        })
+
+        let unchecked: Set<MK3Button> = [.plugin, .arranger, .mixer]
+        var saved = [InputTrace.Sample]()
+        func gesture(_ kind: InputTrace.Kind, _ index: Int, _ values: [Int]) {
+            for value in values {
+                saved.append(.init(time: UInt64(saved.count), kind: kind, index: index, value: value, span: 0))
+            }
+        }
+        for button in MK3Button.allCases where !unchecked.contains(button) { gesture(.button, button.rawValue, [1, 0]) }
+        for pad in 0..<16 { gesture(.pad, pad, [400, 0]) }
+        for knob in 0..<11 { gesture(.knob, knob, [1, -1]) }
+        gesture(.encoder, 0, [-1, 1])
+        gesture(.strip, 0, [20, 40, -1])
+        try InputTrace.write(saved, to: directory.appendingPathComponent("prior.tsv"))
+
+        func waitUntil(_ condition: () -> Bool, line: UInt = #line) {
+            let deadline = Date().addingTimeInterval(3)
+            while !condition() && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            XCTAssertTrue(condition(), line: line)
+        }
+        let trace = host.inputTrace
+        panel.checking = true
+        panel.capture.performClick(nil)
+        waitUntil { instruction.stringValue.contains("Plug-in") }
+        trace.record(.button, MK3Button.arranger.rawValue, 1)
+        trace.record(.button, MK3Button.arranger.rawValue, 0)
+        trace.record(.button, MK3Button.plugin.rawValue, 1)
+        panel.pollGuide()
+        XCTAssertTrue(instruction.stringValue.contains("Plug-in"), "A press still needs its release")
+        trace.record(.button, MK3Button.plugin.rawValue, 0)
+        panel.pollGuide()
+        XCTAssertTrue(instruction.stringValue.contains("Mixer"), "Arranger was already pressed out of order")
+
+        panel.capture.performClick(nil)
+        waitUntil { !trace.isActive && panel.capture.isEnabled }
+        panel.capture.performClick(nil)
+        XCTAssertTrue(instruction.stringValue.contains("Mixer"))
+        trace.record(.button, MK3Button.mixer.rawValue, 1)
+        for _ in 1..<32768 { trace.record(.frameQueued, 0, 1) }
+        XCTAssertTrue(trace.counts.full)
+        waitUntil { trace.isActive }
+        trace.record(.button, MK3Button.mixer.rawValue, 0)
+        panel.pollGuide()
+        XCTAssertTrue(trace.isActive, "Two partial gestures across a file boundary cannot verify Mixer")
+        trace.record(.button, MK3Button.mixer.rawValue, 1)
+        trace.record(.button, MK3Button.mixer.rawValue, 0)
+        panel.pollGuide()
+        XCTAssertFalse(trace.isActive)
+        waitUntil { instruction.stringValue == "All hardware inputs verified." }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 4)
+    }
+
+    func testFaceplateLatchesModifiersAndMirrorsLights() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        let device = host.device
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let keys = descendants(device.view).compactMap { $0 as? HardwareKey }
+        let shift = try XCTUnwrap(keys.first { $0.toolTip == "Shift" })
+        XCTAssertTrue(device.performing)
+        device.began(shift); device.ended(shift)
+        XCTAssertTrue(host.shiftHeld)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(shift.light, .on)
+        XCTAssertEqual(shift.bloom, 1, accuracy: 0.01)
+        device.began(shift); device.ended(shift)
+        XCTAssertFalse(host.shiftHeld)
+
+        let padMode = try XCTUnwrap(keys.first { $0.toolTip == "Pad Mode" })
+        XCTAssertEqual(padMode.light, .on, "The current page's button is lit, as on the hardware")
+        device.checking = true
+        XCTAssertFalse(device.performing)
+        withExtendedLifetime(host) {}
+    }
+
+    func testCollapseAndCheckModeResizeTheWindow() {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.buildInterface()
+        if host.collapsed { host.toggleCollapsed() }
+        func settle() {
+            let deadline = Date().addingTimeInterval(2)
+            while host.device.morph?.isRunning == true && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+        }
+        settle()
+        let expanded = host.window.frame
+        host.toggleCollapsed()
+        settle()
+        XCTAssertTrue(host.device.stage.collapsed)
+        XCTAssertEqual(host.device.stage.reveal, 0)
+        XCTAssertLessThan(host.window.frame.height, expanded.height)
+        host.toggleChecking()
+        settle()
+        XCTAssertFalse(host.collapsed, "Checking controls shows the whole controller")
+        XCTAssertEqual(host.device.inspectorReveal, 1)
+        XCTAssertTrue(host.device.checking)
+        XCTAssertTrue(host.controls.chooser.isHidden)
+        XCTAssertFalse(host.device.capture.isHidden)
+        host.toggleChecking()
+        settle()
+        XCTAssertFalse(host.device.checking)
+        XCTAssertEqual(host.window.frame.width, expanded.width, accuracy: 1)
+        UserDefaults.standard.removeObject(forKey: Host.collapsedKey)
     }
 }

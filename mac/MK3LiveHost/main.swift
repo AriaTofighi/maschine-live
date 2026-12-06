@@ -18,15 +18,15 @@ final class Host: NSObject, NSApplicationDelegate {
             case .success(let file):
                 self?.captureSaveStatus.stringValue = "Saved to MK3Live/Captures"
                 self?.captureSaveStatus.toolTip = file.path
-                self?.verificationWindow?.readCaptures()
+                self?.device.readCaptures(afterSaving: file)
             case .failure(let error):
                 self?.captureSaveStatus.stringValue = "Save failed. Use Export TSV… to keep this capture."
                 self?.captureSaveStatus.toolTip = error.localizedDescription
-                self?.verificationWindow?.showError(error)
+                self?.device.captureSaveFailed(error)
             }
         }
     }
-    var verificationWindow: VerificationWindow?
+    lazy var device = DeviceSurface(host: self)
     lazy var liveVerification = LiveVerificationLog()
     var bridge: LiveBridge?
     private var activity: NSObjectProtocol?
@@ -45,6 +45,14 @@ final class Host: NSObject, NSApplicationDelegate {
     let livePill = StatusPill("Live")
     var noticeBar: NSView?
     var settingsButton: NSButton?
+    lazy var checkButton = toolbarButton("checkmark.seal", "Check Controls", #selector(toggleChecking))
+    lazy var sizeButton = toolbarButton("arrow.down.right.and.arrow.up.left", "Show Displays Only", #selector(toggleCollapsed))
+    private func toolbarButton(_ symbol: String, _ title: String, _ action: Selector) -> NSButton {
+        let button = Controls.symbol(symbol, title: title, target: self, action: action)
+        button.bezelStyle = .toolbar
+        button.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        return button
+    }
     let mk3Pill = StatusPill("MK3", capsule: false)
     let displayPill = StatusPill("Displays", capsule: false)
     let inputState = Text.label("", size: 12, color: Theme.secondaryText)
@@ -263,17 +271,26 @@ final class Host: NSObject, NSApplicationDelegate {
         hid.onKnobDelta = { [weak self] i, delta, span in
             guard let self else { return }
             self.inputTrace.record(.knob, i, delta, span)
-            self.input.deliverControl(affectsPads: false) { self.fromHardware(.knob(i)) { self.turnKnob(i, delta: delta, span: span) } }
+            self.input.deliverControl(affectsPads: false) {
+                self.device.turn(.knob(i), delta: delta, span: span)
+                self.fromHardware(.knob(i)) { self.turnKnob(i, delta: delta, span: span) }
+            }
         }
         hid.onEvent = { [weak self] event in
             guard let self else { return }
             switch event {
             case .button(let button, let down):
                 self.inputTrace.record(.button, button.rawValue, down ? 1 : 0)
-                self.input.deliverControl { self.fromHardware(.button(button)) { self.handleButton(button, down: down) } }
+                self.input.deliverControl {
+                    self.device.press(.button(button), down: down)
+                    self.fromHardware(.button(button)) { self.handleButton(button, down: down) }
+                }
             case .encoder(let step):
                 self.inputTrace.record(.encoder, 0, step)
-                self.input.deliverControl(affectsPads: false) { self.fromHardware(.encoder) { self.controls.axis(step) } }
+                self.input.deliverControl(affectsPads: false) {
+                    self.device.turn(.encoder, delta: step, span: 20)
+                    self.fromHardware(.encoder) { self.controls.axis(step) }
+                }
             case .strip(let position): self.inputTrace.record(.strip, 0, position ?? -1)
             default: break
             }
@@ -311,6 +328,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.lastHeartbeat = now
                 self.sendVolume("gesture.held")
             }
+            self.device.pollGuide()
             let benchVisible = self.benchWindow?.occlusionState.contains(.visible) == true
             self.inputTrace.setObserveLatest(benchVisible)
             if benchVisible,
@@ -340,15 +358,15 @@ final class Host: NSObject, NSApplicationDelegate {
     func recordLiveCheck(_ key: String, page: String, action: String, observed: Bool = false) {
         do {
             if try liveVerification.record(control: key, page: page, action: action, observed: observed) {
-                verificationWindow?.refresh()
+                device.refresh()
             }
         } catch {
             captureSaveStatus.stringValue = "Couldn’t save Live verification: " + error.localizedDescription
-            verificationWindow?.showError(error)
+            device.showError(error)
         }
     }
 
-    private func turnKnob(_ i: Int, delta: Int, span: Int) {
+    func turnKnob(_ i: Int, delta: Int, span: Int) {
         if self.controls.turn(i, delta: delta, span: span) { return }
         if i == 0, self.session != nil, self.generation > 0 {
             self.residual += Double(delta) * 127 / Double(span)
@@ -678,6 +696,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func updateLEDs(currentBank: PadBank? = nil, peaking: Set<Int>? = nil) {
+        device.scheduleLights()
         ledDirty = true
         guard !ledPending, mk3Connected else { return }
         ledDirty = false
@@ -789,14 +808,11 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     /// The main window or the verification faceplate is showing the displays.
-    var previewVisible: Bool {
-        window?.occlusionState.contains(.visible) == true ||
-            verificationWindow?.window.occlusionState.contains(.visible) == true
-    }
+    var previewVisible: Bool { window?.occlusionState.contains(.visible) == true }
 
     @objc private func previewVisibilityChanged(_ note: Notification) {
         guard let changed = note.object as? NSWindow,
-              changed === window || changed === verificationWindow?.window else { return }
+              changed === window else { return }
         if changed.occlusionState.contains(.visible) {
             submittedFaces = [nil, nil]
             renderPanels()
@@ -870,7 +886,7 @@ final class Host: NSObject, NSApplicationDelegate {
                     for (panel, image) in completed {
                         let frame = NSImage(cgImage: image, size: NSSize(width: 480, height: 272))
                         self.previews[panel].image = frame
-                        self.verificationWindow?.mirror(panel, frame)
+                        self.device.mirror(panel, frame)
                     }
                 }
                 self.renderPending = false
@@ -889,8 +905,9 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     @objc func toggleCapture() {
+        if device.stopGuide() { return }
         captureButton.title = inputTrace.toggle() ? "Stop Capture" : "Start Capture"
-        verificationWindow?.updateCaptureGuidance()
+        device.updateCaptureGuidance()
     }
 
     @objc func exportDiagnostics(_ sender: Any?) {

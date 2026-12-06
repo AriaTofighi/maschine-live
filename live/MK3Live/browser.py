@@ -57,6 +57,65 @@ class Places:
             self.index = 0
             self.status = ""
 
+    def load_user_library_path(self, rel_parts, song):
+        """Walk browser.user_library by relative path segments and load the target .adg/.adv preset."""
+        if self.provider is None or not rel_parts:
+            return False
+        track = song.view.selected_track
+        if not getattr(track, "has_midi_input", False) or getattr(track, "is_frozen", False):
+            self.status = "Select an unfrozen MIDI track"
+            return False
+        browser = self.provider()
+        node = getattr(browser, "user_library", None)
+        if node is None:
+            return False
+        for part in rel_parts:
+            found = None
+            target_lower = str(part).lower()
+            for child in getattr(node, "iter_children", ()) or ():
+                if str(child.name).lower() == target_lower:
+                    found = child
+                    break
+            if found is None:
+                self.status = "Preset not indexed yet in Live"
+                return False
+            node = found
+        if not getattr(node, "is_loadable", False):
+            return False
+        self.stop()
+        # If the selected track already has a Pigments Rack/device, hot-swap it cleanly in place!
+        existing_pigments = None
+        for dev in getattr(track, "devices", ()) or ():
+            dname = str(getattr(dev, "name", "") or "").lower()
+            if "pigments" in dname or (getattr(dev, "can_have_chains", False) and any(
+                "pigments" in str(getattr(c, "name", "") or "").lower()
+                for chain in (getattr(dev, "chains", ()) or ())
+                for c in (getattr(chain, "devices", ()) or ())
+            )):
+                existing_pigments = dev
+                break
+        if existing_pigments is not None and hasattr(browser, "hotswap_target"):
+            try:
+                browser.hotswap_target = existing_pigments
+                browser.load_item(node)
+                self.status = "Loaded " + str(node.name)[:32]
+                return True
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+            finally:
+                try:
+                    browser.hotswap_target = None
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+        if getattr(browser, "hotswap_target", None) is not None:
+            try:
+                browser.hotswap_target = None
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+        browser.load_item(node)
+        self.status = "Loaded " + str(node.name)[:32]
+        return True
+
     def browse(self):
         if self.iterator is None:
             if self.stack:
@@ -138,8 +197,10 @@ class Places:
             load = "D8 Load preset · " + str(track.name)[:24]
         else:
             load = "D8 Load unavailable"
+        soft_labels = ["Places", "Pigments", "◀ Back", "Open", "", "", "Stop Prev", "Load" if self.target else ""]
         return dict(mode="Browser", generation=pages.generation, title=str(item.name)[:48] if item else "Empty folder",
-                    rows=rows, softKeys=([6, 7] if self.target else [6]), footer=load, preview=self.status or "4D: browse · Push: open · D7: cancel preview",
+                    rows=rows, softKeys=([6, 7] if self.target else [6]), softLabels=soft_labels,
+                    footer=load, preview=self.status or "4D: browse · Push: open · D7: cancel preview",
                     localFile=str(path)[:2048] if sample else None)
 
     def apply(self, pages, song, cmd):
@@ -153,13 +214,13 @@ class Places:
             self.browse()
             self.selection_changed()
             return True
-        if action == "page.bank" and delta < 0:
+        if (action == "page.bank" and delta < 0) or (action == "page.soft" and i == 2):
             if not self.stack:
                 return False
             _, self.index, self.entries, self.iterator = self.stack.pop()
             self.selection_changed()
             return True
-        elif action in ("page.bank", "page.push") and item and item.is_folder:
+        elif (action in ("page.bank", "page.push") or (action == "page.soft" and i == 3)) and item and item.is_folder:
             self.stack.append((item, self.index, self.entries, self.iterator))
             self.index = 0
         elif action == "page.soft" and i == 6:

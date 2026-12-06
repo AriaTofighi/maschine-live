@@ -1,24 +1,39 @@
 """Live-thread controller pages. Bind every relative edit to its published target."""
 import time
+from .banks import device_banks, is_unconfigured_pigments, param_bipolar, param_norm
 from .step import Steps
 from .browser import Places
-from .session_pages import Keys, Launcher
+from .session_pages import Chords, Keys, Launcher
 
 
 def name(obj):
-    return str(obj.name)[:48]
+    return str(getattr(obj, "name", "") or "")[:48]
 
 
 def nudge(param, steps, fine=False):
-    if param is None or not param.is_enabled or type(steps) is not int or abs(steps) > 1024:
+    if param is None or not getattr(param, "is_enabled", True) or type(steps) is not int or abs(steps) > 1024:
         return False
-    unit = 1 if param.is_quantized else (param.max - param.min) / (1270 if fine else 127)
+    unit = 1 if getattr(param, "is_quantized", False) else (param.max - param.min) / (1270 if fine else 127)
     param.value = max(param.min, min(param.max, param.value + steps * unit))
     return True
 
 
+def _row_from_param(param, format_fn):
+    if param is None:
+        return dict(label="", value="", norm=0.0, bipolar=False, quantized=False, disabled=True)
+    enabled = bool(getattr(param, "is_enabled", True))
+    return dict(
+        label=name(param),
+        value=format_fn(param)[:32] if enabled else "Disabled",
+        norm=round(param_norm(param), 4),
+        bipolar=param_bipolar(param),
+        quantized=bool(getattr(param, "is_quantized", False)),
+        disabled=not enabled,
+    )
+
+
 class Pages:
-    modes = ("Drum", "Mixer", "Device", "Session", "Keys", "Step", "Browser")
+    modes = ("Drum", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser")
     layers = ("Volume", "Pan", "Send", "Mute", "Solo", "Arm")
 
     def __init__(self, highlight=None, browser=None, library_config=None):
@@ -26,14 +41,18 @@ class Pages:
         self.steps = Steps()
         self.launcher = Launcher()
         self.keys = Keys()
+        self.chords = Chords()
         self.highlight = highlight
         self.ring = None
         self.mode = "Drum"
+        self.pad_mode = "Drum"
         self.offset = 0
         self.returns = False
         self.layer = 0
         self.send = 0
         self.device_bank = 0
+        self.locked_device = None
+        self.rack_stack = []
         self.binding = None
         self.generation = 0
         self.gestures = {}
@@ -87,18 +106,79 @@ class Pages:
         self.offset = min(self.offset, max(0, len(tracks) - 1) // 8 * 8)
         return tracks[self.offset:self.offset + 8]
 
-    def device(self, song):
+    def _active_device_container(self, song):
+        """Return (devices_list, selected_or_first_device) respecting Rack drill-in."""
         track = song.view.selected_track
-        return track.view.selected_device or next(iter(track.devices), None)
+        while self.rack_stack:
+            rack, chain_idx = self.rack_stack[-1]
+            try:
+                chains = list(getattr(rack, "chains", ()) or ())
+                if not chains:
+                    self.rack_stack.pop()
+                    continue
+                chain = chains[min(chain_idx, len(chains) - 1)]
+                devices = list(getattr(chain, "devices", ()) or ())
+                if not devices:
+                    self.rack_stack.pop()
+                    continue
+                sel = getattr(getattr(track, "view", None), "selected_device", None)
+                current = sel if sel in devices else devices[0]
+                return devices, current
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                self.rack_stack.pop()
+        devices = list(getattr(track, "devices", ()) or ())
+        sel = getattr(getattr(track, "view", None), "selected_device", None)
+        current = sel if (sel is not None and (not devices or sel in devices)) else next(iter(devices), None)
+        return devices, current
+
+    def device(self, song):
+        if self.locked_device is not None:
+            try:
+                _ = self.locked_device.name
+                _ = self.locked_device.parameters
+                return self.locked_device
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                self.locked_device = None
+        _, current = self._active_device_container(song)
+        return current
+
+    def toggle_device_lock(self, song):
+        if self.locked_device is not None:
+            self.locked_device = None
+            return True
+        dev = self.device(song)
+        if dev is None:
+            return False
+        self.locked_device = dev
+        return True
+
+    def device_bank_list(self, device):
+        return device_banks(device)
 
     def device_parameters(self, device):
-        if device is None:
+        banks = self.device_bank_list(device)
+        if not banks:
             return []
-        params = list(device.parameters)[1:]  # Device On has its own control in Live.
-        if device.can_have_chains and getattr(device, "visible_macro_count", 0):
-            params = params[:device.visible_macro_count]
-        self.device_bank = min(self.device_bank, max(0, len(params) - 1) // 8)
-        return params[self.device_bank * 8:self.device_bank * 8 + 8]
+        self.device_bank = max(0, min(self.device_bank, len(banks) - 1))
+        return list(banks[self.device_bank][1])
+
+    def channel_parameters(self, song):
+        track = song.view.selected_track
+        mixer = track.mixer_device
+        sends = list(getattr(mixer, "sends", ()) or ())
+        master_mixer = getattr(getattr(song, "master_track", None), "mixer_device", None)
+        cue = getattr(master_mixer, "cue_volume", None) if master_mixer is not None else None
+        master_vol = getattr(master_mixer, "volume", None) if master_mixer is not None else None
+        return [
+            getattr(mixer, "volume", None),
+            getattr(mixer, "panning", None),
+            sends[0] if len(sends) > 0 else None,
+            sends[1] if len(sends) > 1 else None,
+            sends[2] if len(sends) > 2 else None,
+            sends[3] if len(sends) > 3 else None,
+            cue,
+            master_vol,
+        ]
 
     def mixer_param(self, strip):
         mixer = strip.mixer_device
@@ -118,9 +198,15 @@ class Pages:
             self.bind(key)
             self.set_ring((self.offset, 0, len(strips), 1, False) if strips and not self.returns and song.scenes else None)
             return strips, params
+        if self.mode == "Channel":
+            track = song.view.selected_track
+            params = self.channel_parameters(song)
+            self.bind((self.mode, track, tuple(params)))
+            self.set_ring(None)
+            return [track], params
         device = self.device(song)
         params = self.device_parameters(device)
-        self.bind((self.mode, song.view.selected_track, device, self.device_bank, tuple(params)))
+        self.bind((self.mode, song.view.selected_track, device, self.device_bank, bool(self.locked_device), len(self.rack_stack), tuple(params)))
         self.set_ring(None)
         return [], params
 
@@ -140,7 +226,7 @@ class Pages:
                 self.formatted.pop(i)
                 break
         text = str(param.str_for_value(value))
-        if len(self.formatted) >= 16:
+        if len(self.formatted) >= 24:
             self.formatted.pop(0)
         self.formatted.append((param, value, text))
         return text
@@ -159,6 +245,8 @@ class Pages:
             return self.launcher.snapshot(self, song)
         if mode == "Keys":
             return self.keys.snapshot(self, song)
+        if mode == "Chords":
+            return self.chords.snapshot(self, song)
         if mode == "Drum":
             return dict(mode=mode, generation=self.generation)
         strips, params = self.channel_state(song)
@@ -171,19 +259,104 @@ class Pages:
             for track, param in zip(strips, params):
                 if param is not None:
                     value = self.format_value(param) if param.is_enabled else "Disabled"
+                    norm = round(param_norm(param), 4)
+                    bipolar = (self.layer == 1) or param_bipolar(param)
                 elif layer in ("Mute", "Solo", "Arm") and self.switch_available(song, track):
                     value = "On" if getattr(track, layer.lower()) else "Off"
+                    norm = 1.0 if getattr(track, layer.lower()) else 0.0
+                    bipolar = False
                 else:
                     value = "—"
+                    norm = 0.0
+                    bipolar = False
                 meter = self.meter(track)
-                rows.append(dict(label=name(track), value=str(value)[:32], selected=track == song.view.selected_track, meter=meter))
-            footer = "Arrows: bank · 4D: layer · Push: returns · Up/down: send"
+                rows.append(dict(
+                    label=name(track),
+                    value=str(value)[:32],
+                    selected=track == song.view.selected_track,
+                    meter=meter,
+                    norm=norm,
+                    bipolar=bipolar,
+                    color=int(getattr(track, "color", 0) or 0),
+                    mute=bool(getattr(track, "mute", False)),
+                    solo=bool(getattr(track, "solo", False)),
+                    arm=bool(getattr(track, "arm", False)),
+                    canArm=bool(getattr(track, "can_be_armed", False)),
+                ))
+            footer = "D1-8: select/toggle · 4D: layer · Push: returns"
+            return dict(
+                mode=mode, generation=self.generation, title=title, rows=rows, footer=footer,
+                banks=list(self.layers), activeBank=self.layer,
+                softLabels=[r["label"][:12] for r in rows],
+            )
+        if mode == "Channel":
+            track = strips[0]
+            labels = ["Volume", "Pan", "Send A", "Send B", "Send C", "Send D", "Cue Vol", "Master"]
+            return_tracks = list(getattr(song, "return_tracks", ()) or ())
+            for i in range(min(4, len(return_tracks))):
+                labels[2 + i] = name(return_tracks[i])[:14]
+            for lbl, param in zip(labels, params):
+                row = _row_from_param(param, self.format_value)
+                row["label"] = lbl
+                rows.append(row)
+            mute_on = bool(getattr(track, "mute", False))
+            solo_on = bool(getattr(track, "solo", False))
+            arm_on = bool(getattr(track, "arm", False))
+            soft_labels = [
+                "Mute ●" if mute_on else "Mute",
+                "Solo ●" if solo_on else "Solo",
+                "Arm ●" if arm_on else "Arm",
+                "AutoMon",
+                "◀ Track",
+                "Track ▶",
+                "Device",
+                "Lock ●" if self.locked_device else "Lock",
+            ]
+            return dict(
+                mode=mode, generation=self.generation,
+                title="Channel · " + name(track),
+                rows=rows,
+                softLabels=soft_labels,
+                softKeys=[i for i in range(8)],
+                footer="Selected track strip · D1-3: M/S/Arm · D5-6: Track",
+            )
+        # Device mode (with Push2 / v3 / Pigments curated banks!)
+        device = self.device(song)
+        banks = self.device_bank_list(device)
+        bank_names = [b[0] for b in banks]
+        devices, _ = self._active_device_container(song)
+        chain_names = [name(d)[:16] for d in devices[:8]]
+        active_dev = devices.index(device) if device in devices else 0
+        title = (name(device) if device else "No Device")
+        rows = [_row_from_param(p, self.format_value) for p in params]
+        # Window of up to 8 bank tabs aligned to Screen Buttons D1-D8
+        win = (self.device_bank // 8) * 8
+        visible_banks = bank_names[win:win + 8]
+        soft_labels = list(visible_banks)
+        if self.rack_stack and len(soft_labels) < 8:
+            while len(soft_labels) < 7:
+                soft_labels.append("")
+            soft_labels.append("◀ Rack")
+        if is_unconfigured_pigments(device):
+            footer = "Unconfigured VST3 · Right-click Pigments -> Save as Default Config"
         else:
-            device = self.device(song)
-            title = "Device · " + (name(device) if device else "None")
-            rows = [dict(label=name(p), value=self.format_value(p)[:32] if p.is_enabled else "Disabled") for p in params]
-            footer = "Arrows: parameters · 4D: device · Shift: fine"
-        return dict(mode=mode, generation=self.generation, title=title, rows=rows, footer=footer)
+            footer = "D1-8: bank · 4D: device · Push: enter rack · Shift: fine"
+        return dict(
+            mode=mode,
+            generation=self.generation,
+            title=title,
+            rows=rows,
+            banks=bank_names,
+            activeBank=self.device_bank,
+            softLabels=soft_labels,
+            softKeys=[i for i, lbl in enumerate(soft_labels) if lbl],
+            deviceChain=chain_names,
+            activeDevice=active_dev,
+            deviceLocked=self.locked_device is not None,
+            inRack=bool(self.rack_stack),
+            canDrillIn=bool(device is not None and getattr(device, "can_have_chains", False) and getattr(device, "chains", None)),
+            footer=footer,
+        )
 
     def switch_available(self, song, track):
         return self.layer in (3, 4) and track != song.master_track or self.layer == 5 and track.can_be_armed
@@ -198,6 +371,19 @@ class Pages:
                 self.close()
                 self.mode = mode
                 self.generation += 1
+            if mode in ("Drum", "Keys", "Chords", "Step", "Session"):
+                self.pad_mode = mode
+            return True
+        if action == "page.padMode":
+            pmode = cmd.get("mode")
+            if pmode not in ("Drum", "Keys", "Chords", "Step", "Session"):
+                return False
+            self.pad_mode = pmode
+            if pmode in ("Step", "Session"):
+                if self.mode != pmode:
+                    self.close()
+                    self.mode = pmode
+                    self.generation += 1
             return True
         if self.mode == "Browser":
             return self.places.apply(self, song, cmd)
@@ -207,7 +393,9 @@ class Pages:
             return self.launcher.apply(self, song, cmd)
         if self.mode == "Keys":
             return self.keys.apply(self, song, cmd)
-        if self.mode not in ("Mixer", "Device"):
+        if self.mode == "Chords":
+            return self.chords.apply(self, song, cmd)
+        if self.mode not in ("Mixer", "Device", "Channel"):
             return False
         strips, params = self.channel_state(song)
         if cmd.get("generation") != self.generation:
@@ -218,6 +406,11 @@ class Pages:
         if action == "page.bank":
             if self.mode == "Mixer":
                 self.offset = max(0, self.offset + 8 * step)
+            elif self.mode == "Channel":
+                tracks = list(getattr(song, "visible_tracks", ()) or ())
+                if tracks and song.view.selected_track in tracks:
+                    idx = tracks.index(song.view.selected_track)
+                    song.view.selected_track = tracks[max(0, min(len(tracks) - 1, idx + step))]
             else:
                 self.device_bank = max(0, self.device_bank + step)
             return True
@@ -227,20 +420,91 @@ class Pages:
                     self.send = max(0, min(len(song.return_tracks) - 1, self.send + step))
                 else:
                     self.layer = (self.layer + step) % len(self.layers)
+            elif self.mode == "Channel":
+                tracks = list(getattr(song, "visible_tracks", ()) or ())
+                if tracks and song.view.selected_track in tracks:
+                    idx = tracks.index(song.view.selected_track)
+                    song.view.selected_track = tracks[max(0, min(len(tracks) - 1, idx + step))]
             else:
-                track = song.view.selected_track
-                devices = list(track.devices)
-                if devices:
-                    current = self.device(song)
-                    index = devices.index(current) if current in devices else 0
-                    song.view.select_device(devices[max(0, min(len(devices) - 1, index + step))])
+                if cmd.get("axis") == "vertical":
+                    banks = self.device_bank_list(self.device(song))
+                    if banks:
+                        self.device_bank = max(0, min(len(banks) - 1, self.device_bank + step))
+                else:
+                    if self.locked_device is not None:
+                        self.locked_device = None
+                    devices, current = self._active_device_container(song)
+                    if devices:
+                        index = devices.index(current) if current in devices else 0
+                        song.view.select_device(devices[max(0, min(len(devices) - 1, index + step))])
+                        self.device_bank = 0
+            return True
+        if action == "page.push":
+            if self.mode == "Mixer":
+                self.returns = not self.returns
+                self.offset = 0
+                return True
+            if self.mode == "Device":
+                if cmd.get("fine") is True and self.rack_stack:
+                    self.rack_stack.pop()
                     self.device_bank = 0
-            return True
-        if action == "page.push" and self.mode == "Mixer":
-            self.returns = not self.returns
-            self.offset = 0
-            return True
+                    return True
+                dev = self.device(song)
+                if dev is not None and getattr(dev, "can_have_chains", False) and getattr(dev, "chains", None):
+                    chains = list(dev.chains)
+                    if chains and getattr(chains[0], "devices", None):
+                        self.rack_stack.append((dev, 0))
+                        self.device_bank = 0
+                        try:
+                            song.view.select_device(chains[0].devices[0])
+                        except (AttributeError, RuntimeError, TypeError):
+                            pass
+                        return True
+                elif self.rack_stack:
+                    self.rack_stack.pop()
+                    self.device_bank = 0
+                    return True
+            return False
         index = cmd.get("index")
+        if self.mode == "Device" and action == "page.soft" and type(index) is int and 0 <= index < 8:
+            banks = self.device_bank_list(self.device(song))
+            win = (self.device_bank // 8) * 8
+            if index == 7 and self.rack_stack and win + index >= len(banks):
+                self.rack_stack.pop()
+                self.device_bank = 0
+                return True
+            target_bank = win + index
+            if 0 <= target_bank < len(banks):
+                self.device_bank = target_bank
+                return True
+            return False
+        if self.mode == "Channel" and action == "page.soft" and type(index) is int and 0 <= index < 8:
+            track = song.view.selected_track
+            if index == 0 and track != getattr(song, "master_track", None):
+                track.mute = not track.mute
+                return True
+            if index == 1 and track != getattr(song, "master_track", None):
+                track.solo = not track.solo
+                return True
+            if index == 2 and getattr(track, "can_be_armed", False):
+                track.arm = not track.arm
+                return True
+            if index == 3 and hasattr(track, "current_monitoring_state"):
+                track.current_monitoring_state = (int(track.current_monitoring_state) + 1) % 3
+                return True
+            if index in (4, 5):
+                tracks = list(getattr(song, "visible_tracks", ()) or ())
+                if tracks and track in tracks:
+                    pos = tracks.index(track)
+                    song.view.selected_track = tracks[max(0, min(len(tracks) - 1, pos + (-1 if index == 4 else 1)))]
+                    return True
+            if index == 6:
+                self.mode = "Device"
+                self.generation += 1
+                return True
+            if index == 7:
+                return self.toggle_device_lock(song)
+            return False
         if type(index) is not int or not 0 <= index < len(params):
             return False
         if self.mode == "Mixer" and action == "page.soft":

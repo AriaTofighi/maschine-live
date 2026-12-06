@@ -117,6 +117,36 @@ class DrumControls:
             view = rack.view
             view.drum_pads_scroll_position = max(0, min(28, view.drum_pads_scroll_position + 4 * step))
             return True
+        if action in ("drum.mute", "drum.solo", "drum.select", "drum.clear") and rack is not None:
+            note = cmd.get("note")
+            if type(note) is not int:
+                return False
+            pad = next((p for p in rack.visible_drum_pads if int(p.note) == note), None)
+            if pad is None:
+                return False
+            if action == "drum.mute":
+                pad.mute = not pad.mute
+                return True
+            if action == "drum.solo":
+                pad.solo = not pad.solo
+                return True
+            if action == "drum.select":
+                rack.view.selected_drum_pad = pad
+                return True
+            if action == "drum.clear":
+                target_slot = getattr(song.view, "highlighted_clip_slot", None) or slot
+                target_clip = target_slot.clip if target_slot is not None and getattr(target_slot, "has_clip", False) else clip
+                if target_clip is None or not getattr(target_clip, "is_midi_clip", False):
+                    return False
+                existing = list(target_clip.get_notes_extended(note, 1, 0, max(1.0, float(target_clip.length))))
+                if not existing:
+                    return True
+                song.begin_undo_step()
+                try:
+                    target_clip.remove_notes_by_id(tuple(n.note_id for n in existing))
+                finally:
+                    song.end_undo_step()
+                return True
         if action == "drum.record.start" and state["record"] == "start":
             slot.fire()
             return True

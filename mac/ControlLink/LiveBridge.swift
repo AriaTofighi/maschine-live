@@ -173,7 +173,8 @@ public final class LiveBridge {
                     write(["kind": "resync", "session": session!])
                     break
                 }
-                decoded?.apply(changes, drumsChanged: msg.drumsChanged, pageChanged: msg.pageChanged)
+                decoded?.apply(changes, drumsChanged: msg.drumsChanged, pageChanged: msg.pageChanged,
+                               padNotesChanged: msg.padNotesChanged, padChordsChanged: msg.padChordsChanged)
                 self.revision = revision
                 publish(msg, line: line)
             case "meter":

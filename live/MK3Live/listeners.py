@@ -1,4 +1,5 @@
 """Subscriptions owned by one control-surface session. All callbacks run on Live's thread."""
+from .banks import find_pigments_in_rack
 
 
 class StateListeners:
@@ -28,6 +29,8 @@ class StateListeners:
                 pass  # The target can already have disappeared from the Set (incl. Boost.Python.ArgumentError).
 
     def watch(self, obj, names, structural=False, drum=False):
+        if obj is None:
+            return
         callback = self.structure if structural else self.drums_changed if drum else self.changed
         for prop in names.split():
             add = getattr(obj, "add_" + prop + "_listener", None)
@@ -44,20 +47,25 @@ class StateListeners:
         self.rebind = False
         watch = self.watch
         track = song.view.selected_track
-        watch(song, "is_playing tempo")
+        watch(song, "is_playing tempo metronome session_automation_record session_record loop")
         watch(song, "tracks visible_tracks return_tracks scenes", True)
         watch(song.view, "selected_track selected_scene highlighted_clip_slot", True)
-        watch(track, "name", drum=pages.mode in ("Drum", "Keys", "Step"))
+        watch(track, "name color mute solo arm", drum=pages.mode in ("Drum", "Keys", "Chords", "Step"))
         watch(track.mixer_device.volume, "value")
         mode = pages.mode
         if mode == "Mixer":
             for strip in pages.strips(song):
-                watch(strip, "mute solo arm")
+                watch(strip, "mute solo arm color")
                 if strip != track:
                     watch(strip, "name")
                 watch(strip.mixer_device, "sends", True)
                 param = pages.mixer_param(strip)
                 if param != track.mixer_device.volume:
+                    watch(param, "value is_enabled")
+        elif mode == "Channel":
+            watch(track.mixer_device, "sends", True)
+            for param in pages.channel_parameters(song):
+                if param is not None and param != track.mixer_device.volume:
                     watch(param, "value is_enabled")
         elif mode == "Device":
             watch(track, "devices", True)
@@ -65,20 +73,24 @@ class StateListeners:
             device = pages.device(song)
             watch(device, "name")
             watch(device, "parameters visible_macro_count", True)
+            pigments = find_pigments_in_rack(device)
+            if pigments is not None:
+                watch(pigments, "name")
+                watch(pigments, "parameters", True)
             for param in pages.device_parameters(device):
                 watch(param, "name value is_enabled")
         elif mode == "Session":
             tracks, scenes, slots = pages.launcher.grid(song)
             for item in tracks + scenes:
-                watch(item, "name")
+                watch(item, "name color")
             for slot in slots:
                 watch(slot, "has_clip", True)
                 watch(slot, "is_triggered playing_status")
                 if slot and slot.has_clip:
-                    watch(slot.clip, "name playing_status is_triggered")
-        elif mode == "Keys":
+                    watch(slot.clip, "name color playing_status is_triggered")
+        elif mode in ("Keys", "Chords") or pages.pad_mode in ("Keys", "Chords"):
             watch(song, "root_note scale_mode scale_intervals")
-            for item in song.tracks:
+            for item in getattr(song, "tracks", ()):
                 if item.has_midi_input and item.can_be_armed:
                     watch(item, "arm current_monitoring_state input_routing_type input_routing_channel", drum=True)
                     if item != track:
@@ -86,7 +98,7 @@ class StateListeners:
         elif mode == "Step":
             watch(song.view.highlighted_clip_slot, "has_clip", True)
             watch(pages.steps.clip, "notes looping loop_start loop_end playing_status")
-        if mode in ("Drum", "Step"):
+        if mode in ("Drum", "Step") or (pages.pad_mode == "Drum" and mode not in ("Keys", "Chords")):
             for item in getattr(song, "tracks", ()):
                 if item.has_midi_input:
                     watch(item, "arm current_monitoring_state input_routing_type input_routing_channel devices", True)

@@ -14,7 +14,7 @@ public struct ShortcutProfile: Codable {
     // These inputs are interpreted by the performance and page engines, including release handling.
     private static let protected = ["shift.pad1", "shift.pad2", "none.tap", "swing.encoder", "none.noteRepeat"]
     private static let controls = Set((1...8).map { "g" + String($0) } + ["notes", "restart", "fileSave"])
-    public static let modes = ["Drum", "Mixer", "Device", "Session", "Keys", "Step", "Browser"]
+    public static let modes = ["Drum", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser"]
     public static let factory = ShortcutProfile(version: 1, bindings: [
         Binding(control: "g1", mode: "*", modifier: "none", action: "edit.drums", track: "Drums")
     ])
@@ -33,7 +33,8 @@ public struct ShortcutProfile: Codable {
             guard ["none", "shift"].contains(b.modifier), b.mode == "*" || Self.modes.contains(b.mode) else {
                 throw invalid("Unknown mode or modifier: " + chord)
             }
-            let actions = ["transport.play", "transport.stop", "transport.tap", "edit.undo", "edit.redo", "edit.drums"]
+            let actions = ["transport.play", "transport.stop", "transport.tap", "transport.capture", "transport.metronome",
+                           "edit.undo", "edit.redo", "edit.drums"]
             guard actions.contains(b.action) || Self.modes.contains(where: { "page." + $0 == b.action }) else {
                 throw invalid("Unknown action: " + b.action)
             }

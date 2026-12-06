@@ -1,4 +1,28 @@
-"""The Session grid uses HID order (top left first). Keys use printed pad order."""
+"""The Session grid uses HID order (top left first). Keys and Chords use printed pad order."""
+
+
+NOTE_NAMES = ("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B")
+SCALE_DEFS = (
+    ("Live", None),
+    ("Chromatic", list(range(12))),
+    ("Major", [0, 2, 4, 5, 7, 9, 11]),
+    ("Minor", [0, 2, 3, 5, 7, 8, 10]),
+    ("Dorian", [0, 2, 3, 5, 7, 9, 10]),
+    ("Mixolydian", [0, 2, 4, 5, 7, 9, 10]),
+    ("Pent Maj", [0, 2, 4, 7, 9]),
+    ("Pent Min", [0, 3, 5, 7, 10]),
+)
+
+
+def _scale_intervals(song, scale_index):
+    mode, intervals = SCALE_DEFS[scale_index % len(SCALE_DEFS)]
+    if mode == "Live":
+        if getattr(song, "scale_mode", False):
+            live_intervals = list(getattr(song, "scale_intervals", ()) or ())
+            if live_intervals:
+                return mode, live_intervals
+        return mode, list(range(12))
+    return mode, intervals
 
 
 class Launcher:
@@ -40,23 +64,34 @@ class Launcher:
 
     def snapshot(self, pages, song):
         tracks, scenes, slots = self.bind(pages, song)
-        labels, lights = [], []
-        for slot in slots:
+        labels, lights, colors = [], [], []
+        for idx, slot in enumerate(slots):
+            track = tracks[idx % 4] if idx % 4 < len(tracks) else None
             clip = slot.clip if slot is not None and slot.has_clip else None
             if slot is None:
-                label, light = "—", "off"
+                label, light, color = "—", "off", 0
             elif slot.is_triggered:
-                label, light = "Queued", "queued"
+                label, light, color = (str(clip.name)[:24] if clip else "Queued"), "queued", int(getattr(clip, "color", 0) or getattr(track, "color", 0) or 0)
             elif clip is None:
-                label, light = "Empty", "empty"
+                label, light, color = "Empty", "empty", int(getattr(track, "color", 0) or 0)
             else:
                 label = str(clip.name)[:32] or "Clip"
                 light = "record" if clip.is_recording else "playing" if clip.is_playing else "clip"
+                color = int(getattr(clip, "color", 0) or getattr(track, "color", 0) or 0)
             labels.append(label)
             lights.append(light)
+            colors.append(color)
+        scene_names = [str(s.name)[:14] or ("Scene %d" % (self.y + i + 1)) for i, s in enumerate(scenes)]
+        col_names = [str(t.name)[:28] for t in tracks]
+        soft_labels = [scene_names[i] if i < len(scene_names) else "" for i in range(4)] + [
+            ("■ " + col_names[i][:10]) if i < len(col_names) else "" for i in range(4)
+        ]
         return dict(mode="Session", title="Session", generation=pages.generation, pads=labels, lights=lights,
-                    columns=[str(t.name)[:28] for t in tracks], scenes=[str(s.name)[:28] for s in scenes],
-                    footer="1–4: launch scene · 5–8: stop track · REC + empty: record")
+                    padColors=colors,
+                    columns=col_names, scenes=[str(s.name)[:28] for s in scenes],
+                    columnColors=[int(getattr(t, "color", 0) or 0) for t in tracks],
+                    softLabels=soft_labels,
+                    footer="1–4: launch scene · 5–8: stop track · REC + empty: record · ERASE + pad: delete")
 
     def apply(self, pages, song, cmd):
         action = cmd["action"]
@@ -86,6 +121,12 @@ class Launcher:
         slot = slots[i]
         if action != "page.padDown" or slot is None or slot.is_group_slot:
             return False
+        if cmd.get("erase") is True and slot.has_clip:
+            try:
+                slot.delete_clip()
+                return True
+            except (AttributeError, RuntimeError, TypeError):
+                return False
         if slot.has_clip:
             slot.set_fire_button_state(True)
             self.held[i] = slot
@@ -98,30 +139,33 @@ class Launcher:
 
 
 class Keys:
-    scales = ("Live", "Chromatic", "Major", "Minor")
+    scales = tuple(name for name, _ in SCALE_DEFS)
+
     def __init__(self):
         self.root_offset = 0
         self.octave = 3
         self.scale = 0
 
-    def snapshot(self, pages, song):
+    def compute(self, song):
         root = (int(getattr(song, "root_note", 0)) + self.root_offset) % 12
-        mode = self.scales[self.scale]
-        intervals = {"Major": [0,2,4,5,7,9,11], "Minor": [0,2,3,5,7,8,10]}.get(mode, list(range(12)))
-        if mode == "Live" and getattr(song, "scale_mode", False):
-            intervals = list(song.scale_intervals) or intervals
+        mode, intervals = _scale_intervals(song, self.scale)
         pitches = [12 * self.octave + root + 12 * (i // len(intervals)) + intervals[i % len(intervals)]
                    for i in range(16)]
         pitches = [p if 0 <= p <= 127 else -1 for p in pitches]
-        pages.bind(("Keys", tuple(pitches), self.scale))
-        names = ("C","C♯","D","E♭","E","F","F♯","G","A♭","A","B♭","B")
         def hid_note(i):
             return pitches[(3 - i // 4) * 4 + i % 4]
         notes = [hid_note(i) for i in range(16)]
-        return dict(mode="Keys", title="Keys · %s · %s" % (names[root], mode),
+        return root, mode, notes
+
+    def snapshot(self, pages, song):
+        root, mode, notes = self.compute(song)
+        pages.bind(("Keys", tuple(notes), self.scale))
+        return dict(mode="Keys", title="Keys · %s · %s" % (NOTE_NAMES[root], mode),
                     generation=pages.generation, notes=notes,
-                    pads=[names[n % 12] + str(n // 12 - 2) if n >= 0 else "—" for n in notes],
+                    pads=[NOTE_NAMES[n % 12] + str(n // 12 - 2) if n >= 0 else "—" for n in notes],
                     lights=["off" if n < 0 else "root" if n % 12 == root else "key" for n in notes],
+                    softLabels=["Oct ◀", "Oct ▶", "Root ◀", "Root ▶", "Scale ◀", "Scale ▶", "Chords", "Device"],
+                    softKeys=[0, 1, 2, 3, 4, 5, 6, 7],
                     footer="Arrows: octave · 4D: root · Up/down: scale")
 
     def apply(self, pages, song, cmd):
@@ -138,6 +182,166 @@ class Keys:
                 self.scale = (self.scale + step) % len(self.scales)
             else:
                 self.root_offset = (self.root_offset + step) % 12
+        elif cmd["action"] == "page.soft":
+            i = cmd.get("index")
+            if i == 0:
+                self.octave = max(0, self.octave - 1)
+            elif i == 1:
+                self.octave = min(10, self.octave + 1)
+            elif i == 2:
+                self.root_offset = (self.root_offset - 1) % 12
+            elif i == 3:
+                self.root_offset = (self.root_offset + 1) % 12
+            elif i == 4:
+                self.scale = (self.scale - 1) % len(self.scales)
+            elif i == 5:
+                self.scale = (self.scale + 1) % len(self.scales)
+            elif i == 6:
+                pages.mode = "Chords"
+                pages.pad_mode = "Chords"
+                pages.generation += 1
+            elif i == 7:
+                pages.mode = "Device"
+                pages.generation += 1
+            else:
+                return False
+        else:
+            return False
+        return True
+
+
+class Chords:
+    chord_types = ("Triad", "7th", "9th", "Sus2", "Sus4", "Power")
+
+    def __init__(self):
+        self.root_offset = 0
+        self.octave = 3
+        self.scale = 2  # Default to Major (or Live scale if enabled)
+        self.chord_type = 0
+        self.inversion = 0
+
+    def compute(self, song):
+        root = (int(getattr(song, "root_note", 0)) + self.root_offset) % 12
+        mode, intervals = _scale_intervals(song, self.scale)
+        if len(intervals) < 5:
+            intervals = [0, 2, 4, 5, 7, 9, 11]
+        ctype = self.chord_types[self.chord_type]
+        n_scale = len(intervals)
+
+        def degree_pitch(deg):
+            oct_shift, idx = divmod(deg, n_scale)
+            return 12 * self.octave + root + 12 * oct_shift + intervals[idx]
+
+        def chord_for_degree(deg):
+            if ctype == "Triad":
+                notes = [degree_pitch(deg), degree_pitch(deg + 2), degree_pitch(deg + 4)]
+            elif ctype == "7th":
+                notes = [degree_pitch(deg), degree_pitch(deg + 2), degree_pitch(deg + 4), degree_pitch(deg + 6)]
+            elif ctype == "9th":
+                notes = [degree_pitch(deg), degree_pitch(deg + 2), degree_pitch(deg + 4), degree_pitch(deg + 6), degree_pitch(deg + 8)]
+            elif ctype == "Sus2":
+                notes = [degree_pitch(deg), degree_pitch(deg + 1), degree_pitch(deg + 4)]
+            elif ctype == "Sus4":
+                notes = [degree_pitch(deg), degree_pitch(deg + 3), degree_pitch(deg + 4)]
+            else:  # Power
+                r = degree_pitch(deg)
+                notes = [r, r + 7, r + 12]
+            inv = self.inversion % len(notes)
+            for k in range(inv):
+                notes[k] += 12
+            notes.sort()
+            return [p for p in notes if 0 <= p <= 127]
+
+        def chord_label(notes):
+            if not notes:
+                return "—"
+            base = notes[0]
+            intervals_up = sorted(set((n - base) % 12 for n in notes[1:]))
+            name = NOTE_NAMES[base % 12]
+            if ctype == "Power":
+                return name + "5"
+            if ctype == "Sus2":
+                return name + "sus2"
+            if ctype == "Sus4":
+                return name + "sus4"
+            third = 3 if 3 in intervals_up else (4 if 4 in intervals_up else None)
+            fifth = 6 if 6 in intervals_up and 7 not in intervals_up else (8 if 8 in intervals_up and 7 not in intervals_up else 7)
+            suffix = ""
+            if third == 3 and fifth == 6:
+                suffix = "dim"
+            elif third == 3:
+                suffix = "m"
+            elif third == 4 and fifth == 8:
+                suffix = "aug"
+            if ctype in ("7th", "9th"):
+                if 11 in intervals_up:
+                    suffix += "maj" + ("9" if ctype == "9th" else "7")
+                elif 10 in intervals_up:
+                    suffix += "9" if ctype == "9th" else "7"
+                elif 9 in intervals_up and suffix == "dim":
+                    suffix = "dim7"
+            return name + suffix
+
+        printed_chords = [chord_for_degree(i) for i in range(16)]
+        hid_chords = [printed_chords[(3 - i // 4) * 4 + i % 4] for i in range(16)]
+        labels = [chord_label(ch) for ch in hid_chords]
+        roots = [ch[0] if ch else -1 for ch in hid_chords]
+        lights = ["off" if not ch else "root" if (ch[0] % 12 == root) else "key" for ch in hid_chords]
+        return root, mode, ctype, hid_chords, roots, labels, lights
+
+    def snapshot(self, pages, song):
+        root, mode, ctype, hid_chords, roots, labels, lights = self.compute(song)
+        pages.bind(("Chords", tuple(tuple(c) for c in hid_chords), self.scale, self.chord_type, self.inversion))
+        return dict(
+            mode="Chords",
+            title="Chords · %s %s · %s" % (NOTE_NAMES[root], mode, ctype),
+            generation=pages.generation,
+            notes=roots,
+            chords=hid_chords,
+            pads=labels,
+            lights=lights,
+            softLabels=["Triad", "7th", "9th", "Sus4", "Inv %d" % self.inversion, "Oct %d" % self.octave, "Keys", "Device"],
+            softKeys=[0, 1, 2, 3, 4, 5, 6, 7],
+            footer="D1-4: voicing · D5: inv · Arrows: octave · 4D: root/scale",
+        )
+
+    def apply(self, pages, song, cmd):
+        self.snapshot(pages, song)
+        if cmd.get("generation") != pages.generation:
+            return False
+        step = cmd.get("delta", 0)
+        if type(step) is not int:
+            return False
+        if cmd["action"] == "page.bank":
+            self.octave = max(1, min(7, self.octave + step))
+        elif cmd["action"] == "page.axis":
+            if cmd.get("axis") == "vertical":
+                self.scale = (self.scale + step) % len(SCALE_DEFS)
+            else:
+                self.root_offset = (self.root_offset + step) % 12
+        elif cmd["action"] == "page.soft":
+            i = cmd.get("index")
+            if i == 0:
+                self.chord_type = 0
+            elif i == 1:
+                self.chord_type = 1
+            elif i == 2:
+                self.chord_type = 2
+            elif i == 3:
+                self.chord_type = 4 if self.chord_type != 4 else 3
+            elif i == 4:
+                self.inversion = (self.inversion + 1) % 3
+            elif i == 5:
+                self.octave = 2 if self.octave >= 5 else self.octave + 1
+            elif i == 6:
+                pages.mode = "Keys"
+                pages.pad_mode = "Keys"
+                pages.generation += 1
+            elif i == 7:
+                pages.mode = "Device"
+                pages.generation += 1
+            else:
+                return False
         else:
             return False
         return True

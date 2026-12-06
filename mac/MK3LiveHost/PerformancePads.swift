@@ -24,7 +24,7 @@ final class PerformancePads {
     private var lastReleaseNS = [Int: UInt64]()
     private var hardwareReleased = Set<Int>()
     private var recentStrikes = [Int: (timeNS: UInt64, peak: Int)]()
-    private var deferredNotes: [UInt8]?
+    private var deferredNotes: ([UInt8], [[UInt8]]?)?
     private var velocity = VelocityMode.defaultMode
     private var shifted = false
     private var port: PerformancePort?
@@ -76,14 +76,14 @@ final class PerformancePads {
         }
     }
 
-    func bind(_ notes: [UInt8], deferWhileHeld: Bool) -> Bool {
+    func bind(_ notes: [UInt8], chords: [[UInt8]]? = nil, deferWhileHeld: Bool) -> Bool {
         lock.withLock {
             if deferWhileHeld && (!bank.held.isEmpty || !peaks.isEmpty) {
-                deferredNotes = notes
+                deferredNotes = (notes, chords)
                 return false
             }
             deferredNotes = nil
-            bank.setNotes(notes)
+            bank.setNotes(notes, chords: chords)
             return true
         }
     }
@@ -141,7 +141,7 @@ final class PerformancePads {
                           let started = noteOnNS[pad],
                           nowNS &- started >= aftertouchSettleNS {
                     let level = response.aftertouchValue(pressure: pressure, pad: pad)
-                    if let message = bank.aftertouch(pad, value: level) {
+                    for message in bank.aftertouchAll(pad, value: level) {
                         send(message, source: hardware ? pad : nil)
                     }
                 }
@@ -231,10 +231,11 @@ final class PerformancePads {
             return
         }
         let strength = velocity.velocity(peak: pressure, response: response, pad: pad)
-        switch bank.input(pad, pressure: pressure, shift: shift, velocity: strength, onsetOverride: onsetOverride) {
-        case .midi(let message): send(message, source: hardware ? pad : nil)
-        case let event?: onShortcut?(event, hardware ? pad : nil)
-        case nil: break
+        for event in bank.inputAll(pad, pressure: pressure, shift: shift, velocity: strength, onsetOverride: onsetOverride) {
+            switch event {
+            case .midi(let message): send(message, source: hardware ? pad : nil)
+            case .undo, .redo: onShortcut?(event, hardware ? pad : nil)
+            }
         }
         let after = bank.isSounding(pad)
         if before != after {
@@ -248,8 +249,8 @@ final class PerformancePads {
                 noteOnNS.removeValue(forKey: pad)
                 lastReleaseNS[pad] = nowNS
             }
-            if let notes = deferredNotes, peaks.isEmpty && bank.held.isEmpty {
-                bank.setNotes(notes)
+            if let deferred = deferredNotes, peaks.isEmpty && bank.held.isEmpty {
+                bank.setNotes(deferred.0, chords: deferred.1)
                 deferredNotes = nil
             }
             onEdge?(pad, after)
@@ -272,7 +273,7 @@ final class PerformancePads {
             noteOnNS.removeAll()
             hardwareReleased.removeAll()
             for message in bank.releaseAll(waitForRelease: waitForRelease) { send(message) }
-            if let notes = deferredNotes { bank.setNotes(notes); deferredNotes = nil }
+            if let deferred = deferredNotes { bank.setNotes(deferred.0, chords: deferred.1); deferredNotes = nil }
         }
     }
 }

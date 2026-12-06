@@ -9,19 +9,23 @@ enum PageGuide {
 
     static let pages = [
         Page(name: "Drum", button: "PAD MODE",
-             summary: "Play the armed Drum Rack. The left display shows its pads, the right one the pad you last played."),
+             summary: "Play the armed Drum Rack. Hold MUTE, SOLO, SELECT or ERASE + pad to control individual drums."),
         Page(name: "Mixer", button: "MIXER",
-             summary: "Volume, pan and sends for eight tracks at a time. The top buttons select tracks or toggle Mute, Solo and Arm."),
+             summary: "Eight vertical channel strips with live peak meters, faders, pan and sends. D1–D8 select or toggle Mute, Solo and Arm."),
         Page(name: "Device", button: "PLUG-IN",
-             summary: "Edit the selected device's parameters or Rack macros with the eight knobs."),
+             summary: "Curated Ableton Push banks and 6-page Pigments mapping. D1–D8 jump directly to parameter banks; Push 4D to enter Racks."),
+        Page(name: "Channel", button: "CHANNEL",
+             summary: "Dedicated selected-track strip: Volume, Pan, Sends A–D, Cue and Master on Knobs 1–8 with quick Mute/Solo/Arm."),
         Page(name: "Session", button: "SCENE",
-             summary: "Launch clips from a 4 × 4 block of the Session view. The top buttons launch scenes and stop tracks."),
+             summary: "Launch clips from a 4 × 4 block of the Session view. D1–D4 launch scenes, D5–D8 stop tracks, ERASE + pad deletes clips."),
         Page(name: "Keys", button: "KEYBOARD",
-             summary: "Play melodies with the pads laid out in a key and scale."),
+             summary: "Play melodies in Live’s key and scale. Stays active on pads while you tweak PLUG-IN or MIXER up top."),
+        Page(name: "Chords", button: "CHORDS",
+             summary: "Play diatonic triads, 7ths, 9ths and sus chords locked to Live’s scale. Slide the Touch Strip in NOTES mode to strum."),
         Page(name: "Step", button: "STEP",
-             summary: "Program notes into the selected MIDI clip one step at a time."),
+             summary: "Program notes with per-step velocity bars and live playhead. Knobs 1–4 edit velocity, length, probability and swing."),
         Page(name: "Browser", button: "BROWSER",
-             summary: "Find and preview samples and presets from Places and your User Library, then load them.")
+             summary: "Browse Live Places or all Arturia Pigments NKS presets by Type/Character/Bank with instant audio previews and 1-press loading.")
     ]
 
     static func summary(for mode: String) -> String? {

@@ -4,14 +4,15 @@ import queue
 import time
 
 from .drums import DrumControls, performance_route
-from .pages import Pages
+from .pages import Pages, nudge
 from .listeners import StateListeners
 from . import __version__
 
 
 class Transport:
-    def __init__(self, highlight=None, browser=None, library_config=None):
+    def __init__(self, highlight=None, browser=None, library_config=None, application=None):
         self.pages = Pages(highlight, browser, library_config)
+        self.application = application
         self.session = None
         self.timing = ""
         self.last_id = 0
@@ -25,6 +26,7 @@ class Transport:
         self.reconcile_at = 0
         self.listener_binding = None
         self.track = None
+        self.track_offset = 0
         self.generation = 0
         self.touch = None
         self.touch_deadline = 0
@@ -48,8 +50,12 @@ class Transport:
             self.drums = None
             self.pages.close()
             self.pages.mode = "Drum"
+            self.pages.pad_mode = "Drum"
+            self.pages.locked_device = None
+            self.pages.rack_stack.clear()
             self.session = None
             self.track = None
+            self.track_offset = 0
             self.results.clear()
             self.drum_controls = DrumControls()
 
@@ -61,7 +67,88 @@ class Transport:
         if not same:
             self.end_touch()
             self.track = track
+            self.pages.rack_stack.clear()
             self.generation += 1
+
+    def _visible_tracks(self, song):
+        tracks = getattr(song, "visible_tracks", None)
+        if tracks is None:
+            tracks = getattr(song, "tracks", None)
+        return list(tracks) if tracks else []
+
+    def _track_strip_snapshot(self, song):
+        tracks = self._visible_tracks(song)
+        if not tracks:
+            return []
+        self.track_offset = min(self.track_offset, max(0, len(tracks) - 1) // 8 * 8)
+        selected = song.view.selected_track
+        out = []
+        for t in tracks[self.track_offset:self.track_offset + 8]:
+            out.append(dict(
+                name=str(getattr(t, "name", "") or "")[:24],
+                color=int(getattr(t, "color", 0) or 0),
+                selected=t == selected,
+                mute=bool(getattr(t, "mute", False)),
+                solo=bool(getattr(t, "solo", False)),
+                arm=bool(getattr(t, "arm", False)),
+                canArm=bool(getattr(t, "can_be_armed", False)),
+                isMidi=bool(getattr(t, "has_midi_input", False)),
+            ))
+        return out
+
+    def _select_track_index(self, song, index, auto_arm=False):
+        tracks = self._visible_tracks(song)
+        pos = self.track_offset + index
+        if not (0 <= pos < len(tracks)):
+            return False
+        target = tracks[pos]
+        song.view.selected_track = target
+        if auto_arm and getattr(target, "can_be_armed", False) and getattr(target, "has_midi_input", False):
+            for other in tracks:
+                if getattr(other, "can_be_armed", False) and getattr(other, "has_midi_input", False):
+                    try:
+                        other.arm = (other == target)
+                    except (AttributeError, RuntimeError, TypeError):
+                        pass
+        return True
+
+    def _toggle_track_flag(self, song, field, index=None):
+        tracks = self._visible_tracks(song)
+        if index is not None:
+            pos = self.track_offset + index
+            if not (0 <= pos < len(tracks)):
+                return False
+            target = tracks[pos]
+        else:
+            target = song.view.selected_track
+        if target == getattr(song, "master_track", None):
+            return False
+        if field == "arm" and not getattr(target, "can_be_armed", False):
+            return False
+        try:
+            setattr(target, field, not bool(getattr(target, field, False)))
+            return True
+        except (AttributeError, RuntimeError, TypeError):
+            return False
+
+    def _smart_record(self, song):
+        # Toggle session_record when available; also start recording on an empty armed highlighted slot if stopped.
+        slot = getattr(song.view, "highlighted_clip_slot", None)
+        track = song.view.selected_track
+        if (slot is not None and not getattr(slot, "has_clip", True) and
+                getattr(track, "arm", False) and not getattr(track, "is_frozen", False)):
+            try:
+                slot.fire()
+                return True
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+        if hasattr(song, "session_record"):
+            song.session_record = not bool(song.session_record)
+            return True
+        if hasattr(song, "record_mode"):
+            song.record_mode = not bool(song.record_mode)
+            return True
+        return False
 
     def apply(self, cmd, song):
         action = cmd.get("action")
@@ -74,6 +161,119 @@ class Transport:
         if action == "transport.stop":
             if song.is_playing:
                 song.stop_playing()
+            return True
+        if action == "transport.record":
+            return self._smart_record(song)
+        if action == "transport.capture":
+            fn = getattr(song, "capture_midi", None)
+            if callable(fn):
+                fn()
+                return True
+            return False
+        if action == "transport.restart":
+            if hasattr(song, "current_song_time"):
+                song.current_song_time = float(getattr(song, "loop_start", 0.0) if getattr(song, "loop", False) else 0.0)
+                return True
+            return False
+        if action == "transport.loop":
+            if hasattr(song, "loop"):
+                song.loop = not bool(song.loop)
+                return True
+            return False
+        if action == "transport.metronome":
+            if hasattr(song, "metronome"):
+                song.metronome = not bool(song.metronome)
+                return True
+            return False
+        if action == "transport.auto_arm":
+            if hasattr(song, "session_automation_record"):
+                song.session_automation_record = not bool(song.session_automation_record)
+                return True
+            return False
+        if action == "transport.tempo_nudge":
+            delta = cmd.get("delta", 0)
+            if type(delta) is not int or abs(delta) > 256:
+                return False
+            step = 0.1 if cmd.get("fine") is True else 1.0
+            song.tempo = max(20.0, min(999.0, round(float(song.tempo) + delta * step, 2)))
+            return True
+        if action == "transport.swing_nudge":
+            delta = cmd.get("delta", 0)
+            if type(delta) is not int or abs(delta) > 256 or not hasattr(song, "swing_amount"):
+                return False
+            song.swing_amount = max(0.0, min(1.0, float(song.swing_amount) + delta / 100.0))
+            return True
+        if action == "view.toggle_arranger":
+            if self.application is None:
+                return False
+            view = self.application().view
+            showing_arranger = bool(view.is_view_visible("Arranger"))
+            view.show_view("Session" if showing_arranger else "Arranger")
+            return True
+        if action == "device.lock":
+            return self.pages.toggle_device_lock(song)
+        if action == "clip.duplicate":
+            slot = getattr(song.view, "highlighted_clip_slot", None)
+            if slot is not None and getattr(slot, "has_clip", False):
+                clip = slot.clip
+                if getattr(clip, "is_midi_clip", False) and hasattr(clip, "duplicate_loop"):
+                    clip.duplicate_loop()
+                    return True
+                track = song.view.selected_track
+                if hasattr(track, "duplicate_clip_slot") and slot in list(track.clip_slots):
+                    track.duplicate_clip_slot(list(track.clip_slots).index(slot))
+                    return True
+            return False
+        if action == "clip.quantize":
+            slot = getattr(song.view, "highlighted_clip_slot", None)
+            clip = slot.clip if slot is not None and getattr(slot, "has_clip", False) else None
+            if clip is not None and getattr(clip, "is_midi_clip", False) and hasattr(clip, "quantize"):
+                amount = float(cmd.get("amount", 1.0))
+                clip.quantize(5, max(0.0, min(1.0, amount)))  # 5 = 1/16 note in Live.Clip.GridQuantization
+                return True
+            return False
+        if action == "clip.create":
+            slot = getattr(song.view, "highlighted_clip_slot", None)
+            track = song.view.selected_track
+            if (slot is not None and not getattr(slot, "has_clip", True) and
+                    getattr(track, "has_midi_input", False) and not getattr(track, "is_frozen", False)):
+                bars = max(1, min(16, int(cmd.get("bars", 2))))
+                bar_len = float(getattr(song, "signature_numerator", 4)) * 4.0 / float(getattr(song, "signature_denominator", 4))
+                slot.create_clip(bars * bar_len)
+                return True
+            return False
+        if action == "track.select":
+            index = cmd.get("index")
+            if type(index) is not int:
+                return False
+            return self._select_track_index(song, index, auto_arm=cmd.get("autoArm") is True)
+        if action == "track.bank":
+            delta = cmd.get("delta", 0)
+            if type(delta) is not int:
+                return False
+            self.track_offset = max(0, self.track_offset + 8 * delta)
+            return True
+        if action in ("track.mute", "track.solo", "track.arm"):
+            index = cmd.get("index")
+            if index is not None and type(index) is not int:
+                return False
+            return self._toggle_track_flag(song, action.split(".")[1], index)
+        if action == "browser.load_file":
+            parts = cmd.get("parts")
+            if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
+                return False
+            return self.pages.places.load_user_library_path(parts, song)
+        if action == "perform.set":
+            norm = cmd.get("value")
+            if not isinstance(norm, (int, float)):
+                return False
+            dev = self.pages.device(song)
+            params = self.pages.device_parameters(dev)
+            param = next((p for p in params if p is not None and getattr(p, "is_enabled", True)), None)
+            if param is None:
+                return False
+            clamped = max(0.0, min(1.0, float(norm)))
+            param.value = param.min + clamped * (param.max - param.min)
             return True
         if isinstance(action, str) and action.startswith("drum."):
             return self.drum_controls.apply(cmd, song)
@@ -114,9 +314,7 @@ class Transport:
             return True
         steps = cmd.get("delta")
         if action == "parameter.nudge" and type(steps) is int and abs(steps) <= 1024:
-            value = param.value + steps * (param.max - param.min) / 127
-            param.value = max(param.min, min(param.max, value))
-            return True
+            return nudge(param, steps, cmd.get("fine") is True)
         return False
 
     def tick(self, session, song):
@@ -170,7 +368,8 @@ class Transport:
                           finishNs=time.monotonic_ns(), depth=session.commands.qsize())
             if cmd.get("action") not in ("page.held", "gesture.held"):
                 changed = True
-                if cmd.get("action") in ("page.mode", "edit.drums") or str(cmd.get("action")).startswith("drum."):
+                act = str(cmd.get("action"))
+                if act in ("page.mode", "page.padMode", "edit.drums", "device.lock", "track.select", "track.bank") or act.startswith("drum."):
                     self.listeners.structure()
         now = time.monotonic()
         resync = session.resync.is_set()
@@ -178,6 +377,7 @@ class Transport:
             return
         self.next_state = now + 0.015
         mode = self.pages.mode
+        pad_mode = self.pages.pad_mode
         # Some optional LOM properties have no listeners. Reconcile those at a low rate.
         reconcile = now >= self.reconcile_at
         if reconcile:
@@ -202,7 +402,7 @@ class Transport:
         if not refresh:
             return
         self.listeners.dirty = False
-        if mode == "Keys" and (reconcile or self.listeners.drums_dirty):
+        if (mode in ("Keys", "Chords") or pad_mode in ("Keys", "Chords")) and (reconcile or self.listeners.drums_dirty):
             self.listeners.drums_dirty = False
             try:
                 target, notices = performance_route(song)
@@ -211,7 +411,7 @@ class Transport:
                 self.keys_routing_notice = " · ".join(notices)
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 self.keys_routing_notice = "Pad routing unavailable"
-        if mode in ("Drum", "Step") and (reconcile or self.listeners.drums_dirty or self.drums is None):
+        if (mode in ("Drum", "Step") or pad_mode == "Drum") and mode not in ("Keys", "Chords") and (reconcile or self.listeners.drums_dirty or self.drums is None):
             self.listeners.drums_dirty = False
             try:
                 self.drums = self.drum_controls.snapshot(song)
@@ -227,12 +427,38 @@ class Transport:
             self.pages.bind(("unavailable", self.pages.mode))
             page = dict(mode=self.pages.mode, generation=self.pages.generation,
                         title=self.pages.mode + " unavailable", footer=str(error)[:100])
-        if mode == "Keys":
+        if mode in ("Keys", "Chords"):
             page["routingNotice"] = self.keys_routing_notice
-        state = dict(playing=bool(song.is_playing), tempo=float(song.tempo), selected=str(self.track.name)[:256],
-                     generation=self.generation, volume=self.pages.format_value(volume), drums=self.drums,
-                     page=page, timing=self.timing, scriptVersion=__version__)
-        binding = (self.track, self.pages.generation, self.drum_controls.generation)
+        state = dict(
+            playing=bool(song.is_playing),
+            tempo=float(song.tempo),
+            selected=str(self.track.name)[:256],
+            generation=self.generation,
+            volume=self.pages.format_value(volume),
+            drums=self.drums,
+            page=page,
+            timing=self.timing,
+            scriptVersion=__version__,
+            padMode=pad_mode,
+            padNotes=None,
+            padChords=None,
+            tracks=self._track_strip_snapshot(song),
+            selectedColor=int(getattr(self.track, "color", 0) or 0),
+            metronome=bool(getattr(song, "metronome", False)),
+            autoArm=bool(getattr(song, "session_automation_record", False)),
+            sessionRecord=bool(getattr(song, "session_record", False)),
+            looping=bool(getattr(song, "loop", False)),
+            deviceLocked=self.pages.locked_device is not None,
+        )
+        # Keep pad note/chord maps live when screens show Device/Mixer/Channel/Browser while pads are in Keys/Chords!
+        if pad_mode == "Keys" and mode != "Keys":
+            _, _, k_notes = self.pages.keys.compute(song)
+            state["padNotes"] = k_notes
+        elif pad_mode == "Chords" and mode != "Chords":
+            _, _, _, ch_chords, ch_roots, _, _ = self.pages.chords.compute(song)
+            state["padNotes"] = ch_roots
+            state["padChords"] = ch_chords
+        binding = (self.track, self.pages.generation, self.drum_controls.generation, self.track_offset)
         try:
             binding_same = binding == self.listener_binding
         except (RuntimeError, TypeError):
@@ -257,7 +483,7 @@ class Transport:
             if self.previous is None or resync or not session.incremental:
                 session.reply("snapshot", revision=self.revision, **state)
             else:
-                changes = {key: value for key, value in state.items() if value != self.previous[key]}
+                changes = {key: value for key, value in state.items() if value != self.previous.get(key)}
                 session.reply("delta", base=self.revision-1, revision=self.revision, changes=changes)
             self.previous = state
         if session.incremental and meter and (resync or meter != self.last_meter):

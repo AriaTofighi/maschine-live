@@ -346,6 +346,61 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         if displaysWanted { releasePanels() } else { claim() }
     }
 
+    @objc func toggleAutoArmOnSelect() {
+        controls.autoArmOnSelect.toggle()
+    }
+
+    @objc func openPigmentsBrowser() {
+        guard session != nil else { return }
+        if controls.page?.mode != "Browser" { controls.select("Browser") }
+        controls.pigmentsBrowserActive = true
+    }
+
+    @objc func exportPigmentsLibrary() {
+        let devScript = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("scripts/export-pigments-racks.py")
+        let fallbackScript: URL? = FileManager.default.fileExists(atPath: devScript.path) ? devScript : nil
+        guard let script = Bundle.main.url(forResource: "export-pigments-racks", withExtension: "py") ?? fallbackScript,
+              let template = pigmentsTemplateURL else {
+            let alert = NSAlert()
+            alert.messageText = "Pigments exporter unavailable"
+            alert.informativeText = "Make sure Arturia Pigments and the MK3PigmentsTemplate.adg template are installed."
+            alert.runModal()
+            return
+        }
+        let library = abletonUserLibraryURL
+        let alert = NSAlert()
+        alert.messageText = "Export Pigments Racks to Ableton User Library?"
+        alert.informativeText = "This generates pre-mapped .adg racks (with each preset's custom macro names and 6 knob banks) in \(library.path)/Presets/Instruments/MK3Live Pigments/."
+        alert.addButton(withTitle: "Export All")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        liveStatus.stringValue = "Exporting Pigments racks…"
+        setVisible(liveStatus, true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            proc.arguments = [script.path, "--force", "--template", template.path, "--library", library.path]
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = outPipe
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                let msg = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Done"
+                DispatchQueue.main.async {
+                    self.liveStatus.stringValue = msg.isEmpty ? "Pigments export complete" : msg
+                    self.setVisible(self.liveStatus, true)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.liveStatus.stringValue = "Export failed: \(error.localizedDescription)"
+                    self.setVisible(self.liveStatus, true)
+                }
+            }
+        }
+    }
+
     @objc func choosePage(_ item: NSMenuItem) {
         controls.select(controls.modes[item.tag])
     }
@@ -470,6 +525,10 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
                 .separator()
             ] + pages + [
                 .separator(),
+                item("Auto-Arm on Track Select (A–H)", #selector(toggleAutoArmOnSelect), target: self),
+                item("Browse Pigments Presets", #selector(openPigmentsBrowser), "p", [.command, .shift], target: self),
+                item("Export Pigments Racks to Live Library…", #selector(exportPigmentsLibrary), target: self),
+                .separator(),
                 item("Test Pad", #selector(hitPad), "t", target: self),
                 item("Panic", #selector(panicNotes), ".", target: self),
                 .separator(),
@@ -502,6 +561,10 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
             item.state = padResponse.sensitivity.rawValue == item.tag ? .on : .off
         case #selector(toggleAftertouch):
             item.state = padResponse.aftertouch ? .on : .off
+        case #selector(toggleAutoArmOnSelect):
+            item.state = controls.autoArmOnSelect ? .on : .off
+        case #selector(openPigmentsBrowser):
+            return session != nil && pigments.isAvailable
         default: break
         }
         return true

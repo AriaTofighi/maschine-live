@@ -10,6 +10,8 @@ final class Host: NSObject, NSApplicationDelegate {
     private let hardwarePresence = HardwarePresence()
     var hid: MK3HIDEngine { input.hid }
     let performance = PerformancePads()
+    let noteRepeater = NoteRepeater()
+    let pigments = PigmentsLibrary()
     var bank: PadBank { performance.snapshot }
     let captureSaveStatus = Text.caption()
     lazy var inputTrace = InputTrace { [weak self] result in
@@ -78,9 +80,24 @@ final class Host: NSObject, NSApplicationDelegate {
     private var pendingHardwareEchoes = [(note: UInt8, timeNS: UInt64)]()
     private static let hardwareEchoWindowNS: UInt64 = 300_000_000
     private var selectedTrack = ""
+    private var selectedColor = 0
     private var tempo = 0.0
     var volume = ""
-    var midi: PerformancePort? { didSet { performance.setPort(midi) } }
+    var tracks = [TrackStrip]()
+    var activePadMode = "Drum"
+    var metronome = false
+    var autoArm = false
+    var sessionRecordOn = false
+    var looping = false
+    var deviceLocked = false
+    private var decoupledPadNotes: [Int]?
+    private var decoupledPadChords: [[Int]]?
+    var midi: PerformancePort? {
+        didSet {
+            performance.setPort(midi)
+            noteRepeater.setPort(midi)
+        }
+    }
     let status = NSTextField(labelWithString: "Hardware input is off.")
     let screens = NSTextField(labelWithString: "Displays · off")
     let events = Text.caption("No input yet")
@@ -179,6 +196,16 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.session = id
                 self.livePlaying = false
                 self.selectedTrack = ""
+                self.selectedColor = 0
+                self.tracks = []
+                self.activePadMode = "Drum"
+                self.metronome = false
+                self.autoArm = false
+                self.sessionRecordOn = false
+                self.looping = false
+                self.deviceLocked = false
+                self.decoupledPadNotes = nil
+                self.decoupledPadChords = nil
                 self.nextLayout = nil
                 self.applyLayout()
                 self.bridgeError = nil
@@ -203,7 +230,8 @@ final class Host: NSObject, NSApplicationDelegate {
             server.onMeter = { [weak self] id, generation, levels in
                 guard let self, self.session == id, self.controls.applyMeters(levels, generation: generation),
                       let page = self.controls.page else { return }
-                self.liveFaces = [.controls(page, panel: 0), .controls(page, panel: 1)]
+                let status = self.statusContext()
+                self.liveFaces = [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)]
                 self.refreshPanels(continuous: true)
             }
             server.onError = { [weak self] message in
@@ -214,6 +242,13 @@ final class Host: NSObject, NSApplicationDelegate {
             bridge = server
         } catch { bridgeError = error.localizedDescription }
         buildInterface()
+        pigments.onChange = { [weak self] in
+            self?.updateLiveFaces()
+            self?.updateLEDs()
+        }
+        pigments.onPreviewFile = { [weak self] path in
+            self?.controls.selectWaveformFile(path)
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(previewVisibilityChanged(_:)),
             name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         refreshPanels()
@@ -294,7 +329,11 @@ final class Host: NSObject, NSApplicationDelegate {
                     self.device.turn(.encoder, delta: step, span: 20)
                     self.fromHardware(.encoder) { self.controls.axis(step) }
                 }
-            case .strip(let position): self.inputTrace.record(.strip, 0, position ?? -1)
+            case .strip(let position):
+                self.inputTrace.record(.strip, 0, position ?? -1)
+                self.input.deliverControl(affectsPads: false) {
+                    self.fromHardware(.strip) { self.controls.strip(position) }
+                }
             default: break
             }
         }
@@ -464,10 +503,21 @@ final class Host: NSObject, NSApplicationDelegate {
         timing = state.timing ?? ""
         showVersions(script: state.scriptVersion ?? "0.1")
         selectedTrack = name
+        selectedColor = state.selectedColor ?? selectedColor
         tempo = bpm
+        noteRepeater.setTempo(bpm)
         livePlaying = playing
         volume = state.volume ?? ""
         volumeValue.stringValue = volume
+        if let tracks = state.tracks { self.tracks = tracks }
+        if let pm = state.padMode { self.activePadMode = pm }
+        if let m = state.metronome { self.metronome = m }
+        if let a = state.autoArm { self.autoArm = a }
+        if let r = state.sessionRecord { self.sessionRecordOn = r }
+        if let l = state.looping { self.looping = l }
+        if let d = state.deviceLocked { self.deviceLocked = d }
+        decoupledPadNotes = state.padNotes
+        decoupledPadChords = state.padChords
         nextLayout = state.drums
         if let page = state.page, controls.page != page || controls.waitingForMode { controls.receive(page) }
         applyLayout()
@@ -495,11 +545,22 @@ final class Host: NSObject, NSApplicationDelegate {
     private func applyLayout(currentBank: PadBank? = nil) {
         let activeBank = currentBank ?? bank
         let notes: [UInt8]
-        if controls.page?.mode == "Keys", let keys = controls.page?.notes, keys.count == 16 {
+        var chords: [[UInt8]]? = nil
+        if controls.page?.mode == "Chords", let pageChords = controls.page?.chords, pageChords.count == 16 {
+            chords = pageChords.map { $0.compactMap { (0...127).contains($0) ? UInt8($0) : nil } }
+            notes = chords!.map { $0.first ?? 128 }
+        } else if activePadMode == "Chords", let decChords = decoupledPadChords, decChords.count == 16 {
+            chords = decChords.map { $0.compactMap { (0...127).contains($0) ? UInt8($0) : nil } }
+            notes = chords!.map { $0.first ?? 128 }
+        } else if controls.page?.mode == "Keys", let keys = controls.page?.notes, keys.count == 16 {
             notes = keys.map { (0...127).contains($0) ? UInt8($0) : 128 }
-        } else { notes = nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note) }
-        let rebind = notes != activeBank.notes || nextLayout?.target != layout?.target
-        guard performance.bind(notes, deferWhileHeld: rebind) else { return }
+        } else if activePadMode == "Keys", let keys = decoupledPadNotes, keys.count == 16 {
+            notes = keys.map { (0...127).contains($0) ? UInt8($0) : 128 }
+        } else {
+            notes = nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note)
+        }
+        let rebind = notes != activeBank.notes || chords != activeBank.chords || nextLayout?.target != layout?.target
+        guard performance.bind(notes, chords: chords, deferWhileHeld: rebind) else { return }
         if rebind {
             lastPad = nil
             pendingHardwareEchoes.removeAll()
@@ -526,9 +587,28 @@ final class Host: NSObject, NSApplicationDelegate {
         layout = nextLayout
     }
 
+    func statusContext() -> StatusContext {
+        StatusContext(
+            trackName: selectedTrack,
+            trackColor: selectedColor,
+            padMode: activePadMode,
+            playing: livePlaying,
+            recording: sessionRecordOn || layout?.record == "finish",
+            tempo: tempo,
+            metronome: metronome,
+            autoArm: autoArm,
+            deviceLocked: deviceLocked,
+            masterMode: controls.masterMode.rawValue,
+            stripMode: controls.stripMode.rawValue,
+            noteRepeatLabel: noteRepeater.isEnabled ? noteRepeater.currentRate.label : "",
+            touchedKnobs: controls.touched
+        )
+    }
+
     func updateLiveFaces(continuous: Bool = false) {
         guard session != nil, !selectedTrack.isEmpty else { return }
         var notes = [String]()
+        let status = statusContext()
         if let layout, !layout.target.isEmpty || layout.hasRack {
             let selectedIndex = layout.hasRack
                 ? (lastPad.map(PadBank.printedIndex) ?? layout.pads.firstIndex(where: \.selected))
@@ -546,10 +626,17 @@ final class Host: NSObject, NSApplicationDelegate {
         }
         if let page = controls.page, page.mode != "Drum" {
             if page.mode == "Browser" {
-                liveFaces = [.browser(page, detail: false, waveform: nil), .browser(page, detail: true, waveform: controls.waveform)]
-            } else { liveFaces = [.controls(page, panel: 0), .controls(page, panel: 1)] }
+                if controls.pigmentsBrowserActive {
+                    let card = pigments.browserCard(trackName: selectedTrack)
+                    liveFaces = [.pigmentsBrowser(card, detail: false, waveform: nil, status: status),
+                                 .pigmentsBrowser(card, detail: true, waveform: controls.waveform, status: status)]
+                } else {
+                    liveFaces = [.browser(page, detail: false, waveform: nil, status: status),
+                                 .browser(page, detail: true, waveform: controls.waveform, status: status)]
+                }
+            } else { liveFaces = [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)] }
         }
-        if let page = controls.page, page.mode == "Keys", let notice = page.routingNotice {
+        if let page = controls.page, ["Keys", "Chords"].contains(page.mode), let notice = page.routingNotice {
             if !notice.isEmpty { notes.append(notice) }
         } else {
             if let target = nextLayout?.target, !target.isEmpty && target != selectedTrack { notes.append("Pads play " + target) }
@@ -634,6 +721,8 @@ final class Host: NSObject, NSApplicationDelegate {
 
     @objc func panicNotes() {
         finishDesktopHit()
+        noteRepeater.stopAll()
+        pigments.stopPreview()
         peakingPads.removeAll()
         performance.release(waitForRelease: true)
         applyLayout()
@@ -704,6 +793,47 @@ final class Host: NSObject, NSApplicationDelegate {
         bridge?.command(action, session: session, fields: ["generation": binding, "delta": delta])
     }
 
+    func drumPadAction(_ action: String, note: Int) {
+        guard let binding = layout?.generation else { return }
+        bridge?.command(action, session: session, fields: ["generation": binding, "note": note])
+    }
+
+    var abletonUserLibraryURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Ableton/User Library")
+    }
+
+    var pigmentsTemplateURL: URL? {
+        if let bundled = Bundle.main.url(forResource: "MK3PigmentsTemplate", withExtension: "adg") {
+            return bundled
+        }
+        let dev = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("dist/MK3 Studio Bench Project/MK3 Pigments.adg")
+        return FileManager.default.fileExists(atPath: dev.path) ? dev : nil
+    }
+
+    func loadCurrentPigmentsPreset() {
+        guard let preset = pigments.currentPreset else { return }
+        guard let template = pigmentsTemplateURL else {
+            pigments.status = "Missing Pigments template"
+            updateLiveFaces()
+            return
+        }
+        pigments.stopPreview()
+        pigments.status = "Loading \(preset.name)…"
+        updateLiveFaces()
+        pigments.ensureExportedADG(for: preset, libraryRoot: abletonUserLibraryURL, templateADG: template) { [weak self] parts in
+            guard let self else { return }
+            guard let parts else {
+                self.pigments.status = "Export failed"
+                self.updateLiveFaces()
+                return
+            }
+            self.bridge?.command("browser.load_file", session: self.session, fields: ["parts": parts])
+            self.pigments.status = "Sent \(preset.name) to Live"
+            self.updateLiveFaces()
+        }
+    }
+
     private func sendTransport(playing: Bool) {
         bridge?.transport(playing ? "transport.play" : "transport.stop", session: session)
     }
@@ -772,35 +902,94 @@ final class Host: NSObject, NSApplicationDelegate {
         }
         let mode = controls.page?.mode ?? "Drum"
         for (button, page) in PageControls.modeButtons {
-            lights.setWhiteButton(button, brightness: page == mode ? 63 : 12)
+            let isScreen = page == mode
+            let isPad = page == activePadMode && ["Drum", "Keys", "Chords", "Step", "Session"].contains(page)
+            lights.setWhiteButton(button, brightness: isScreen ? 63 : isPad ? 38 : 12)
         }
         lights.setWhiteButton(.fixedVel, brightness: velocityMode == .fixed ? 63 : 12)
         lights.setWhiteButton(.shift, brightness: shiftHeld ? 63 : 12)
-        for (button, down) in [(MK3Button.select, controls.selectHeld), (.swing, controls.swingHeld), (.erase, controls.eraseHeld)] {
-            lights.setWhiteButton(button, brightness: down ? 63 : mode == "Step" ? 16 : 0)
-        }
+        lights.setWhiteButton(.select, brightness: controls.selectHeld ? 63 : (mode == "Step" ? 16 : 10))
+        lights.setWhiteButton(.erase, brightness: controls.eraseHeld ? 63 : (["Step", "Session", "Drum"].contains(mode) ? 16 : 10))
+        lights.setWhiteButton(.mute, brightness: controls.muteHeld ? 63 : 12)
+        lights.setWhiteButton(.solo, brightness: controls.soloHeld ? 63 : 12)
+        lights.setWhiteButton(.volume, brightness: controls.masterMode == .volume ? 63 : 12)
+        lights.setWhiteButton(.swing, brightness: (controls.swingHeld || controls.masterMode == .swing) ? 63 : 12)
+        lights.setWhiteButton(.tempo, brightness: controls.masterMode == .tempo ? 63 : 12)
+        lights.setWhiteButton(.noteRepeat, brightness: noteRepeater.isEnabled ? 63 : 12)
+        lights.setWhiteButton(.pitch, brightness: controls.stripMode == .pitch ? 63 : 10)
+        lights.setWhiteButton(.mod, brightness: controls.stripMode == .mod ? 63 : 10)
+        lights.setWhiteButton(.performFX, brightness: controls.stripMode == .perform ? 63 : 10)
+        lights.setWhiteButton(.notes, brightness: controls.stripMode == .notes ? 63 : 10)
         if session != nil {
             lights.setWhiteButton(.play, brightness: livePlaying ? 63 : 16)
             lights.setWhiteButton(.stop, brightness: livePlaying ? 16 : 63)
             lights.setWhiteButton(.tap, brightness: 16)
-            let recording = layout?.record == "finish"
+            lights.setWhiteButton(.auto, brightness: autoArm ? 63 : 12)
+            lights.setWhiteButton(.lock, brightness: deviceLocked ? 63 : 12)
+            lights.setWhiteButton(.follow, brightness: metronome ? 63 : 12)
+            lights.setWhiteButton(.restart, brightness: looping ? 42 : 12)
+            lights.setWhiteButton(.arranger, brightness: 14)
+            lights.setWhiteButton(.duplicate, brightness: 14)
+            lights.setWhiteButton(.events, brightness: 14)
+            lights.setWhiteButton(.pattern, brightness: 14)
+            // Group A–H RGB LEDs lit with each Ableton track's color!
+            let groups: [MK3Button] = [.g1, .g2, .g3, .g4, .g5, .g6, .g7, .g8]
+            for (i, button) in groups.enumerated() {
+                if i < tracks.count {
+                    let t = tracks[i]
+                    let color = MK3ColorGroup.drumColor(t.color)
+                    let level: MK3Brightness = t.selected ? .bright : t.mute ? .dimFlash : .dim
+                    lights.setIndexedButton(button, color: color, brightness: level)
+                } else {
+                    lights.setIndexedButton(button, color: .off, brightness: .dim)
+                }
+            }
+            let recording = layout?.record == "finish" || sessionRecordOn
             lights.setWhiteButton(.rec, brightness: controls.recordHeld || recording ? 63 :
-                                  mode == "Session" || layout?.record == "start" ? 20 : 0)
+                                  mode == "Session" || layout?.record == "start" ? 20 : 14)
             let showBank = mode != "Drum" || layout?.hasRack == true
             for button in [MK3Button.arrowLeft, .arrowRight] {
                 lights.setWhiteButton(button, brightness: showBank ? 20 : 0)
             }
-            let soft: [MK3Button] = [.d1,.d2,.d3,.d4,.d5,.d6,.d7,.d8]
+            let soft: [MK3Button] = [.d1, .d2, .d3, .d4, .d5, .d6, .d7, .d8]
             for (i, button) in soft.enumerated() {
+                if noteRepeater.isEnabled {
+                    let active = i == noteRepeater.currentRate.rawValue
+                    lights.setWhiteButton(button, brightness: active ? 63 : (i < NoteRepeater.Rate.allCases.count ? 18 : 0))
+                    continue
+                }
+                if mode == "Browser" && controls.pigmentsBrowserActive {
+                    let active = (i == 5 && pigments.autoPreview) || (i == 7 && pigments.currentPreset != nil)
+                    lights.setWhiteButton(button, brightness: active ? 63 : 24)
+                    continue
+                }
                 let page = controls.page
                 let enabled: Bool
+                let highlighted: Bool
                 switch mode {
-                case "Mixer": enabled = i < (page?.rows?.count ?? 0)
-                case "Session": enabled = i < (page?.scenes?.count ?? 0) || (i >= 4 && i - 4 < (page?.columns?.count ?? 0))
-                case "Browser", "Step": enabled = page?.softKeys?.contains(i) == true
-                default: enabled = false
+                case "Mixer":
+                    enabled = i < (page?.rows?.count ?? 0)
+                    highlighted = i < (page?.rows?.count ?? 0) && page?.rows?[i].selected == true
+                case "Device":
+                    enabled = page?.softKeys?.contains(i) == true
+                    highlighted = (page?.activeBank ?? -1) % 8 == i && enabled
+                case "Channel":
+                    enabled = true
+                    highlighted = false
+                case "Session":
+                    enabled = i < (page?.scenes?.count ?? 0) || (i >= 4 && i - 4 < (page?.columns?.count ?? 0))
+                    highlighted = false
+                case "Keys", "Chords", "Step":
+                    enabled = page?.softKeys?.contains(i) == true
+                    highlighted = page?.activeBank == i
+                case "Browser":
+                    enabled = page?.softKeys?.contains(i) == true || (i == 1 && pigments.isAvailable)
+                    highlighted = false
+                default:
+                    enabled = false
+                    highlighted = false
                 }
-                lights.setWhiteButton(button, brightness: enabled ? 32 : 0)
+                lights.setWhiteButton(button, brightness: highlighted ? 63 : enabled ? 28 : 0)
             }
         }
         return lights

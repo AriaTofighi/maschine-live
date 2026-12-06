@@ -4,14 +4,16 @@ public enum PadEvent: Equatable {
     case redo
 }
 
-/// Pressure hysteresis is independent for each pad. Each press owns its original MIDI note.
+/// Pressure hysteresis is independent for each pad. Each press owns its original MIDI note(s)
+/// (single note for Drum/Keys, or multi-note chord for Chords mode), reference-counted across pads.
 public struct PadBank {
     public private(set) var press: Int
     public private(set) var release: Int
     private var perPadPress: [Int]?
     private var perPadRelease: [Int]?
     public private(set) var notes = (0..<16).map(PadBank.note)
-    private var sounding = [Int: UInt8]()
+    public private(set) var chords: [[UInt8]]?
+    private var sounding = [Int: [UInt8]]()
     private var lastAftertouch = [Int: UInt8]()
     private var consumed = Set<Int>()
     public var held: Set<Int> { Set(sounding.keys) }
@@ -55,44 +57,78 @@ public struct PadBank {
 
     public func isDown(_ pad: Int) -> Bool { sounding[pad] != nil || consumed.contains(pad) }
 
-    public mutating func suppressUntilRelease(_ pads: [Int]) { consumed.formUnion(pads) }
+    public func soundingPitches(for pad: Int) -> [UInt8] { sounding[pad] ?? [] }
 
-    public mutating func setNotes(_ next: [UInt8]) {
-        precondition(next.count == 16 && next.allSatisfy { $0 <= 128 })
-        notes = next
+    public var activePitches: [UInt8] {
+        Array(Set(sounding.values.flatMap { $0 })).sorted()
     }
 
-    public mutating func input(_ pad: Int, pressure: Int, shift: Bool, velocity: UInt8 = 100,
-                               onsetOverride: Bool = false) -> PadEvent? {
-        guard notes.indices.contains(pad), (0...4095).contains(pressure) else { return nil }
+    public mutating func suppressUntilRelease(_ pads: [Int]) { consumed.formUnion(pads) }
+
+    public mutating func setNotes(_ next: [UInt8], chords nextChords: [[UInt8]]? = nil) {
+        precondition(next.count == 16 && next.allSatisfy { $0 <= 128 })
+        notes = next
+        chords = nextChords?.count == 16 ? nextChords : nil
+    }
+
+    private func isPitchHeldElsewhere(_ pitch: UInt8) -> Bool {
+        sounding.values.contains { $0.contains(pitch) }
+    }
+
+    public mutating func inputAll(_ pad: Int, pressure: Int, shift: Bool, velocity: UInt8 = 100,
+                                  onsetOverride: Bool = false) -> [PadEvent] {
+        guard notes.indices.contains(pad), (0...4095).contains(pressure) else { return [] }
         let releaseLimit = releaseThreshold(for: pad)
         if !onsetOverride && pressure <= releaseLimit {
             consumed.remove(pad)
             lastAftertouch.removeValue(forKey: pad)
-            guard let pitch = sounding.removeValue(forKey: pad),
-                  !sounding.values.contains(pitch) else { return nil }
-            return .midi([0x80, pitch, 0])
+            guard let pitches = sounding.removeValue(forKey: pad) else { return [] }
+            return pitches.compactMap { pitch in
+                isPitchHeldElsewhere(pitch) ? nil : .midi([0x80, pitch, 0])
+            }
         }
         let pressLimit = pressThreshold(for: pad)
-        guard (onsetOverride || pressure >= pressLimit), sounding[pad] == nil, !consumed.contains(pad) else { return nil }
+        guard (onsetOverride || pressure >= pressLimit), sounding[pad] == nil, !consumed.contains(pad) else { return [] }
         if shift && (pad == 12 || pad == 13) {
             consumed.insert(pad)
-            return pad == 12 ? .undo : .redo
+            return [pad == 12 ? .undo : .redo]
         }
-        let pitch = notes[pad]
-        guard pitch < 128 else { consumed.insert(pad); return nil }
-        let alreadyPlaying = sounding.values.contains(pitch)
-        sounding[pad] = pitch
-        return alreadyPlaying ? nil : .midi([0x90, pitch, max(1, min(127, velocity))])
+        let targetPitches: [UInt8]
+        if let chords, !chords[pad].isEmpty {
+            targetPitches = chords[pad].filter { $0 < 128 }
+        } else {
+            let pitch = notes[pad]
+            targetPitches = pitch < 128 ? [pitch] : []
+        }
+        guard !targetPitches.isEmpty else { consumed.insert(pad); return [] }
+        let vel = max(1, min(127, velocity))
+        var events = [PadEvent]()
+        for pitch in targetPitches {
+            if !isPitchHeldElsewhere(pitch) {
+                events.append(.midi([0x90, pitch, vel]))
+            }
+        }
+        sounding[pad] = targetPitches
+        return events
+    }
+
+    /// Single-event wrapper preserving compatibility with single-note callers and tests.
+    public mutating func input(_ pad: Int, pressure: Int, shift: Bool, velocity: UInt8 = 100,
+                               onsetOverride: Bool = false) -> PadEvent? {
+        inputAll(pad, pressure: pressure, shift: shift, velocity: velocity, onsetOverride: onsetOverride).first
     }
 
     /// Emits Polyphonic Key Pressure (`0xA0`) for a sounding pad when its 7-bit pressure changes.
-    public mutating func aftertouch(_ pad: Int, value: UInt8) -> [UInt8]? {
-        guard let pitch = sounding[pad] else { return nil }
+    public mutating func aftertouchAll(_ pad: Int, value: UInt8) -> [[UInt8]] {
+        guard let pitches = sounding[pad], !pitches.isEmpty else { return [] }
         let clamped = min(127, value)
-        guard lastAftertouch[pad] != clamped else { return nil }
+        guard lastAftertouch[pad] != clamped else { return [] }
         lastAftertouch[pad] = clamped
-        return [0xA0, pitch, clamped]
+        return pitches.map { [0xA0, $0, clamped] }
+    }
+
+    public mutating func aftertouch(_ pad: Int, value: UInt8) -> [UInt8]? {
+        aftertouchAll(pad, value: value).first
     }
 
     public mutating func sample(_ pad: Int, pressure: Int) -> [UInt8]? {
@@ -101,7 +137,7 @@ public struct PadBank {
     }
 
     public mutating func releaseAll(waitForRelease: Bool = false) -> [[UInt8]] {
-        let pitches = Set(sounding.values)
+        let pitches = Set(sounding.values.flatMap { $0 })
         if waitForRelease { consumed.formUnion(sounding.keys) } else { consumed.removeAll() }
         sounding.removeAll()
         lastAftertouch.removeAll()

@@ -56,5 +56,14 @@ public final class PerformancePort {
         }
     }
 
+    public func sendCC(_ cc: UInt8, value: UInt8, channel: UInt8 = 0) throws {
+        try send([0xB0 | (channel & 0x0F), cc & 0x7F, value & 0x7F])
+    }
+
+    public func sendPitchBend(_ value14: Int, channel: UInt8 = 0) throws {
+        let clamped = max(0, min(16383, value14))
+        try send([0xE0 | (channel & 0x0F), UInt8(clamped & 0x7F), UInt8((clamped >> 7) & 0x7F)])
+    }
+
     deinit { if client != 0 { MIDIClientDispose(client) } }
 }

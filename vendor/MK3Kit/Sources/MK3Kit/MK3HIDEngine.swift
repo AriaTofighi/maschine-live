@@ -29,6 +29,10 @@ public final class MK3HIDEngine {
     public var onPadSample: ((Int, Int) -> Void)? {
         didSet { parser.onPadSample = onPadSample }
     }
+    /// Optional raw pad samples including the hardware event-type flag nibble `(pad, pressure, flags)`.
+    public var onPadRawSample: ((Int, Int, Int) -> Void)? {
+        didSet { parser.onPadRawSample = onPadRawSample }
+    }
     public var onKnobDelta: ((Int, Int, Int) -> Void)?
     public var onEvent: ((MK3Event) -> Void)?
     public var onConnected: ((Bool) -> Void)?
@@ -179,6 +183,7 @@ public final class MK3HIDEngine {
         }
         parser = MK3InputParser()
         parser.onPadSample = onPadSample
+        parser.onPadRawSample = onPadRawSample
         parser.onKnobDelta = { [weak self] index, delta, span in
             self?.knobTurns.append((index, delta, span))
         }

@@ -76,3 +76,11 @@ class StepTests(unittest.TestCase):
         self.assertFalse(self.pages.apply(dict(action="page.padDown", generation=old, index=12), self.song))
         self.track.is_frozen = True
         self.assertFalse(self.cmd("padDown", index=12))
+
+    def test_step_uses_pad_velocity_with_clamping(self):
+        self.cmd("padDown", index=12, velocity=47)
+        self.assertEqual(self.clip.notes[0].velocity, 47)
+        self.cmd("padDown", index=13, velocity=200)
+        self.assertEqual(self.clip.notes[1].velocity, 127)
+        self.cmd("padDown", index=14, velocity="bad")
+        self.assertEqual(self.clip.notes[2].velocity, 100)

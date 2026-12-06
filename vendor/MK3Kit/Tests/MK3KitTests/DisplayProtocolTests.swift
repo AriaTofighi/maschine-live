@@ -85,4 +85,26 @@ final class DisplayProtocolTests: XCTestCase {
         XCTAssertEqual(px[0], 0x1F)
         XCTAssertEqual(px[1], 0x00)
     }
+
+    func testPartialRowConversionAndReusedTransferBuffer() throws {
+        let canvas = MK3DisplayProtocol.makeCanvas()
+        canvas.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 480, height: 272))
+        var pixels = MK3DisplayProtocol.rgb565(from: canvas)
+        let before = pixels
+        canvas.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        // CoreGraphics y=220..<272 corresponds to top-down bitmap rows 0..<52.
+        canvas.fill(CGRect(x: 10, y: 220, width: 100, height: 52))
+        MK3DisplayProtocol.rgb565(from: canvas, rows: 0..<52, into: &pixels)
+        XCTAssertEqual(pixels, MK3DisplayProtocol.rgb565(from: canvas))
+        let region = try XCTUnwrap(MK3DisplayProtocol.changedRegion(previous: before, pixels: pixels, rows: 0..<52))
+        XCTAssertEqual(region.x, 10..<110)
+        XCTAssertEqual(region.y, 0..<52)
+        let scratch = NSMutableData(capacity: 28 + MK3DisplayProtocol.payloadBytes)!
+        MK3DisplayProtocol.writeTransfer(display: 1, pixels565: pixels, x: region.x, y: region.y, into: scratch)
+        XCTAssertEqual(scratch as Data, MK3DisplayProtocol.transfer(display: 1, pixels565: pixels, x: region.x, y: region.y))
+        // Reuse the same buffer for a smaller transfer and confirm length and bytes match.
+        MK3DisplayProtocol.writeTransfer(display: 0, pixels565: pixels, x: 0..<4, y: 0..<2, into: scratch)
+        XCTAssertEqual(scratch as Data, MK3DisplayProtocol.transfer(display: 0, pixels565: pixels, x: 0..<4, y: 0..<2))
+    }
 }

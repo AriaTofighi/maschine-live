@@ -1,4 +1,5 @@
 import MK3Kit
+import PadKit
 import PanelKit
 import XCTest
 
@@ -53,5 +54,61 @@ final class PanelTests: XCTestCase {
         let right = try pixels(.transport(playing: true, volume: "-6 dB"))
         XCTAssertFalse(try right == pixels(.transport(playing: false, volume: "-6 dB")))
         XCTAssertFalse(try right == pixels(.transport(playing: true, volume: "-3 dB")))
+    }
+
+    func testRetainedDrumDetailRenderingMatchesFullRedraw() throws {
+        func makePad(note: Int, name: String, occupied: Bool, selected: Bool, color: Int) throws -> DrumLayout.Pad {
+            let json: [String: Any] = ["note": note, "name": name, "occupied": occupied,
+                                       "selected": selected, "muted": false, "solo": false, "color": color]
+            return try JSONDecoder().decode(DrumLayout.Pad.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let kick = try makePad(note: 36, name: "gyp Kick 808", occupied: true, selected: true, color: 0xFF4400)
+        let snare = try makePad(note: 38, name: "Snare Rim", occupied: true, selected: false, color: 0x00AAFF)
+        let empty = try makePad(note: 40, name: "", occupied: false, selected: false, color: 0)
+        let first = PanelFace.drumDetail(pad: kick, editTrack: "Drums", tempo: 124.5, playing: true, volume: "-2.0 dB", recordTarget: "Session Record · Drums · Scene 1")
+        let second = PanelFace.drumDetail(pad: snare, editTrack: "Drums", tempo: 124.5, playing: true, volume: "-2.0 dB", recordTarget: "Session Record · Drums · Scene 1")
+        let third = PanelFace.drumDetail(pad: empty, editTrack: "Drums", tempo: 124.5, playing: true, volume: "-2.0 dB", recordTarget: "Session Record · Drums · Scene 1")
+
+        let canvas = MK3DisplayProtocol.makeCanvas(antialias: true)
+        var pixels = [UInt8](repeating: 0, count: MK3DisplayProtocol.payloadBytes)
+        let fullRows = first.renderDirtyRows(into: canvas, replacing: nil)
+        XCTAssertEqual(fullRows, 0..<MK3DisplayProtocol.height)
+        MK3DisplayProtocol.rgb565(from: canvas, rows: fullRows, into: &pixels)
+
+        let dirty2 = second.renderDirtyRows(into: canvas, replacing: first)
+        XCTAssertLessThan(dirty2.upperBound, MK3DisplayProtocol.height)
+        MK3DisplayProtocol.rgb565(from: canvas, rows: dirty2, into: &pixels)
+        XCTAssertEqual(pixels, MK3DisplayProtocol.rgb565(from: second.render()))
+
+        let dirty3 = third.renderDirtyRows(into: canvas, replacing: second)
+        XCTAssertLessThan(dirty3.upperBound, MK3DisplayProtocol.height)
+        MK3DisplayProtocol.rgb565(from: canvas, rows: dirty3, into: &pixels)
+        XCTAssertEqual(pixels, MK3DisplayProtocol.rgb565(from: third.render()))
+    }
+
+    func testSessionGridChangeOnlyRedrawsAffectedPanel() throws {
+        let basePads = (0..<16).map { "Clip \($0)" }
+        let baseLights = Array(repeating: "clip", count: 16)
+        let baseCols = ["T1", "T2", "T3", "T4"]
+        func makePage(pads: [String], lights: [String], columns: [String]) throws -> ControlPage {
+            let payload: [String: Any] = [
+                "mode": "Session", "generation": 1, "title": "Session",
+                "pads": pads, "lights": lights, "columns": columns,
+                "footer": "1–4: launch scene · 5–8: stop track"
+            ]
+            return try JSONDecoder().decode(ControlPage.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let initial = try makePage(pads: basePads, lights: baseLights, columns: baseCols)
+        var leftLights = baseLights
+        leftLights[4] = "playing" // row 1, col 0 -> left panel only
+        let leftChanged = try makePage(pads: basePads, lights: leftLights, columns: baseCols)
+        XCTAssertFalse(PanelFace.controls(leftChanged, panel: 0).rendersSame(as: .controls(initial, panel: 0)))
+        XCTAssertTrue(PanelFace.controls(leftChanged, panel: 1).rendersSame(as: .controls(initial, panel: 1)))
+
+        var rightCols = baseCols
+        rightCols[3] = "Synth" // col 3 -> right panel only
+        let rightChanged = try makePage(pads: basePads, lights: baseLights, columns: rightCols)
+        XCTAssertTrue(PanelFace.controls(rightChanged, panel: 0).rendersSame(as: .controls(initial, panel: 0)))
+        XCTAssertFalse(PanelFace.controls(rightChanged, panel: 1).rendersSame(as: .controls(initial, panel: 1)))
     }
 }

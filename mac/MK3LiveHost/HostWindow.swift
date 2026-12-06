@@ -1,5 +1,6 @@
 import AppKit
 import MK3Kit
+import PadKit
 
 extension NSToolbarItem.Identifier {
     static let transport = NSToolbarItem.Identifier("transport")
@@ -42,7 +43,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         NSApp.mainMenu = mainMenu()
         controls.prepare()
 
-        velocityChoice.addItems(withTitles: ["Fixed", "First Contact", "Peak · 2 ms", "Peak · 4 ms"])
+        velocityChoice.addItems(withTitles: VelocityMode.allCases.map(\.title))
         velocityChoice.selectItem(at: velocityMode.rawValue)
         velocityChoice.target = self
         velocityChoice.action = #selector(changeVelocity)
@@ -285,10 +286,12 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         if let benchWindow { benchWindow.makeKeyAndOrderFront(nil); return }
         panelMode.controlSize = .regular
         frameRate.controlSize = .regular
+        let regionToggle = NSButton(checkboxWithTitle: "Use region writes", target: self, action: #selector(toggleRegionWrites(_:)))
+        regionToggle.state = panels.isRegionWritesEnabled ? .on : .off
         let display = Card("Display test", rows: [
             Controls.row("Panels", [panelMode]),
             Controls.row("Frame rate", [frameRate]),
-            NSButton(checkboxWithTitle: "Use region writes", target: self, action: #selector(toggleRegionWrites(_:))),
+            regionToggle,
             Controls.hstack([Controls.push("Send Frame", target: self, action: #selector(drawTest)),
                              Controls.push("Measure 5 s", target: self, action: #selector(startBenchmark))]),
             rate
@@ -308,6 +311,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         let bench = Host.makeWindow(title: "Diagnostics", content: column, utility: true)
         bench.makeKeyAndOrderFront(nil)
         benchWindow = bench
+        inputTrace.setObserveLatest(true)
     }
 
     // MARK: Menus
@@ -344,6 +348,28 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         if fullGuideURL != nil { helpItems.append(item("Full Guide", #selector(openFullGuide), target: self)) }
         let helpMenu = menu("Help", helpItems)
         NSApp.helpMenu = helpMenu.submenu
+        let velocityItems = VelocityMode.allCases.map { mode -> NSMenuItem in
+            let entry = item(mode.title, #selector(chooseVelocityMode(_:)), target: self)
+            entry.tag = mode.rawValue
+            return entry
+        }
+        let curveItems = VelocityCurve.allCases.map { curve -> NSMenuItem in
+            let entry = item(curve.title, #selector(chooseVelocityCurve(_:)), target: self)
+            entry.tag = curve.rawValue
+            return entry
+        }
+        let sensitivityItems = PadSensitivity.allCases.map { level -> NSMenuItem in
+            let entry = item(level.title, #selector(choosePadSensitivity(_:)), target: self)
+            entry.tag = level.rawValue
+            return entry
+        }
+        let padsMenu = menu("Pads", [
+            menu("Velocity", velocityItems),
+            menu("Curve", curveItems),
+            menu("Sensitivity", sensitivityItems),
+            .separator(),
+            item("Polyphonic Aftertouch", #selector(toggleAftertouch), target: self)
+        ])
         let root = NSMenu()
         [
             menu("Maschine Live", [
@@ -370,6 +396,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
                 item("Test Pad", #selector(hitPad), "t", target: self),
                 item("Panic", #selector(panicNotes), ".", target: self)
             ]),
+            padsMenu,
             windowMenu,
             helpMenu
         ].forEach(root.addItem)
@@ -384,6 +411,14 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         case #selector(choosePage(_:)):
             item.state = controls.chooser.selectedSegment == item.tag ? .on : .off
             return session != nil
+        case #selector(chooseVelocityMode(_:)):
+            item.state = velocityMode.rawValue == item.tag ? .on : .off
+        case #selector(chooseVelocityCurve(_:)):
+            item.state = padResponse.curve.rawValue == item.tag ? .on : .off
+        case #selector(choosePadSensitivity(_:)):
+            item.state = padResponse.sensitivity.rawValue == item.tag ? .on : .off
+        case #selector(toggleAftertouch):
+            item.state = padResponse.aftertouch ? .on : .off
         default: break
         }
         return true

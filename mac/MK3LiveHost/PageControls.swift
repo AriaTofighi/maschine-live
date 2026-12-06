@@ -204,24 +204,29 @@ final class PageControls: NSObject {
     }
 
     func pad(_ index: Int, pressure: Int, hardware: Bool = false) -> Bool {
-        if pressure <= host.bank.release && controlPads.remove(index) != nil {
+        let bank = host.bank
+        if pressure <= bank.releaseThreshold(for: index) && controlPads.remove(index) != nil {
             host.schedulePadFeedback()
             send("padUp", ["index": index])
             return true
         }
         if controlPads.contains(index) { return true }
-        if host.shiftHeld && (index == 12 || index == 13) && !host.bank.isDown(index) {
+        if host.shiftHeld && (index == 12 || index == 13) && !bank.isDown(index) {
             return false   // PadBank owns both edges of the Undo/Redo chord.
         }
         guard pendingMode != nil || ["Session", "Step"].contains(page?.mode ?? "") else { return false }
-        if host.bank.isDown(index) {
-            if pressure <= host.bank.release { host.performance.sample(index, pressure: 0, hardware: hardware) }
-        } else if pressure >= host.bank.press {
+        if bank.isDown(index) {
+            if pressure <= bank.releaseThreshold(for: index) { host.performance.sample(index, pressure: 0, hardware: hardware) }
+        } else if pressure >= bank.pressThreshold(for: index) {
             controlPads.insert(index)
             host.schedulePadFeedback()
             if page?.mode == "Step" && selectHeld {
-                send("pitch", ["index": Int(host.bank.notes[index])])
-            } else { send("padDown", ["index": index, "fine": host.shiftHeld, "record": recordHeld, "erase": eraseHeld]) }
+                send("pitch", ["index": Int(bank.notes[index])])
+            } else {
+                let vel = Int(host.velocityMode.velocity(peak: pressure, response: host.padResponse, pad: index))
+                send("padDown", ["index": index, "fine": host.shiftHeld, "record": recordHeld,
+                                 "erase": eraseHeld, "velocity": vel])
+            }
         }
         return true
     }

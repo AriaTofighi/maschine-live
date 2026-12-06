@@ -70,10 +70,13 @@ public final class MK3DisplayEngine {
     private var pipe: IOUSBHostPipe?
     private var lastSent: [Int: [UInt8]] = [:]
     private var fullPackets: [Int: NSMutableData] = [:]
-    private var regionWrites = false
+    private var regionPackets: [Int: NSMutableData] = [:]
+    private var regionWrites = true
+    public private(set) var isRegionWritesEnabled = true
 
     /// Enables pair-aligned partial transfers after checking placement on the attached hardware.
     public func setRegionWrites(_ enabled: Bool) {
+        isRegionWritesEnabled = enabled
         queue.async {
             self.regionWrites = enabled
             self.clearCache()
@@ -83,9 +86,14 @@ public final class MK3DisplayEngine {
     private var retryScheduled = false
 
     // Pending frames: only the latest frame per display is kept, protected by pendingLock
-    // (send can be called from any thread).
+    // (send can be called from any thread). If multiple frames coalesce while USB is busy,
+    // dirtyRows is merged so no changed scanline is missed.
+    private struct PendingFrame {
+        var pixels: [UInt8]
+        var dirtyRows: Range<Int>?
+    }
     private let pendingLock = NSLock()
-    private var pending: [Int: [UInt8]] = [:]
+    private var pending: [Int: PendingFrame] = [:]
 
     public init() {}
 
@@ -139,7 +147,7 @@ public final class MK3DisplayEngine {
     /// `MK3DisplayProtocol.payloadBytes` bytes. Frames are silently dropped when the interface is
     /// not claimed, skipped when identical to the previous frame, and only the latest frame is
     /// kept under high-frequency calls.
-    public func send(display: Int, pixels565: [UInt8]) {
+    public func send(display: Int, pixels565: [UInt8], dirtyRows: Range<Int>? = nil) {
         guard display == 0 || display == 1 else {
             assertionFailure("MK3DisplayEngine: display 只能是 0(左)或 1(右)")
             return
@@ -148,8 +156,19 @@ public final class MK3DisplayEngine {
             assertionFailure("MK3DisplayEngine: 像素数据必须为 \(MK3DisplayProtocol.payloadBytes) 字节")
             return
         }
-        let needsWorker = pendingLock.withLock {
-            pending.updateValue(pixels565, forKey: display) == nil
+        let needsWorker = pendingLock.withLock { () -> Bool in
+            let mergedRows: Range<Int>?
+            if let existing = pending[display] {
+                if let a = existing.dirtyRows, let b = dirtyRows {
+                    mergedRows = min(a.lowerBound, b.lowerBound)..<max(a.upperBound, b.upperBound)
+                } else {
+                    mergedRows = nil
+                }
+                pending[display] = PendingFrame(pixels: pixels565, dirtyRows: mergedRows)
+                return false
+            }
+            pending[display] = PendingFrame(pixels: pixels565, dirtyRows: dirtyRows)
+            return true
         }
         guard needsWorker else { return }
         queue.async { [weak self] in
@@ -157,7 +176,7 @@ public final class MK3DisplayEngine {
             guard let frame = self.pendingLock.withLock({ self.pending.removeValue(forKey: display) }) else {
                 return   // already taken by a newer frame
             }
-            self.transmit(display: display, pixels565: frame)
+            self.transmit(display: display, pixels565: frame.pixels, dirtyRows: frame.dirtyRows)
         }
     }
 
@@ -237,6 +256,45 @@ public final class MK3DisplayEngine {
     private func clearCache() {
         lastSent.removeAll()
         fullPackets.removeAll()
+        regionPackets.removeAll()
+    }
+
+    private func scratchRegionPacket(display: Int) -> NSMutableData {
+        if let existing = regionPackets[display] { return existing }
+        let fresh = NSMutableData(capacity: 28 + MK3DisplayProtocol.payloadBytes) ?? NSMutableData()
+        regionPackets[display] = fresh
+        return fresh
+    }
+
+    private func updateLastSent(display: Int, pixels: [UInt8], region: (x: Range<Int>, y: Range<Int>)?) {
+        guard lastSent[display] != nil, let region else {
+            // Allocate an owned copy so we do not retain the caller's array buffer (preventing COW).
+            var owned = [UInt8](repeating: 0, count: MK3DisplayProtocol.payloadBytes)
+            pixels.withUnsafeBytes { src in
+                owned.withUnsafeMutableBytes { dst in
+                    _ = memcpy(dst.baseAddress!, src.baseAddress!, src.count)
+                }
+            }
+            lastSent[display] = owned
+            return
+        }
+        let width = MK3DisplayProtocol.width
+        pixels.withUnsafeBytes { src in
+            lastSent[display]?.withUnsafeMutableBytes { dst in
+                let srcPtr = src.baseAddress!
+                let dstPtr = dst.baseAddress!
+                if region.x.count == width {
+                    let offset = region.y.lowerBound * width * 2
+                    memcpy(dstPtr + offset, srcPtr + offset, region.y.count * width * 2)
+                } else {
+                    let rowBytes = region.x.count * 2
+                    for row in region.y {
+                        let offset = (row * width + region.x.lowerBound) * 2
+                        memcpy(dstPtr + offset, srcPtr + offset, rowBytes)
+                    }
+                }
+            }
+        }
     }
 
     private func fullPacket(display: Int, pixels: [UInt8]) -> NSMutableData? {
@@ -253,23 +311,30 @@ public final class MK3DisplayEngine {
         return packet
     }
 
-    private func transmit(display: Int, pixels565: [UInt8]) {
+    private func transmit(display: Int, pixels565: [UInt8], dirtyRows: Range<Int>?) {
         guard let pipe else { return }
         let packet: NSMutableData
+        var sentRegion: (x: Range<Int>, y: Range<Int>)?
         if !regionWrites {
             guard let full = fullPacket(display: display, pixels: pixels565) else { return }
             packet = full
         } else if let previous = lastSent[display] {
-            guard let region = MK3DisplayProtocol.changedRegion(previous: previous, pixels: pixels565) else { return }
-            packet = NSMutableData(data: MK3DisplayProtocol.transfer(display: display, pixels565: pixels565, x: region.x, y: region.y))
+            guard let region = MK3DisplayProtocol.changedRegion(previous: previous, pixels: pixels565, rows: dirtyRows) else { return }
+            sentRegion = region
+            let scratch = scratchRegionPacket(display: display)
+            MK3DisplayProtocol.writeTransfer(display: display, pixels565: pixels565, x: region.x, y: region.y, into: scratch)
+            packet = scratch
         } else {
-            packet = NSMutableData(data: MK3DisplayProtocol.fullFrameTransfer(display: display, pixels565: pixels565))
+            let scratch = scratchRegionPacket(display: display)
+            MK3DisplayProtocol.writeTransfer(display: display, pixels565: pixels565,
+                                             x: 0..<MK3DisplayProtocol.width, y: 0..<MK3DisplayProtocol.height, into: scratch)
+            packet = scratch
         }
         do {
             var written = 0
             try pipe.__sendIORequest(with: packet, bytesTransferred: &written, completionTimeout: 3.0)
             guard written == packet.length else { throw CocoaError(.fileWriteUnknown) }
-            if regionWrites { lastSent[display] = pixels565 }
+            if regionWrites { updateLastSent(display: display, pixels: pixels565, region: sentRegion) }
             let completed = DispatchTime.now().uptimeNanoseconds
             DispatchQueue.main.async { self.onFrameWritten?(display, completed) }
         } catch {

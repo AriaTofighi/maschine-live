@@ -58,7 +58,10 @@ final class Host: NSObject, NSApplicationDelegate {
     let versionFooter = Text.label("", size: 11, color: Theme.tertiaryText)
     lazy var captureButton = Controls.push("Start Capture", target: self, action: #selector(toggleCapture))
     var benchWindow: NSWindow?
-    var velocityMode = VelocityMode.fixed
+    private(set) var velocityMode = VelocityMode.defaultMode
+    private var lastDynamicVelocity = VelocityMode.defaultMode
+    private(set) var padResponse = PadResponse.default
+    private var peakingPads = Set<Int>()
     lazy var controls = PageControls(host: self)
     var shiftHeld = false { didSet { performance.setShift(shiftHeld) } }
     private var nextLayout: DrumLayout?
@@ -95,14 +98,17 @@ final class Host: NSObject, NSApplicationDelegate {
     @objc private func useReference() { drumCommand("drum.reference") }
     lazy var nextBank = Controls.symbol("chevron.right", title: "Next bank", target: self, action: #selector(bankUp), size: .regular)
     lazy var panicButton = Controls.push("Panic", target: self, action: #selector(panicNotes))
-    private let ledQueue = DispatchQueue(label: "mk3live.led")
-    private let renderQueue = DispatchQueue(label: "mk3live.render")
+    private let recordStartImage = NSImage(systemSymbolName: "record.circle", accessibilityDescription: "Session Record")
+    private let recordStopImage = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "Finish Recording")
+    private let ledQueue = DispatchQueue(label: "mk3live.led", qos: .userInteractive)
+    private let renderQueue = DispatchQueue(label: "mk3live.render", qos: .userInitiated)
     let previews = [DisplayPreview(label: "Left display"), DisplayPreview(label: "Right display")]
     var liveFaces: [PanelFace] = [.waiting("Waiting for Live"), .waiting("Waiting for Live")]
     var wantedFaces: [PanelFace] = []
     var submittedFaces: [PanelFace?] = [nil, nil]
     private lazy var canvases = (0..<2).map { _ in MK3DisplayProtocol.makeCanvas(antialias: true) }
     private var pixels = (0..<2).map { _ in [UInt8](repeating: 0, count: MK3DisplayProtocol.payloadBytes) }
+    private var pixelsValid = [false, false] // renderQueue only
     private var nextRender = DispatchTime.now()
     private var drawnFaces: [PanelFace?] = [nil, nil] // renderQueue only
     private var urgentRender = false
@@ -203,10 +209,28 @@ final class Host: NSObject, NSApplicationDelegate {
         refreshPanels()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep),
             name: NSWorkspace.willSleepNotification, object: nil)
+        performance.onTouchDown = { [weak self] pad in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.lastPad = pad
+                self.peakingPads.insert(pad)
+                self.flushPadFeedback(urgent: true)
+            }
+        }
+        performance.onTouchCancelled = { [weak self] pad in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.peakingPads.remove(pad) != nil {
+                    self.updateLEDs()
+                }
+            }
+        }
         performance.onEdge = { [weak self] pad, held in
             DispatchQueue.main.async {
-                if held { self?.lastPad = pad }
-                self?.schedulePadFeedback()
+                guard let self else { return }
+                self.peakingPads.remove(pad)
+                if held { self.lastPad = pad }
+                self.flushPadFeedback(urgent: held)
             }
         }
         performance.onSend = { [inputTrace] message, pad in
@@ -224,12 +248,16 @@ final class Host: NSObject, NSApplicationDelegate {
         performance.onError = { [weak self] error in
             DispatchQueue.main.async { self?.route.stringValue = error.localizedDescription }
         }
-        hid.onPadSample = { [weak self] pad, pressure in
+        hid.onPadRawSample = { [weak self] pad, pressure, flags in
             guard let self else { return }
-            self.inputTrace.record(.pad, pad, pressure)
-            let delivered = self.input.deliverPerformance { self.performance.sample(pad, pressure: pressure, hardware: true) }
+            self.inputTrace.record(.pad, pad, pressure, flags)
+            let delivered = self.input.deliverPerformance {
+                self.performance.sample(pad, pressure: pressure, flags: flags, hardware: true)
+            }
             if !delivered {
-                self.input.deliverControl { self.fromHardware(.pad(pad)) { self.samplePad(pad, pressure: pressure, hardware: true) } }
+                self.input.deliverControl {
+                    self.fromHardware(.pad(pad)) { self.samplePad(pad, pressure: pressure, flags: flags, hardware: true) }
+                }
             }
         }
         hid.onKnobDelta = { [weak self] i, delta, span in
@@ -283,7 +311,9 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.lastHeartbeat = now
                 self.sendVolume("gesture.held")
             }
-            if self.benchWindow?.occlusionState.contains(.visible) == true,
+            let benchVisible = self.benchWindow?.occlusionState.contains(.visible) == true
+            self.inputTrace.setObserveLatest(benchVisible)
+            if benchVisible,
                let (sample, count, full) = self.inputTrace.takeStatus() {
                 let label = sample.map { "\($0.kind) \($0.index) · \($0.value)" } ?? "No input yet"
                 self.events.stringValue = label + "  ·  \(count) captured" + (full ? " (buffer full)" : "")
@@ -330,9 +360,10 @@ final class Host: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func handleButton(_ button: MK3Button, down: Bool) {
+    func handleButton(_ button: MK3Button, down: Bool) {
         if down && button == .fixedVel {
-            self.velocityChoice.selectItem(at: self.velocityMode == .fixed ? 1 : 0)
+            let mode: VelocityMode = velocityMode == .fixed ? lastDynamicVelocity : .fixed
+            self.velocityChoice.selectItem(at: mode.rawValue)
             self.changeVelocity()
         }
         if self.controls.button(button, down: down) { return }
@@ -424,12 +455,13 @@ final class Host: NSObject, NSApplicationDelegate {
         updateLEDs()
     }
 
-    private func applyLayout() {
+    private func applyLayout(currentBank: PadBank? = nil) {
+        let activeBank = currentBank ?? bank
         let notes: [UInt8]
         if controls.page?.mode == "Keys", let keys = controls.page?.notes, keys.count == 16 {
             notes = keys.map { (0...127).contains($0) ? UInt8($0) : 128 }
         } else { notes = nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note) }
-        let rebind = notes != bank.notes || nextLayout?.target != layout?.target
+        let rebind = notes != activeBank.notes || nextLayout?.target != layout?.target
         guard performance.bind(notes, deferWhileHeld: rebind) else { return }
         if rebind { lastPad = nil }
         if nextLayout?.pads.first(where: \.selected)?.note != layout?.pads.first(where: \.selected)?.note {
@@ -470,25 +502,61 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     @objc func changeVelocity() {
-        velocityMode = VelocityMode(rawValue: velocityChoice.indexOfSelectedItem) ?? .fixed
+        velocityMode = VelocityMode(rawValue: velocityChoice.indexOfSelectedItem) ?? .defaultMode
+        if velocityMode != .fixed { lastDynamicVelocity = velocityMode }
         performance.setVelocity(velocityMode)
         updateLEDs()
     }
 
-    func samplePad(_ pad: Int, pressure: Int, hardware: Bool = false) {
-        if !controls.pad(pad, pressure: pressure, hardware: hardware) { performance.sample(pad, pressure: pressure, hardware: hardware) }
+    @objc func chooseVelocityMode(_ item: NSMenuItem) {
+        guard let mode = VelocityMode(rawValue: item.tag) else { return }
+        velocityChoice.selectItem(at: mode.rawValue)
+        changeVelocity()
+    }
+
+    @objc func chooseVelocityCurve(_ item: NSMenuItem) {
+        guard let curve = VelocityCurve(rawValue: item.tag) else { return }
+        padResponse.curve = curve
+        performance.setResponse(padResponse)
+    }
+
+    @objc func choosePadSensitivity(_ item: NSMenuItem) {
+        guard let level = PadSensitivity(rawValue: item.tag) else { return }
+        padResponse.sensitivity = level
+        performance.setResponse(padResponse)
+    }
+
+    @objc func toggleAftertouch() {
+        padResponse.aftertouch.toggle()
+        performance.setResponse(padResponse)
+    }
+
+    func setPadResponse(_ next: PadResponse) {
+        padResponse = next
+        performance.setResponse(next)
+    }
+
+    func samplePad(_ pad: Int, pressure: Int, flags: Int = 0, hardware: Bool = false) {
+        if !controls.pad(pad, pressure: pressure, hardware: hardware) {
+            performance.sample(pad, pressure: pressure, flags: flags, hardware: hardware)
+        }
+    }
+
+    private func flushPadFeedback(urgent: Bool) {
+        let state = performance.uiState
+        applyLayout(currentBank: state.bank)
+        updateDesktopControls(currentBank: state.bank, isBusy: state.busy)
+        updateLiveFaces(continuous: !urgent)
+        updateLEDs(currentBank: state.bank, peaking: state.peaking)
     }
 
     func schedulePadFeedback() {
         guard !padFeedbackPending else { return }
         padFeedbackPending = true
-        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+        DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.padFeedbackPending = false
-            self.applyLayout()
-            self.updateDesktopControls()
-            self.updateLiveFaces(continuous: true)
-            self.updateLEDs()
+            self.flushPadFeedback(urgent: true)
         }
     }
 
@@ -506,6 +574,7 @@ final class Host: NSObject, NSApplicationDelegate {
 
     @objc func panicNotes() {
         finishDesktopHit()
+        peakingPads.removeAll()
         performance.release(waitForRelease: true)
         applyLayout()
         updateDesktopControls()
@@ -513,19 +582,21 @@ final class Host: NSObject, NSApplicationDelegate {
         updateLEDs()
     }
 
-    func updateDesktopControls() {
-        hitButton.toolTip = "Send MIDI note \(bank.notes[12]) for 100 ms."
+    func updateDesktopControls(currentBank: PadBank? = nil, isBusy: Bool? = nil) {
+        let activeBank = currentBank ?? bank
+        let busy = isBusy ?? performance.busy
+        hitButton.toolTip = "Send MIDI note \(activeBank.notes[12]) for 100 ms."
         hitButton.isEnabled = !inputStarted && midi != nil && desktopRelease == nil
         let bound = session != nil && layout == nextLayout
-        previousBank.isEnabled = bound && layout?.hasRack == true && !performance.busy
+        previousBank.isEnabled = bound && layout?.hasRack == true && !busy
         nextBank.isEnabled = previousBank.isEnabled
         setVisible(reference, bound && layout?.canReference == true)
-        reference.isEnabled = !performance.busy
+        reference.isEnabled = !busy
         sessionRecord.isEnabled = bound && (layout?.record == "start" || layout?.record == "finish")
         let finishing = layout?.record == "finish"
         let action = finishing ? "Finish Recording" : "Session Record"
-        sessionRecord.image = NSImage(systemSymbolName: finishing ? "stop.circle.fill" : "record.circle",
-                                      accessibilityDescription: action)
+        let recordIcon = finishing ? recordStopImage : recordStartImage
+        if sessionRecord.image !== recordIcon { sessionRecord.image = recordIcon }
         sessionRecord.contentTintColor = finishing ? .systemRed : nil
         if let layout, let scene = layout.scene, scene > 0 {
             sessionRecord.toolTip = "\(action) · \(layout.target) · Scene \(scene)"
@@ -540,7 +611,7 @@ final class Host: NSObject, NSApplicationDelegate {
     @objc func hitPad() {
         guard hitButton.isEnabled else { return }
         // HID index 12 is the bottom-left printed pad.
-        samplePad(12, pressure: bank.press)
+        samplePad(12, pressure: padResponse.pressure(forVelocity: 100, pad: 12))
         let release = Timer(timeInterval: 0.1, repeats: false) { [weak self] _ in self?.finishDesktopHit() }
         desktopRelease = release
         RunLoop.main.add(release, forMode: .common)
@@ -599,18 +670,19 @@ final class Host: NSObject, NSApplicationDelegate {
         controls.resetHardwareTouches()
         controls.resetPads()
         shiftHeld = false
+        peakingPads.removeAll()
         performance.release()
         applyLayout()
         updateDesktopControls()
         updateLiveFaces()
     }
 
-    func updateLEDs() {
+    func updateLEDs(currentBank: PadBank? = nil, peaking: Set<Int>? = nil) {
         ledDirty = true
         guard !ledPending, mk3Connected else { return }
         ledDirty = false
         ledPending = true
-        let value = ledFrame()
+        let value = ledFrame(currentBank: currentBank, peaking: peaking)
         ledQueue.async {
             self.hid.push(frame: value)
             DispatchQueue.main.async {
@@ -620,11 +692,12 @@ final class Host: NSObject, NSApplicationDelegate {
         }
     }
 
-    func ledFrame() -> MK3LEDFrame {
+    func ledFrame(currentBank: PadBank? = nil, peaking: Set<Int>? = nil) -> MK3LEDFrame {
         var lights = MK3LEDFrame()
         let colors: [String: MK3ColorGroup] = ["empty": .white, "key": .blue, "root": .cyan, "clip": .blue,
                                                       "playing": .green, "record": .red, "queued": .warmYellow]
-        let held = bank.held.union(controls.controlPads)
+        let activeBank = currentBank ?? bank
+        let held = activeBank.held.union(peaking ?? peakingPads).union(controls.controlPads)
         for i in 0..<16 {
             if controls.playhead == i || held.contains(i) {
                 lights.setPad(i, color: .white, brightness: .flash)
@@ -774,16 +847,25 @@ final class Host: NSObject, NSApplicationDelegate {
         renderQueue.async {
             var images = [(Int, CGImage)]()
             for panel in changed {
-                let canvas = faces[panel].render(into: self.canvases[panel], replacing: self.drawnFaces[panel])
+                let canvas = self.canvases[panel]
+                let dirtyRows = faces[panel].renderDirtyRows(into: canvas, replacing: self.drawnFaces[panel])
                 self.drawnFaces[panel] = faces[panel]
-                if preview, let image = canvas.makeImage() { images.append((panel, image)) }
                 if sendToHardware {
-                    MK3DisplayProtocol.rgb565(from: canvas, into: &self.pixels[panel])
-                    self.panels.send(display: panel, pixels565: self.pixels[panel])
+                    let syncFull = !self.pixelsValid[panel]
+                    let rowsToConvert = syncFull ? (0..<canvas.height) : dirtyRows
+                    if !rowsToConvert.isEmpty {
+                        MK3DisplayProtocol.rgb565(from: canvas, rows: rowsToConvert, into: &self.pixels[panel])
+                        self.pixelsValid[panel] = true
+                        self.panels.send(display: panel, pixels565: self.pixels[panel],
+                                         dirtyRows: syncFull ? nil : dirtyRows)
+                    }
+                } else {
+                    self.pixelsValid[panel] = false
                 }
+                if preview, let image = canvas.makeImage() { images.append((panel, image)) }
             }
             let completed = images
-            let finish = {
+            DispatchQueue.main.async {
                 if self.previewVisible {
                     for (panel, image) in completed {
                         let frame = NSImage(cgImage: image, size: NSSize(width: 480, height: 272))
@@ -792,10 +874,8 @@ final class Host: NSObject, NSApplicationDelegate {
                     }
                 }
                 self.renderPending = false
-                self.renderPanels(continuous: true)
+                self.renderPanels(continuous: !self.urgentRender)
             }
-            if sendToHardware { self.panels.afterPendingTransfers(finish) }
-            else { DispatchQueue.main.async(execute: finish) }
         }
     }
 

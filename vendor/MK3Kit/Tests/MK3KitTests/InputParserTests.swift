@@ -209,6 +209,22 @@ final class InputParserTests: XCTestCase {
         XCTAssertTrue(has(e, .padDown(15, 512)))
     }
 
+    func testPadRawSampleExposesHardwareEventFlagsAndSurvivesReset() {
+        var parser = MK3InputParser()
+        var captured = [(Int, Int, Int)]()
+        parser.onPadRawSample = { pad, pressure, flags in captured.append((pad, pressure, flags)) }
+        _ = parser.parseReport02([2, 12, 0x11, 0x20, 12, 0x42, 0x00, 12, 0x20, 0x10])
+        XCTAssertEqual(captured.count, 3)
+        XCTAssertEqual(captured[0].0, 12); XCTAssertEqual(captured[0].1, 0x120); XCTAssertEqual(captured[0].2, 0x1)
+        XCTAssertEqual(captured[1].0, 12); XCTAssertEqual(captured[1].1, 0x200); XCTAssertEqual(captured[1].2, 0x4)
+        XCTAssertEqual(captured[2].0, 12); XCTAssertEqual(captured[2].1, 0x010); XCTAssertEqual(captured[2].2, 0x2)
+        captured.removeAll()
+        parser.reset()
+        _ = parser.parseReport02([2, 3, 0x10, 0x80])
+        XCTAssertEqual(captured.count, 1)
+        XCTAssertEqual(captured[0].0, 3); XCTAssertEqual(captured[0].1, 0x080); XCTAssertEqual(captured[0].2, 0x1)
+    }
+
     // MARK: Generic entry point
 
     func testParseAcceptsBareAndPrefixedBuffers() {

@@ -43,7 +43,7 @@ class Places:
             self.previewing = False
             try:
                 self.provider().stop_preview()
-            except (RuntimeError, AttributeError):
+            except (RuntimeError, AttributeError, TypeError):
                 pass
 
     def close(self):
@@ -126,7 +126,7 @@ class Places:
                     self.provider().preview_item(item)
                     self.previewing = True
                     self.status = "Preview requested"
-                except (RuntimeError, AttributeError):
+                except (RuntimeError, AttributeError, TypeError):
                     self.status = "Preview unavailable"
         bank = self.index // 8 * 8
         rows = [dict(label=str(e.name)[:40], value="Folder" if e.is_folder else "", selected=i+bank == self.index)

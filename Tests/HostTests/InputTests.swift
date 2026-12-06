@@ -128,4 +128,90 @@ final class InputTests: XCTestCase {
         _ = parser.parseReport01(report)
         XCTAssertEqual(deltas, [10, 20, -20])
     }
+
+    func testVelocityCurvesSensitivityAndPerPadCalibration() {
+        let soft = PadResponse(sensitivity: .medium, curve: .soft)
+        let linear = PadResponse(sensitivity: .medium, curve: .linear)
+        let hard = PadResponse(sensitivity: .medium, curve: .hard)
+        let vSoft = VelocityMode.peak4ms.velocity(peak: 1400, response: soft)
+        let vLin = VelocityMode.peak4ms.velocity(peak: 1400, response: linear)
+        let vHard = VelocityMode.peak4ms.velocity(peak: 1400, response: hard)
+        XCTAssertGreaterThan(vSoft, vLin)
+        XCTAssertGreaterThan(vLin, vHard)
+
+        // High sensitivity hits 127 well below ADC saturation and responds to light ghost taps.
+        let high = PadResponse(sensitivity: .high, curve: .linear)
+        XCTAssertEqual(VelocityMode.peak4ms.velocity(peak: 2800, response: high), 127)
+        XCTAssertGreaterThan(VelocityMode.peak4ms.velocity(peak: 120, response: high), 1)
+
+        // Simulated velocity-100 pressure round-trips cleanly across every sensitivity and curve.
+        for sens in PadSensitivity.allCases {
+            for curve in VelocityCurve.allCases {
+                let response = PadResponse(sensitivity: sens, curve: curve)
+                let simulated = response.pressure(forVelocity: 100, pad: 12)
+                XCTAssertEqual(VelocityMode.peak4ms.velocity(peak: simulated, response: response, pad: 12), 100)
+            }
+        }
+
+        // Per-pad calibration overrides global thresholds.
+        var press = Array(repeating: 120, count: 16)
+        var release = Array(repeating: 75, count: 16)
+        var ceiling = Array(repeating: 3400, count: 16)
+        press[5] = 60; release[5] = 35; ceiling[5] = 2000
+        let calibrated = PadResponse(sensitivity: .standard, curve: .linear,
+                                     calibration: PadCalibration(press: press, release: release, ceiling: ceiling))
+        var bank = PadBank()
+        bank.apply(calibrated)
+        XCTAssertNotNil(bank.sample(5, pressure: 70))
+        XCTAssertNil(bank.sample(6, pressure: 70))
+        XCTAssertEqual(VelocityMode.peak4ms.velocity(peak: 2000, response: calibrated, pad: 5), 127)
+    }
+
+    func testEarlyPeakImmediateTouchDownCrosstalkAndAftertouch() {
+        let pads = PerformancePads()
+        pads.setVelocity(.peak8ms)
+        pads.aftertouchSettleNS = 0 // allow immediate aftertouch verification in test
+        var touchDowns = [Int]()
+        var cancelled = [Int]()
+        var edges = [(Int, Bool)]()
+        pads.onTouchDown = { touchDowns.append($0) }
+        pads.onTouchCancelled = { cancelled.append($0) }
+        pads.onEdge = { edges.append(($0, $1)) }
+
+        // 1. Immediate visual touch-down fires before peak window expires, and falling pressure triggers early peak.
+        pads.sample(12, pressure: 400, flags: 0x1, hardware: true)
+        XCTAssertEqual(touchDowns, [12])
+        XCTAssertTrue(edges.isEmpty)
+        pads.sample(12, pressure: 2200, flags: 0x4, hardware: true)
+        XCTAssertTrue(edges.isEmpty)
+        pads.sample(12, pressure: 2000, flags: 0x4, hardware: true) // dropped > 32 from peak -> fires immediately!
+        XCTAssertEqual(edges.count, 1)
+        XCTAssertEqual(edges[0].0, 12)
+        XCTAssertEqual(edges[0].1, true)
+        XCTAssertTrue(pads.snapshot.isSounding(12))
+
+        // 2. Weak adjacent neighbor signal within 4 ms of strong hit on pad 12 is rejected as crosstalk.
+        pads.sample(13, pressure: 150, flags: 0x4, hardware: true)
+        pads.sample(13, pressure: 180, flags: 0x4, hardware: true)
+        pads.sample(13, pressure: 120, flags: 0x4, hardware: true) // crests at 180 <= 0.18 * 2200 -> suppressed!
+        XCTAssertFalse(pads.snapshot.isSounding(13))
+        XCTAssertEqual(cancelled, [13])
+        pads.sample(13, pressure: 0, flags: 0x2, hardware: true)
+
+        // 3. Hardware Note-Off flag releases immediately even before pressure hits zero.
+        pads.sample(12, pressure: 300, flags: 0x2, hardware: true)
+        XCTAssertFalse(pads.snapshot.isSounding(12))
+        XCTAssertEqual(edges.last?.0, 12)
+        XCTAssertEqual(edges.last?.1, false)
+
+        // 4. Polyphonic aftertouch deduplicates identical 7-bit values and clears on release.
+        var bank = PadBank()
+        bank.apply(.default)
+        _ = bank.sample(12, pressure: 500)
+        XCTAssertEqual(bank.aftertouch(12, value: 64), [0xA0, 36, 64])
+        XCTAssertNil(bank.aftertouch(12, value: 64))
+        XCTAssertEqual(bank.aftertouch(12, value: 90), [0xA0, 36, 90])
+        _ = bank.sample(12, pressure: 0)
+        XCTAssertNil(bank.aftertouch(12, value: 100))
+    }
 }

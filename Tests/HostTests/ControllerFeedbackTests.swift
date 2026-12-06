@@ -2,10 +2,36 @@ import AppKit
 import ControlLink
 import XCTest
 import MK3Kit
+import PadKit
 import PanelKit
 @testable import MK3LiveHost
 
 final class ControllerFeedbackTests: XCTestCase {
+    func testFixedVelocityButtonRestoresDynamicSelection() {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.buildInterface()
+        defer { host.window.close() }
+        XCTAssertEqual(host.velocityChoice.titleOfSelectedItem, "Peak · 4 ms")
+        XCTAssertTrue(host.panels.isRegionWritesEnabled)
+        for mode in [VelocityMode.peak8ms, .peak4ms, .peak2ms, .firstContact] {
+            host.velocityChoice.selectItem(at: mode.rawValue)
+            host.changeVelocity()
+            host.handleButton(.fixedVel, down: true)
+            host.handleButton(.fixedVel, down: false)
+            XCTAssertEqual(host.velocityMode, .fixed)
+            host.handleButton(.fixedVel, down: true)
+            host.handleButton(.fixedVel, down: false)
+            XCTAssertEqual(host.velocityMode, mode)
+            XCTAssertEqual(host.velocityChoice.indexOfSelectedItem, mode.rawValue)
+        }
+        host.setPadResponse(PadResponse(sensitivity: .high, curve: .soft, aftertouch: false))
+        XCTAssertEqual(host.padResponse.sensitivity, .high)
+        XCTAssertEqual(host.padResponse.curve, .soft)
+        XCTAssertFalse(host.padResponse.aftertouch)
+        XCTAssertEqual(host.performance.currentResponse, host.padResponse)
+    }
+
     func testKeysRoutingNoticeOverridesCachedDrumFeedbackAndClears() throws {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()

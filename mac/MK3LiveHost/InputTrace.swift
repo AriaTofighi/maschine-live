@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 final class InputTrace {
     static let captureDirectory = URL.applicationSupportDirectory.appendingPathComponent("MK3Live/Captures")
@@ -12,15 +13,20 @@ final class InputTrace {
         let index, value, span: Int
         var line: String { "\(time)\t\(kind)\t\(index)\t\(value)\t\(span)" }
     }
-    private let lock = NSLock()
+
+    private struct State {
+        var samples = [Sample]()
+        var latest: Sample?
+        var active = false
+        var observeLatest = false
+        var full = false
+        var dirty = true
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
     private let writer = DispatchQueue(label: "mk3live.capture-writer", qos: .utility)
     private let directory: URL
     private let onSave: (Result<URL, Error>) -> Void
-    private var samples = [Sample]()
-    private var latest: Sample?
-    private var active = false
-    private var full = false
-    private var dirty = true
 
     init(directory: URL = InputTrace.captureDirectory,
          onSave: @escaping (Result<URL, Error>) -> Void) {
@@ -33,10 +39,8 @@ final class InputTrace {
         try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
-    // Called under the input lock. Only the snapshot goes onto the writer queue.
-    private func finishLocked() {
-        active = false
-        writer.async { [samples, directory, onSave] in
+    private func enqueueSave(_ samples: [Sample]) {
+        writer.async { [directory, onSave] in
             onSave(Result {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let stamp = Date().ISO8601Format().replacingOccurrences(of: ":", with: "-")
@@ -47,47 +51,72 @@ final class InputTrace {
         }
     }
 
-    func record(_ kind: Kind, _ index: Int, _ value: Int, _ span: Int = 0, captureOnly: Bool = false) {
-        lock.withLock {
-            guard active || !captureOnly else { return }
-            let sample = Sample(time: active ? DispatchTime.now().uptimeNanoseconds : 0,
-                                kind: kind, index: index, value: value, span: span)
-            if active || latest?.kind != kind || latest?.index != index || latest?.value != value {
-                dirty = true
-                latest = sample
-            }
-            if active {
-                samples.append(sample)
-                if samples.count == 32768 { full = true; finishLocked() }
-            }
+    func setObserveLatest(_ observed: Bool) {
+        state.withLock {
+            $0.observeLatest = observed
+            if observed { $0.dirty = true }
         }
     }
 
-    func toggle() -> Bool {
-        lock.withLock {
-            if active {
-                finishLocked()
-            } else {
-                samples.removeAll(keepingCapacity: true)
-                full = false
-                active = true
+    func record(_ kind: Kind, _ index: Int, _ value: Int, _ span: Int = 0, captureOnly: Bool = false) {
+        let toSave: [Sample]? = state.withLock { s in
+            guard s.active || (!captureOnly && s.observeLatest) else { return nil }
+            let sample = Sample(time: s.active ? DispatchTime.now().uptimeNanoseconds : 0,
+                                kind: kind, index: index, value: value, span: span)
+            if s.active || s.latest?.kind != kind || s.latest?.index != index || s.latest?.value != value {
+                s.dirty = true
+                s.latest = sample
             }
-            dirty = true
-            return active
+            if s.active {
+                s.samples.append(sample)
+                if s.samples.count == 32768 {
+                    s.full = true
+                    s.active = false
+                    return s.samples
+                }
+            }
+            return nil
         }
+        if let toSave { enqueueSave(toSave) }
     }
+
+    func toggle() -> Bool {
+        let (nowActive, toSave) = state.withLock { s -> (Bool, [Sample]?) in
+            var snapshot: [Sample]?
+            if s.active {
+                s.active = false
+                snapshot = s.samples
+            } else {
+                s.samples.removeAll(keepingCapacity: true)
+                s.full = false
+                s.active = true
+            }
+            s.dirty = true
+            return (s.active, snapshot)
+        }
+        if let toSave { enqueueSave(toSave) }
+        return nowActive
+    }
+
     func finishAndWait() {
-        lock.withLock { if active { finishLocked() } }
+        let toSave: [Sample]? = state.withLock { s in
+            guard s.active else { return nil }
+            s.active = false
+            return s.samples
+        }
+        if let toSave { enqueueSave(toSave) }
         writer.sync {}
     }
+
     func takeStatus() -> (Sample?, Int, Bool)? {
-        lock.withLock {
-            guard dirty else { return nil }
-            dirty = false
-            return (latest, samples.count, full)
+        state.withLock { s in
+            guard s.dirty else { return nil }
+            s.dirty = false
+            return (s.latest, s.samples.count, s.full)
         }
     }
-    var isActive: Bool { lock.withLock { active } }
-    var counts: (count: Int, full: Bool) { lock.withLock { (samples.count, full) } }
-    var captured: [Sample] { lock.withLock { samples } }
+
+    var isActive: Bool { state.withLock { $0.active } }
+    var counts: (count: Int, full: Bool) { state.withLock { ($0.samples.count, $0.full) } }
+    var captured: [Sample] { state.withLock { $0.samples } }
 }

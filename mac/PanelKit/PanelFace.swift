@@ -16,11 +16,13 @@ public enum PanelFace: Equatable {
 
     private final class TextStyle {
         let attributes: [NSAttributedString.Key: Any]
+        let ellipsis: CTLine
         init(size: CGFloat) {
             let font = CTFontCreateUIFontForLanguage(size >= 30 ? .emphasizedSystem : .system, size, nil)
                 ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
             attributes = [NSAttributedString.Key(kCTFontAttributeName as String): font,
                           NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true]
+            ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
         }
         func line(_ text: String) -> CTLine {
             CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
@@ -36,31 +38,80 @@ public enum PanelFace: Equatable {
         return style
     }
 
+    private static func panelGridEqual(_ a: [String]?, _ b: [String]?, panel: Int) -> Bool {
+        if a == nil && b == nil { return true }
+        guard let a, let b, a.count == b.count else { return false }
+        guard a.count == 16 else { return a == b }
+        for row in 0..<4 {
+            for col in 0..<2 {
+                let index = row * 4 + panel * 2 + col
+                if a[index] != b[index] { return false }
+            }
+        }
+        return true
+    }
+
+    private static func panelColumnsEqual(_ a: [String]?, _ b: [String]?, panel: Int) -> Bool {
+        let start = panel * 2
+        return (a ?? []).dropFirst(start).prefix(2).elementsEqual((b ?? []).dropFirst(start).prefix(2))
+    }
+
     public func rendersSame(as previous: PanelFace?) -> Bool {
         if case let .controls(a, panel) = self, case let .controls(b, oldPanel) = previous,
            panel == oldPanel {
             let start = panel * 4
             return a.mode == b.mode && a.title == b.title && a.footer == b.footer &&
-                a.columns == b.columns && a.pads == b.pads && a.lights == b.lights &&
+                Self.panelColumnsEqual(a.columns, b.columns, panel: panel) &&
+                Self.panelGridEqual(a.pads, b.pads, panel: panel) &&
+                Self.panelGridEqual(a.lights, b.lights, panel: panel) &&
                 (a.rows ?? []).dropFirst(start).prefix(4).elementsEqual((b.rows ?? []).dropFirst(start).prefix(4))
         }
         return self == previous
     }
 
-    private func renderMeterChanges(after previous: PanelFace?, into canvas: CGContext) -> Bool {
+    private static func drawText(_ text: String, size: CGFloat, y: CGFloat, gray: CGFloat,
+                                 x: CGFloat = 24, width: CGFloat = 432, into canvas: CGContext) {
+        let style = Self.style(at: size)
+        let original = style.line(text)
+        let fitted = CTLineGetTypographicBounds(original, nil, nil, nil) > width
+            ? CTLineCreateTruncatedLine(original, width, .end, style.ellipsis) ?? original : original
+        canvas.setFillColor(gray: gray, alpha: 1)
+        canvas.textPosition = CGPoint(x: x, y: y)
+        CTLineDraw(fitted, canvas)
+    }
+
+    private func renderMeterChanges(after previous: PanelFace?, into canvas: CGContext) -> Range<Int>? {
         guard case let .controls(page, panel) = self, page.mode == "Mixer",
               case let .controls(old, oldPanel) = previous, oldPanel == panel, old.mode == "Mixer",
-              let rows = page.rows, let prior = old.rows, rows.count == prior.count else { return false }
+              let rows = page.rows, let prior = old.rows, rows.count == prior.count else { return nil }
         var comparable = old
         comparable.applyMeters(rows.map { $0.meter ?? 0 }, generation: page.generation)
-        guard rendersSame(as: .controls(comparable, panel: panel)) else { return false }
+        guard rendersSame(as: .controls(comparable, panel: panel)) else { return nil }
+        var topRow = canvas.height
+        var bottomRow = 0
         for index in rows.indices where index / 4 == panel && rows[index].meter != prior[index].meter {
-            let y = CGFloat(174 - (index % 4) * 46)
+            let y = 174 - (index % 4) * 46
             canvas.setFillColor(gray: 0.07, alpha: 1)
-            canvas.fill(CGRect(x: 15, y: y, width: 176, height: 3))
-            Self.drawMeter(rows[index].meter, y: y, into: canvas)
+            canvas.fill(CGRect(x: 15, y: CGFloat(y), width: 176, height: 3))
+            Self.drawMeter(rows[index].meter, y: CGFloat(y), into: canvas)
+            topRow = min(topRow, max(0, canvas.height - (y + 3)))
+            bottomRow = max(bottomRow, min(canvas.height, canvas.height - y))
         }
-        return true
+        return topRow < bottomRow ? topRow..<bottomRow : 0..<0
+    }
+
+    private func renderDrumDetailChanges(after previous: PanelFace?, into canvas: CGContext) -> Range<Int>? {
+        guard case let .drumDetail(pad, editTrack, tempo, playing, volume, recordTarget) = self,
+              case let .drumDetail(_, oldEditTrack, oldTempo, oldPlaying, oldVolume, oldRecordTarget) = previous,
+              editTrack == oldEditTrack, tempo == oldTempo, playing == oldPlaying,
+              volume == oldVolume, recordTarget == oldRecordTarget else { return nil }
+        let bandMinY = 170
+        let bandHeight = canvas.height - bandMinY
+        canvas.setFillColor(gray: 0.07, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: CGFloat(bandMinY), width: CGFloat(canvas.width), height: CGFloat(bandHeight)))
+        Self.drawText(pad.map { "MIDI note \($0.note)" } ?? "MIDI", size: 20, y: 235, gray: 0.8, into: canvas)
+        Self.drawText(pad.map { $0.occupied ? $0.name : "Empty" } ?? "Fixed bank", size: 38, y: 183, gray: 1, into: canvas)
+        return 0..<bandHeight
     }
 
     private static func drawMeter(_ level: Int?, y: CGFloat, into canvas: CGContext) {
@@ -71,20 +122,23 @@ public enum PanelFace: Equatable {
 
     public func render(into canvas: CGContext = MK3DisplayProtocol.makeCanvas(antialias: true),
                        replacing previous: PanelFace? = nil) -> CGContext {
+        _ = renderDirtyRows(into: canvas, replacing: previous)
+        return canvas
+    }
+
+    /// Renders into `canvas` and returns the top-down bitmap row range modified by this update.
+    @discardableResult
+    public func renderDirtyRows(into canvas: CGContext, replacing previous: PanelFace? = nil) -> Range<Int> {
         canvas.saveGState()
         defer { canvas.restoreGState() }
-        if renderMeterChanges(after: previous, into: canvas) { return canvas }
+        if let dirty = renderMeterChanges(after: previous, into: canvas) { return dirty }
+        if let dirty = renderDrumDetailChanges(after: previous, into: canvas) { return dirty }
+        let fullRows = 0..<canvas.height
         let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
         canvas.setFillColor(gray: 0.07, alpha: 1)
         canvas.fill(bounds)
         func draw(_ text: String, size: CGFloat, y: CGFloat, gray: CGFloat, x: CGFloat = 24, width: CGFloat = 432) {
-            let style = Self.style(at: size)
-            let original = style.line(text)
-            let fitted = CTLineGetTypographicBounds(original, nil, nil, nil) > width
-                ? CTLineCreateTruncatedLine(original, width, .end, style.line("…")) ?? original : original
-            canvas.setFillColor(gray: gray, alpha: 1)
-            canvas.textPosition = CGPoint(x: x, y: y)
-            CTLineDraw(fitted, canvas)
+            Self.drawText(text, size: size, y: y, gray: gray, x: x, width: width, into: canvas)
         }
         let label: String
         let value: String
@@ -93,7 +147,7 @@ public enum PanelFace: Equatable {
         case .waiting(let status):
             draw("MASCHINE LIVE", size: 15, y: 152, gray: 0.45)
             draw(status, size: 30, y: 108, gray: 0.92)
-            return canvas
+            return fullRows
         case let .track(name, tempo):
             (label, value, detail) = ("SELECTED TRACK", name, String(format: "%.1f BPM", tempo))
         case let .transport(playing, volume):
@@ -124,7 +178,7 @@ public enum PanelFace: Equatable {
                 Self.drawMeter(row.meter, y: y - 10, into: canvas)
             }
             draw(page.footer ?? "", size: 14, y: 12, gray: 0.8, x: 12, width: 456)
-            return canvas
+            return fullRows
         case let .browser(page, detail, waveform):
             draw(detail ? (page.title ?? "Selection") : "Places", size: 24, y: 238, gray: 1)
             if detail {
@@ -147,7 +201,7 @@ public enum PanelFace: Equatable {
                          y: CGFloat(207 - 27 * i), gray: row.selected == true ? 1 : 0.74)
                 }
             }
-            return canvas
+            return fullRows
         case let .drums(layout):
             draw(layout.target.isEmpty ? "Layout · " + (layout.layoutTrack ?? "") : layout.target, size: 23, y: 237, gray: 1, x: 8)
             for (index, pad) in layout.pads.prefix(16).enumerated() {
@@ -171,7 +225,7 @@ public enum PanelFace: Equatable {
                 draw("\(index + 1) · \(pad.note)" + flags, size: 14, y: y + 31, gray: 0.8, x: x + 12, width: 98)
                 draw(pad.occupied ? pad.name : "Empty", size: 16, y: y + 8, gray: 1, x: x + 12, width: 98)
             }
-            return canvas
+            return fullRows
         case let .drumDetail(pad, editTrack, tempo, playing, volume, recordTarget):
             draw(pad.map { "MIDI note \($0.note)" } ?? "MIDI", size: 20, y: 235, gray: 0.8)
             draw(pad.map { $0.occupied ? $0.name : "Empty" } ?? "Fixed bank", size: 38, y: 183, gray: 1)
@@ -179,17 +233,17 @@ public enum PanelFace: Equatable {
                  size: 26, y: 124, gray: 0.9)
             draw("Edit: " + editTrack + " · " + volume, size: 22, y: 73, gray: 0.8)
             draw(recordTarget, size: 20, y: 23, gray: 0.9)
-            return canvas
+            return fullRows
         case let .marker(panel, frame):
             canvas.setFillColor(red: panel == 0 ? 0.4 : 0, green: 0.1, blue: panel == 1 ? 0.5 : 0, alpha: 1)
             canvas.fill(bounds)
             canvas.setFillColor(gray: 1, alpha: 1)
             canvas.fill(CGRect(x: (frame * (panel + 1) * 20) % 460, y: panel == 0 ? 41 : 173, width: 16, height: 37))
-            return canvas
+            return fullRows
         }
         draw(label, size: 19, y: 216, gray: 0.76)
         draw(value, size: 42, y: 132, gray: 1)
         draw(detail, size: 29, y: 42, gray: 0.9)
-        return canvas
+        return fullRows
     }
 }

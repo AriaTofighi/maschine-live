@@ -50,7 +50,7 @@ class Pages:
         if touch and touch[1] is not None:
             try:
                 touch[1].end_gesture()
-            except RuntimeError:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 pass   # Live can delete the device while the encoder is touched.
 
     def expire(self):
@@ -69,7 +69,11 @@ class Pages:
         self.binding = None
 
     def bind(self, key):
-        if key != self.binding:
+        try:
+            same = key == self.binding
+        except (RuntimeError, TypeError):
+            same = False
+        if not same:
             for index in list(self.gestures):
                 self.end(index)
             self.generation += 1
@@ -126,7 +130,7 @@ class Pages:
             other, previous, text = self.formatted[i]
             try:
                 same = other == param
-            except RuntimeError:
+            except (RuntimeError, TypeError):
                 # Live can delete the device while its formatted value is cached.
                 self.formatted.pop(i)
                 continue

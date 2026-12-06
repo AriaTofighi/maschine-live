@@ -160,3 +160,74 @@ class VolumeTests(unittest.TestCase):
         self.session.closed.set()
         self.tick()
         self.assertFalse(new.touched)
+
+    def test_replacing_drum_rack_with_synth_survives_boost_argument_error(self):
+        class BoostArgumentError(TypeError):
+            pass
+
+        class RevocableRack:
+            can_have_drum_pads = True
+            can_have_chains = False
+            valid = True
+
+            def __init__(self):
+                self.listeners = []
+                self.visible_drum_pads = [
+                    SimpleNamespace(note=n, name=str(n), mute=False, solo=False, chains=[SimpleNamespace(color=12)])
+                    for n in range(36, 52)
+                ]
+                self.view = SimpleNamespace(selected_drum_pad=None)
+
+            def add_visible_drum_pads_listener(self, cb):
+                self.listeners.append(cb)
+
+            def remove_visible_drum_pads_listener(self, cb):
+                if not self.valid:
+                    raise BoostArgumentError("RackDevice.remove_visible_drum_pads_listener did not match C++ signature")
+                self.listeners.remove(cb)
+
+            def __eq__(self, other):
+                if not self.valid:
+                    raise BoostArgumentError("Invalidated RackDevice handle")
+                return self is other
+
+        rack = RevocableRack()
+        device_listeners = []
+        drums = track("Drums")
+        drums.has_midi_input = drums.can_be_armed = drums.arm = True
+        drums.current_monitoring_state = 1
+        drums.input_routing_type = SimpleNamespace(display_name="MK3 Performance")
+        drums.input_routing_channel = SimpleNamespace(display_name="All Channels")
+        drums.devices = [rack]
+        drums.color = 0
+        drums.clip_slots = [SimpleNamespace(has_clip=False, is_triggered=False)]
+        drums.is_frozen = False
+        drums.add_devices_listener = device_listeners.append
+        drums.remove_devices_listener = device_listeners.remove
+
+        self.song.scenes = [object()]
+        self.song.tracks = [drums]
+        self.song.view = SimpleNamespace(selected_track=drums, selected_scene=self.song.scenes[0])
+
+        self.session = Session("rack-swap", incremental=True)
+        self.tick()
+        self.assertEqual(len(self.control.previous["drums"]["pads"]), 16)
+        self.assertEqual(len(rack.listeners), 1)
+        self.assertEqual(len(device_listeners), 1)
+
+        # Replace Drum Rack with a synth (e.g. Pigments): Live invalidates the old RackDevice handle.
+        rack.valid = False
+        pigments = SimpleNamespace(name="Pigments", can_have_drum_pads=False, can_have_chains=False, parameters=[])
+        drums.devices = [pigments]
+        device_listeners[0]()
+        self.control.next_state = 0
+        self.tick()
+
+        self.assertFalse(self.session.closed.is_set())
+        self.assertEqual(self.control.previous["drums"]["pads"], [])
+        self.assertIn("no visible Drum Rack", self.control.previous["drums"]["status"])
+        # Subsequent ticks and disconnect must remain healthy without leaking stale subscriptions.
+        self.control.next_state = 0
+        self.tick()
+        self.control.disconnect()
+        self.assertEqual(self.control.listeners.subscriptions, [])

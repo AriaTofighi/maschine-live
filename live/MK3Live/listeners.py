@@ -20,12 +20,12 @@ class StateListeners:
         self.drums_changed()
 
     def clear(self):
-        for remove, callback in self.subscriptions:
+        subscriptions, self.subscriptions = self.subscriptions, []
+        for remove, callback in subscriptions:
             try:
                 remove(callback)
-            except (AttributeError, RuntimeError, ValueError):
-                pass  # The target can already have disappeared from the Set.
-        self.subscriptions.clear()
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass  # The target can already have disappeared from the Set (incl. Boost.Python.ArgumentError).
 
     def watch(self, obj, names, structural=False, drum=False):
         callback = self.structure if structural else self.drums_changed if drum else self.changed
@@ -36,7 +36,7 @@ class StateListeners:
                 try:
                     add(callback)
                     self.subscriptions.append((remove, callback))
-                except (RuntimeError, ValueError):
+                except (RuntimeError, TypeError, ValueError):
                     pass
 
     def bind(self, song, pages, drums):

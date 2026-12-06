@@ -39,7 +39,11 @@ class Steps:
         clip = slot.clip if eligible and slot and slot.has_clip else None
         if clip and not (clip.is_midi_clip and clip.looping):
             clip = None
-        if clip != self.clip:
+        try:
+            same_clip = clip == self.clip
+        except (RuntimeError, TypeError):
+            same_clip = False
+        if not same_clip:
             self.clip = clip
             self.page = 0
             self.note_id = None
@@ -96,7 +100,11 @@ class Steps:
         now = time.monotonic()
         running = bool(song.is_playing and clip.is_playing)
         signature = (clip, running, float(song.tempo), start, clip.loop_start, clip.loop_end, width)
-        if now >= self.next_anchor or self.anchor is None or self.anchor[0] != signature:
+        try:
+            same_anchor = self.anchor is not None and self.anchor[0] == signature
+        except (RuntimeError, TypeError):
+            same_anchor = False
+        if now >= self.next_anchor or not same_anchor:
             self.anchor = (signature, dict(ns=time.monotonic_ns(), beat=float(clip.playing_position) if running else start,
                                           tempo=float(song.tempo), start=float(clip.loop_start), end=float(clip.loop_end),
                                           pageStart=float(start), width=width, running=running))
@@ -155,7 +163,11 @@ class Steps:
                     pos += width * max(0, min(1, getattr(song, "swing_amount", 0))) / 3
                 if pos >= end:
                     return False
-                spec = self.factory(pitch=self.pitch, start_time=pos, duration=min(width, end-pos), velocity=100)
+                velocity = cmd.get("velocity", 100)
+                if type(velocity) is not int:
+                    velocity = 100
+                velocity = max(1, min(127, velocity))
+                spec = self.factory(pitch=self.pitch, start_time=pos, duration=min(width, end-pos), velocity=velocity)
                 with undo_step(song):
                     self.clip.add_new_notes((spec,))
                 added = self.clip.get_notes_extended(self.pitch, 1, pos, min(width, end-pos))

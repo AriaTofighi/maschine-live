@@ -24,13 +24,15 @@ public enum MK3DisplayProtocol {
 
     // Compare rows in wire order, including both bytes of each pixel. The command counts
     // pixel pairs, so expand left and right edges to an even boundary.
-    static func changedRegion(previous: [UInt8], pixels: [UInt8]) -> (x: Range<Int>, y: Range<Int>)? {
+    static func changedRegion(previous: [UInt8], pixels: [UInt8], rows: Range<Int>? = nil) -> (x: Range<Int>, y: Range<Int>)? {
         precondition(previous.count == payloadBytes && pixels.count == payloadBytes)
+        let rowRange = rows.map { max(0, $0.lowerBound)..<min(height, $0.upperBound) } ?? 0..<height
+        guard !rowRange.isEmpty else { return nil }
         return previous.withUnsafeBytes { old in
             pixels.withUnsafeBytes { new in
                 var left = width, right = 0, top = height, bottom = 0
                 let stride = width * 2
-                for y in 0..<height {
+                for y in rowRange {
                     let a = old.baseAddress! + y * stride, b = new.baseAddress! + y * stride
                     guard memcmp(a, b, stride) != 0 else { continue }
                     top = min(top, y)
@@ -54,27 +56,47 @@ public enum MK3DisplayProtocol {
         }
     }
 
-    static func transfer(display: Int, pixels565: [UInt8], x: Range<Int>, y: Range<Int>) -> Data {
+    static func writeTransfer(display: Int, pixels565: [UInt8], x: Range<Int>, y: Range<Int>, into target: NSMutableData) {
         precondition(pixels565.count == payloadBytes)
         let count = x.count * y.count
-        var d = Data(capacity: 28 + count * 2)
-        d.append(contentsOf: [0x84, 0x00, UInt8(display & 1), 0x60, 0, 0, 0, 0])
-        func put16(_ v: Int) { d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF)) }
-        put16(x.lowerBound); put16(y.lowerBound); put16(x.count); put16(y.count)
+        let totalBytes = 28 + count * 2
+        target.length = totalBytes
+        let dst = target.mutableBytes.assumingMemoryBound(to: UInt8.self)
+        dst[0] = 0x84; dst[1] = 0x00; dst[2] = UInt8(display & 1); dst[3] = 0x60
+        dst[4] = 0; dst[5] = 0; dst[6] = 0; dst[7] = 0
+        func put16(_ offset: Int, _ v: Int) {
+            dst[offset] = UInt8((v >> 8) & 0xFF)
+            dst[offset + 1] = UInt8(v & 0xFF)
+        }
+        put16(8, x.lowerBound); put16(10, y.lowerBound); put16(12, x.count); put16(14, y.count)
         let half = count / 2
-        d.append(contentsOf: [0x00, UInt8((half >> 16) & 0xFF), UInt8((half >> 8) & 0xFF), UInt8(half & 0xFF)])
+        dst[16] = 0x00
+        dst[17] = UInt8((half >> 16) & 0xFF)
+        dst[18] = UInt8((half >> 8) & 0xFF)
+        dst[19] = UInt8(half & 0xFF)
+        var cursor = dst + 20
         pixels565.withUnsafeBufferPointer { pixels in
+            let src = pixels.baseAddress!
             if x.count == width {
-                d.append(pixels.baseAddress! + y.lowerBound * width * 2, count: count * 2)
+                let bytes = count * 2
+                memcpy(cursor, src + y.lowerBound * width * 2, bytes)
+                cursor += bytes
             } else {
+                let rowBytes = x.count * 2
                 for row in y {
-                    d.append(pixels.baseAddress! + (row * width + x.lowerBound) * 2, count: x.count * 2)
+                    memcpy(cursor, src + (row * width + x.lowerBound) * 2, rowBytes)
+                    cursor += rowBytes
                 }
             }
         }
-        d.append(contentsOf: [0x03, 0, 0, 0])   // blit
-        d.append(contentsOf: [0x40, 0, 0, 0])   // end
-        return d
+        cursor[0] = 0x03; cursor[1] = 0; cursor[2] = 0; cursor[3] = 0
+        cursor[4] = 0x40; cursor[5] = 0; cursor[6] = 0; cursor[7] = 0
+    }
+
+    static func transfer(display: Int, pixels565: [UInt8], x: Range<Int>, y: Range<Int>) -> Data {
+        let buffer = NSMutableData(capacity: 28 + x.count * y.count * 2) ?? NSMutableData()
+        writeTransfer(display: display, pixels565: pixels565, x: x, y: y, into: buffer)
+        return buffer as Data
     }
 
     /// Converts RGBA8888 pixels to an RGB565 byte stream.
@@ -87,8 +109,10 @@ public enum MK3DisplayProtocol {
         return out
     }
 
-    private static func convert(_ rgba: UnsafePointer<UInt8>, pixelCount: Int, bigEndian: Bool, into out: inout [UInt8]) {
+    private static func convert(_ rgba: UnsafePointer<UInt8>, pixelCount: Int, bigEndian: Bool,
+                                into out: inout [UInt8], destinationPixelOffset: Int = 0) {
         out.withUnsafeMutableBufferPointer { buf in
+            let destBase = buf.baseAddress! + destinationPixelOffset * 2
             // Native little-endian words hold 0xAABBGGRR on supported Macs.
             var i = 0
             while i + 8 <= pixelCount {
@@ -98,7 +122,7 @@ public enum MK3DisplayProtocol {
                 let blue = (words & 0xf80000) &>> 19
                 let packed = SIMD8<UInt16>(truncatingIfNeeded: red | green | blue)
                 let ordered = bigEndian ? ((packed &<< 8) | (packed &>> 8)) : packed
-                UnsafeMutableRawPointer(buf.baseAddress! + i * 2).storeBytes(of: ordered, as: SIMD8<UInt16>.self)
+                UnsafeMutableRawPointer(destBase + i * 2).storeBytes(of: ordered, as: SIMD8<UInt16>.self)
                 i += 8
             }
             for i in i..<pixelCount {
@@ -107,11 +131,11 @@ public enum MK3DisplayProtocol {
                 let b = Int(rgba[i * 4 + 2])
                 let v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
                 if bigEndian {
-                    buf[i * 2] = UInt8((v >> 8) & 0xFF)
-                    buf[i * 2 + 1] = UInt8(v & 0xFF)
+                    destBase[i * 2] = UInt8((v >> 8) & 0xFF)
+                    destBase[i * 2 + 1] = UInt8(v & 0xFF)
                 } else {
-                    buf[i * 2] = UInt8(v & 0xFF)
-                    buf[i * 2 + 1] = UInt8((v >> 8) & 0xFF)
+                    destBase[i * 2] = UInt8(v & 0xFF)
+                    destBase[i * 2 + 1] = UInt8((v >> 8) & 0xFF)
                 }
             }
         }
@@ -144,11 +168,20 @@ public enum MK3DisplayProtocol {
     }
 
     public static func rgb565(from canvas: CGContext, bigEndian: Bool = true, into pixels: inout [UInt8]) {
+        rgb565(from: canvas, rows: 0..<height, bigEndian: bigEndian, into: &pixels)
+    }
+
+    /// Converts only `rows` (in top-down bitmap buffer order) from `canvas` into `pixels`.
+    public static func rgb565(from canvas: CGContext, rows: Range<Int>, bigEndian: Bool = true, into pixels: inout [UInt8]) {
         precondition(pixels.count == payloadBytes)
         precondition(canvas.width == width && canvas.height == height && canvas.bytesPerRow == width * 4,
                      "MK3DisplayProtocol: 画布必须由 makeCanvas() 创建")
-        let data = canvas.data!.assumingMemoryBound(to: UInt8.self)
-        convert(data, pixelCount: pixelCount, bigEndian: bigEndian, into: &pixels)
+        let clamped = max(0, rows.lowerBound)..<min(height, rows.upperBound)
+        guard !clamped.isEmpty else { return }
+        let startPixel = clamped.lowerBound * width
+        let count = clamped.count * width
+        let data = canvas.data!.assumingMemoryBound(to: UInt8.self) + startPixel * 4
+        convert(data, pixelCount: count, bigEndian: bigEndian, into: &pixels, destinationPixelOffset: startPixel)
     }
 
     /// Converts any `CGImage` to 480×272 RGB565, stretching it to fill the screen.

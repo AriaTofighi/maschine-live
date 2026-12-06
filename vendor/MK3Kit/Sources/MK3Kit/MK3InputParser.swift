@@ -21,6 +21,9 @@ import Foundation
 /// - Pad pressure is 12-bit; press and release are decided with hysteresis around a threshold of 256.
 public struct MK3InputParser {
     public var onPadSample: ((Int, Int) -> Void)?
+    /// Raw pad sample including the hardware firmware's upper 4-bit event flag nibble (`(byte1 & 0xF0) >> 4`):
+    /// `(padIndex, pressure12Bit, eventFlags)`.
+    public var onPadRawSample: ((Int, Int, Int) -> Void)?
     /// Knob index, wrap-corrected raw delta, and estimated units per turn.
     public var onKnobDelta: ((Int, Int, Int) -> Void)?
     private var buttonBytes = [UInt8](repeating: 0, count: 11)   // indices 1…10
@@ -49,9 +52,11 @@ public struct MK3InputParser {
     /// Resets to the just-connected state (knob virtual values return to center; the button baseline is re-sampled).
     public mutating func reset() {
         let samples = onPadSample
+        let rawSamples = onPadRawSample
         let deltas = onKnobDelta
         self = MK3InputParser()
         onPadSample = samples
+        onPadRawSample = rawSamples
         onKnobDelta = deltas
     }
 
@@ -188,10 +193,12 @@ public struct MK3InputParser {
         var rep = 0
         while rep < 21, offset + 2 < data.count {
             let index = Int(data[offset])
+            let flags = Int((data[offset + 1] & 0xF0) >> 4)
             let pressure = (Int(data[offset + 1] & 0x0F) << 8) | Int(data[offset + 2])
             if rep != 0 && index == 0 && data[offset + 1] == 0 && data[offset + 2] == 0 { break }
             guard index < 16 else { offset += 3; rep += 1; continue }
 
+            onPadRawSample?(index, pressure, flags)
             onPadSample?(index, pressure)
             let wasPressed = padPressure[index] > Self.pressThreshold
             if pressure <= Self.pressThreshold {

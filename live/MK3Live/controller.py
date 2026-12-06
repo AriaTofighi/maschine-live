@@ -33,7 +33,10 @@ class Transport:
     def end_touch(self):
         previous, self.touch = self.touch, None
         if previous is not None:
-            previous[1].end_gesture()
+            try:
+                previous[1].end_gesture()
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
 
     def disconnect(self):
         try:
@@ -51,7 +54,11 @@ class Transport:
             self.drum_controls = DrumControls()
 
     def bind(self, track):
-        if track != self.track:
+        try:
+            same = track == self.track
+        except (RuntimeError, TypeError):
+            same = False
+        if not same:
             self.end_touch()
             self.track = track
             self.generation += 1
@@ -183,7 +190,7 @@ class Transport:
             strips = self.pages.binding[-2]
             try:
                 meter = (self.pages.generation, [self.pages.meter(t) for t in strips])
-            except (AttributeError, RuntimeError):
+            except (AttributeError, RuntimeError, TypeError):
                 self.listeners.structure()
                 return
             if meter != self.last_meter:
@@ -202,20 +209,20 @@ class Transport:
                 if target is not None and target != song.view.selected_track:
                     notices.insert(0, "Pads play " + str(target.name)[:48])
                 self.keys_routing_notice = " · ".join(notices)
-            except (AttributeError, RuntimeError, ValueError):
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 self.keys_routing_notice = "Pad routing unavailable"
         if mode in ("Drum", "Step") and (reconcile or self.listeners.drums_dirty or self.drums is None):
             self.listeners.drums_dirty = False
             try:
                 self.drums = self.drum_controls.snapshot(song)
-            except (AttributeError, IndexError, RuntimeError, ValueError):
+            except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
                 # Live can invalidate track/device wrappers while a Set is changing.
                 self.drums = {"target": "", "status": "Drum routing unavailable", "pads": []}
         self.bind(song.view.selected_track)
         volume = self.track.mixer_device.volume
         try:
             page = self.pages.snapshot(song)
-        except (AttributeError, RuntimeError, IndexError, ValueError) as error:
+        except (AttributeError, RuntimeError, IndexError, TypeError, ValueError) as error:
             # A missing optional browser binding or invalidated Live object leaves transport usable.
             self.pages.bind(("unavailable", self.pages.mode))
             page = dict(mode=self.pages.mode, generation=self.pages.generation,
@@ -226,11 +233,15 @@ class Transport:
                      generation=self.generation, volume=self.pages.format_value(volume), drums=self.drums,
                      page=page, timing=self.timing, scriptVersion=__version__)
         binding = (self.track, self.pages.generation, self.drum_controls.generation)
-        if self.listeners.rebind or binding != self.listener_binding:
+        try:
+            binding_same = binding == self.listener_binding
+        except (RuntimeError, TypeError):
+            binding_same = False
+        if self.listeners.rebind or not binding_same:
             try:
                 self.listeners.bind(song, self.pages, self.drum_controls)
                 self.listener_binding = binding
-            except (AttributeError, IndexError, RuntimeError, ValueError):
+            except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
                 self.listeners.clear()
                 self.listener_binding = None
         if resync:

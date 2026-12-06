@@ -51,8 +51,13 @@ class DrumControls:
         pads = []
         scene_number = 0
         record = ""
-        if self.reference is not None and self.reference not in song.tracks:
-            self.reference = None
+        if self.reference is not None:
+            try:
+                in_song = self.reference in song.tracks
+            except (RuntimeError, TypeError):
+                in_song = False
+            if not in_song:
+                self.reference = None
         source = track if track is not None else self.reference
         candidate = song.view.selected_track if track is None else None
         can_reference = candidate is not None and candidate in song.tracks and visible_rack(candidate.devices) is not None
@@ -83,7 +88,11 @@ class DrumControls:
                     elif clip.is_recording:
                         record = "finish"
         binding = (track, rack, slot, clip, record, tuple(p["note"] for p in pads), candidate, can_reference)
-        if binding != self.binding:
+        try:
+            same = binding == self.binding
+        except (RuntimeError, TypeError):
+            same = False
+        if not same:
             self.binding = binding
             self.generation += 1
         return dict(target=str(track.name)[:48] if track is not None else "",

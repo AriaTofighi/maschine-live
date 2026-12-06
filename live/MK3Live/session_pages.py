@@ -11,7 +11,7 @@ class Launcher:
         if slot is not None:
             try:
                 slot.set_fire_button_state(False)
-            except RuntimeError:
+            except (AttributeError, RuntimeError, TypeError, ValueError):
                 pass
 
     def close(self):

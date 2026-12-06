@@ -5,21 +5,58 @@ import PerformanceMIDI
 /// Serializes strikes on the calling HID thread with timer expirations and desktop edits.
 /// Callbacks made under this lock may enqueue UI work but must never wait for it.
 final class PerformancePads {
+    private struct PeakState {
+        var pressure: Int
+        var samples: Int
+        let hardware: Bool
+        let onsetOverride: Bool
+        let startedAt: UInt64
+        let deadline: DispatchTime
+        let timer: DispatchSourceTimer
+    }
+
     private let lock = NSLock()
     private let timers = DispatchQueue(label: "mk3live.peak", qos: .userInteractive)
     private var bank = PadBank()
-    private var peaks = [Int: (pressure: Int, hardware: Bool, deadline: DispatchTime, timer: DispatchSourceTimer)]()
+    private var response = PadResponse.default
+    private var peaks = [Int: PeakState]()
+    private var noteOnNS = [Int: UInt64]()
+    private var lastReleaseNS = [Int: UInt64]()
+    private var recentStrikes = [Int: (timeNS: UInt64, peak: Int)]()
     private var deferredNotes: [UInt8]?
-    private var velocity = VelocityMode.fixed
+    private var velocity = VelocityMode.defaultMode
     private var shifted = false
     private var port: PerformancePort?
+    /// Fired immediately on initial pad contact (before peak window ends) for low-latency visual/LED feedback.
+    var onTouchDown: ((Int) -> Void)?
+    /// Fired if a pending touch is rejected (e.g. neighbor crosstalk) so immediate visual feedback can clear.
+    var onTouchCancelled: ((Int) -> Void)?
     var onEdge: ((Int, Bool) -> Void)?
     var onShortcut: ((PadEvent, Int?) -> Void)?
     var onSend: (([UInt8], Int?) -> Void)?
     var onError: ((Error) -> Void)?
 
+    /// Hardware bounce & crosstalk tuning (only applied to physical hardware strikes).
+    var rearmLockoutNS: UInt64 = 6_000_000
+    var crosstalkWindowNS: UInt64 = 4_000_000
+    var crosstalkRatio: Double = 0.18
+    var crosstalkSourceFloor: Int = 900
+    var crosstalkVictimCeiling: Int = 350
+    var aftertouchSettleNS: UInt64 = 25_000_000
+
+    init() {
+        bank.apply(response)
+    }
+
     var snapshot: PadBank { lock.withLock { bank } }
+    var currentResponse: PadResponse { lock.withLock { response } }
     var busy: Bool { lock.withLock { !peaks.isEmpty || !bank.held.isEmpty } }
+
+    /// Single-lock snapshot for main-thread UI/LED refreshes.
+    var uiState: (bank: PadBank, busy: Bool, peaking: Set<Int>) {
+        lock.withLock { (bank, !peaks.isEmpty || !bank.held.isEmpty, Set(peaks.keys)) }
+    }
+
     func setPort(_ value: PerformancePort?) { lock.withLock { port = value } }
     func setShift(_ value: Bool) { lock.withLock { shifted = value } }
 
@@ -27,6 +64,14 @@ final class PerformancePads {
         lock.withLock {
             for pad in Array(peaks.keys) { finishPeak(pad) }
             velocity = value
+        }
+    }
+
+    func setResponse(_ value: PadResponse) {
+        lock.withLock {
+            for pad in Array(peaks.keys) { finishPeak(pad) }
+            response = value
+            bank.apply(value)
         }
     }
 
@@ -42,55 +87,144 @@ final class PerformancePads {
         }
     }
 
-    func sample(_ pad: Int, pressure: Int, hardware: Bool = false) {
+    func sample(_ pad: Int, pressure: Int, flags: Int = 0, hardware: Bool = false) {
         lock.withLock {
             let now = DispatchTime.now()
+            let nowNS = now.uptimeNanoseconds
+            let pressLimit = bank.pressThreshold(for: pad)
+            let releaseLimit = bank.releaseThreshold(for: pad)
+            // MK3 HID report 0x02 upper nibble: 0x1 = hardware Note-On, 0x2/0x3 = hardware Note-Off.
+            let hardwareNoteOn = hardware && flags == 0x1 && pressure >= max(24, pressLimit / 2)
+            let hardwareNoteOff = hardware && (flags == 0x2 || flags == 0x3)
+
             if let peak = peaks[pad] {
-                if now < peak.deadline && pressure > bank.release {
-                    if pressure > peak.pressure { peaks[pad]?.pressure = pressure }
+                if !hardwareNoteOff && now < peak.deadline && pressure > releaseLimit {
+                    if pressure > peak.pressure {
+                        peaks[pad]?.pressure = pressure
+                        peaks[pad]?.samples += 1
+                        return
+                    }
+                    // Early-peak detection: once pressure clearly drops past the crest, fire immediately
+                    // instead of waiting out the rest of the peak window.
+                    if peak.samples >= 2 && peak.pressure - pressure >= 32 {
+                        finishPeak(pad)
+                        return
+                    }
+                    peaks[pad]?.samples += 1
                     return
                 }
                 finishPeak(pad)
+                if hardwareNoteOff || pressure <= releaseLimit {
+                    emit(pad, pressure: 0, shift: shifted, hardware: hardware, nowNS: nowNS)
+                    return
+                }
             }
-            let shortcut = shifted && (pad == 12 || pad == 13)
-            if velocity.windowMS > 0 && pressure >= bank.press && !bank.isDown(pad) && !shortcut {
-                let timer = DispatchSource.makeTimerSource(flags: .strict, queue: timers)
-                let deadline = now + .milliseconds(velocity.windowMS)
-                timer.setEventHandler { [weak self] in
-                    guard let self else { return }
-                    self.lock.withLock {
-                        if self.peaks[pad]?.deadline == deadline { self.finishPeak(pad) }
+
+            if bank.isSounding(pad) {
+                if hardwareNoteOff || pressure <= releaseLimit {
+                    emit(pad, pressure: 0, shift: shifted, hardware: hardware, nowNS: nowNS)
+                } else if response.aftertouch,
+                          let started = noteOnNS[pad],
+                          nowNS &- started >= aftertouchSettleNS {
+                    let level = response.aftertouchValue(pressure: pressure, pad: pad)
+                    if let message = bank.aftertouch(pad, value: level) {
+                        send(message, source: hardware ? pad : nil)
                     }
                 }
-                peaks[pad] = (pressure, hardware, deadline, timer)
-                timer.schedule(deadline: deadline, leeway: .nanoseconds(0))
-                timer.resume()
-            } else {
-                emit(pad, pressure: pressure, shift: shifted, hardware: hardware)
+                return
+            }
+
+            let shortcut = shifted && (pad == 12 || pad == 13)
+            let triggersOnset = hardwareNoteOn || pressure >= pressLimit
+            if triggersOnset && !bank.isDown(pad) {
+                // Reject weak mechanical bounce immediately following release on physical hardware.
+                if hardware && !hardwareNoteOn,
+                   let releasedAt = lastReleaseNS[pad],
+                   nowNS &- releasedAt < rearmLockoutNS,
+                   pressure < pressLimit * 2 {
+                    return
+                }
+                if velocity.windowMS > 0 && !shortcut {
+                    let timer = DispatchSource.makeTimerSource(flags: .strict, queue: timers)
+                    let deadline = now + .milliseconds(velocity.windowMS)
+                    timer.setEventHandler { [weak self] in
+                        guard let self else { return }
+                        self.lock.withLock {
+                            if self.peaks[pad]?.deadline == deadline { self.finishPeak(pad) }
+                        }
+                    }
+                    peaks[pad] = PeakState(pressure: pressure, samples: 1, hardware: hardware,
+                                           onsetOverride: hardwareNoteOn, startedAt: nowNS,
+                                           deadline: deadline, timer: timer)
+                    timer.schedule(deadline: deadline, leeway: .nanoseconds(0))
+                    timer.resume()
+                    // Deliver visual/LED feedback right away instead of waiting for peak-window expiry.
+                    onTouchDown?(pad)
+                    return
+                }
+                emit(pad, pressure: pressure, shift: shifted, hardware: hardware,
+                     onsetOverride: hardwareNoteOn, nowNS: nowNS)
+                return
+            }
+
+            emit(pad, pressure: hardwareNoteOff ? 0 : pressure, shift: shifted, hardware: hardware, nowNS: nowNS)
+        }
+    }
+
+    private func isCrosstalk(_ pad: Int, peak: Int, nowNS: UInt64) -> Bool {
+        guard peak < crosstalkVictimCeiling else { return false }
+        for (source, hit) in recentStrikes where PadBank.areAdjacent(pad, source) {
+            if nowNS >= hit.timeNS && nowNS - hit.timeNS <= crosstalkWindowNS &&
+               Double(peak) <= Double(hit.peak) * crosstalkRatio {
+                return true
             }
         }
+        return false
     }
 
     private func finishPeak(_ pad: Int) {
         guard let peak = peaks.removeValue(forKey: pad) else { return }
         peak.timer.cancel()
-        emit(pad, pressure: peak.pressure, shift: false, hardware: peak.hardware)
+        let nowNS = DispatchTime.now().uptimeNanoseconds
+        if peak.hardware && isCrosstalk(pad, peak: peak.pressure, nowNS: nowNS) {
+            bank.suppressUntilRelease([pad])
+            onTouchCancelled?(pad)
+            return
+        }
+        emit(pad, pressure: peak.pressure, shift: false, hardware: peak.hardware,
+             onsetOverride: peak.onsetOverride, nowNS: nowNS)
     }
 
-    private func emit(_ pad: Int, pressure: Int, shift: Bool, hardware: Bool) {
+    private func emit(_ pad: Int, pressure: Int, shift: Bool, hardware: Bool,
+                      onsetOverride: Bool = false, nowNS: UInt64 = DispatchTime.now().uptimeNanoseconds) {
         let before = bank.isSounding(pad)
-        let strength = velocity.velocity(peak: pressure, threshold: bank.press)
-        switch bank.input(pad, pressure: pressure, shift: shift, velocity: strength) {
+        if !before && hardware && (onsetOverride || pressure >= bank.pressThreshold(for: pad)) &&
+           isCrosstalk(pad, peak: pressure, nowNS: nowNS) {
+            bank.suppressUntilRelease([pad])
+            return
+        }
+        let strength = velocity.velocity(peak: pressure, response: response, pad: pad)
+        switch bank.input(pad, pressure: pressure, shift: shift, velocity: strength, onsetOverride: onsetOverride) {
         case .midi(let message): send(message, source: hardware ? pad : nil)
         case let event?: onShortcut?(event, hardware ? pad : nil)
         case nil: break
         }
-        if before != bank.isSounding(pad) {
+        let after = bank.isSounding(pad)
+        if before != after {
+            if after {
+                noteOnNS[pad] = nowNS
+                if hardware && pressure >= crosstalkSourceFloor {
+                    recentStrikes[pad] = (nowNS, pressure)
+                }
+            } else {
+                noteOnNS.removeValue(forKey: pad)
+                lastReleaseNS[pad] = nowNS
+            }
             if let notes = deferredNotes, peaks.isEmpty && bank.held.isEmpty {
                 bank.setNotes(notes)
                 deferredNotes = nil
             }
-            onEdge?(pad, !before)
+            onEdge?(pad, after)
         }
     }
 
@@ -107,6 +241,7 @@ final class PerformancePads {
             if waitForRelease { bank.suppressUntilRelease(Array(peaks.keys)) }
             for peak in peaks.values { peak.timer.cancel() }
             peaks.removeAll()
+            noteOnNS.removeAll()
             for message in bank.releaseAll(waitForRelease: waitForRelease) { send(message) }
             if let notes = deferredNotes { bank.setNotes(notes); deferredNotes = nil }
         }

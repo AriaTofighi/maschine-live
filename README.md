@@ -32,7 +32,7 @@ If notes play twice, turn off **Track** for the Maschine's own MIDI port.
 2. Connect the MK3. The app starts input and claims the displays when it finds the controller, including after a reconnect. If macOS requests **Input Monitoring**, allow MK3Live and reopen it.
 3. To use the controller with another app, turn off **MK3 input** and **Displays**. The switches stay off until you turn them on, reconnect the controller, or relaunch MK3Live.
 
-Pads play at a fixed velocity of 100. Choose another velocity mode in the **Pads** section.
+Pads start in **Peak · 4 ms**. Soft taps send lower velocities and harder strikes send higher ones. Press **FIXED VEL** for a constant velocity of 100, then press it again to return to your previous response. You can change the response under **Pads › Velocity**.
 
 ## Pages
 

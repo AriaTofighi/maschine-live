@@ -171,9 +171,9 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
             size = NSSize(width: width, height: width * region.height / region.width + below)
             minimum = NSSize(width: 520 + inspector, height: 300 + chrome)
         } else {
-            let plateHeight = min(design.height * 0.92, screen.height - chrome - below - 40 - 24)
+            let plateHeight = min(design.height * 0.92, screen.height - chrome - below - 24)
             let plateWidth = plateHeight * design.width / design.height
-            size = NSSize(width: plateWidth + 40, height: plateHeight + 40 + below)
+            size = NSSize(width: plateWidth, height: plateHeight + below)
             minimum = NSSize(width: 640 + inspector, height: 520 + chrome)
         }
         size.width += inspector

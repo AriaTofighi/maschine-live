@@ -362,16 +362,14 @@ final class FaceplateView: NSView {
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        let body = NSBezierPath(roundedRect: Self.body, xRadius: 8, yRadius: 8)
+        // Square to the window edges: the faceplate fills the stage with no margin.
         NSGradient(starting: NSColor(srgbRed: 0.135, green: 0.135, blue: 0.145, alpha: 1),
-                   ending: NSColor(srgbRed: 0.095, green: 0.095, blue: 0.105, alpha: 1))!.draw(in: body, angle: 90)
+                   ending: NSColor(srgbRed: 0.095, green: 0.095, blue: 0.105, alpha: 1))!.draw(in: Self.body, angle: 90)
         NSColor(white: 1, alpha: 0.07).setStroke()
         let edge = NSBezierPath()
-        edge.move(to: NSPoint(x: 8, y: Self.body.minY + 0.5))
-        edge.line(to: NSPoint(x: Self.body.maxX - 8, y: Self.body.minY + 0.5))
+        edge.move(to: NSPoint(x: Self.body.minX, y: Self.body.minY + 0.5))
+        edge.line(to: NSPoint(x: Self.body.maxX, y: Self.body.minY + 0.5))
         edge.stroke()
-        NSColor(white: 0, alpha: 0.9).setStroke()
-        body.stroke()
 
         // Sunken wells around the screens and the pad grid.
         for well in [Layout.screenWell, Layout.padWell] {
@@ -415,7 +413,6 @@ final class FaceplateStage: NSView {
     var collapsed = false
     /// How much of the faceplate shows: 0 is the screens close-up, 1 is the whole controller.
     var reveal: CGFloat = 1 { didSet { guard reveal != oldValue else { return }; needsLayout = true; needsDisplay = true } }
-    private let margin: CGFloat = 20
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -442,7 +439,7 @@ final class FaceplateStage: NSView {
         let region = NSRect(x: close.minX + (full.minX - close.minX) * t, y: close.minY + (full.minY - close.minY) * t,
                             width: close.width + (full.width - close.width) * t,
                             height: close.height + (full.height - close.height) * t)
-        let room = bounds.insetBy(dx: margin * t, dy: margin * t)
+        let room = bounds  // No margin: the faceplate art has its own.
         let scale = max(0.3, min(room.width / region.width, room.height / region.height))
         plate.frame = NSRect(x: room.midX - (region.midX - full.minX) * scale, y: room.midY - (region.midY - full.minY) * scale,
                              width: full.width * scale, height: full.height * scale)

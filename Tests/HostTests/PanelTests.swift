@@ -111,4 +111,40 @@ final class PanelTests: XCTestCase {
         XCTAssertTrue(PanelFace.controls(rightChanged, panel: 0).rendersSame(as: .controls(initial, panel: 0)))
         XCTAssertFalse(PanelFace.controls(rightChanged, panel: 1).rendersSame(as: .controls(initial, panel: 1)))
     }
+
+    func testRetainedDrumSelectionRenderingMatchesFullRedrawAndSkipsLiveEcho() throws {
+        func makeLayout(liveSelected: Int) throws -> DrumLayout {
+            let pads: [[String: Any]] = (0..<16).map { i in
+                ["note": 36 + i, "name": i < 12 ? "Pad \(i + 1)" : "", "occupied": i < 12,
+                 "selected": i == liveSelected, "muted": i == 2, "solo": i == 3, "color": 0x33AAFF]
+            }
+            let json: [String: Any] = ["target": "Drums", "status": "", "pads": pads]
+            return try JSONDecoder().decode(DrumLayout.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let layout0 = try makeLayout(liveSelected: 0)
+        let first = PanelFace.drums(layout0, selectedIndex: 0)
+        let second = PanelFace.drums(layout0, selectedIndex: 15) // jump from occupied bottom-left to empty top-right
+        let third = PanelFace.drums(layout0, selectedIndex: 5)
+
+        let canvas = MK3DisplayProtocol.makeCanvas(antialias: true)
+        var pixels = [UInt8](repeating: 0, count: MK3DisplayProtocol.payloadBytes)
+        let initialRegions = first.renderDirtyRegions(into: canvas, replacing: nil)
+        XCTAssertEqual(initialRegions.count, 1)
+        MK3DisplayProtocol.rgb565(from: canvas, rows: 0..<MK3DisplayProtocol.height, into: &pixels)
+
+        let regions2 = second.renderDirtyRegions(into: canvas, replacing: first)
+        XCTAssertEqual(regions2.count, 2)
+        XCTAssertLessThan(regions2.reduce(0) { $0 + $1.pixelCount }, MK3DisplayProtocol.pixelCount / 8)
+        for region in regions2 { MK3DisplayProtocol.rgb565(from: canvas, rows: region.y, into: &pixels) }
+        XCTAssertEqual(pixels, MK3DisplayProtocol.rgb565(from: second.render()))
+
+        let regions3 = third.renderDirtyRegions(into: canvas, replacing: second)
+        XCTAssertEqual(regions3.count, 2)
+        for region in regions3 { MK3DisplayProtocol.rgb565(from: canvas, rows: region.y, into: &pixels) }
+        XCTAssertEqual(pixels, MK3DisplayProtocol.rgb565(from: third.render()))
+
+        // When Live echoes back selected=15 later, the left screen renders identically and skips redraw/USB.
+        let layout15 = try makeLayout(liveSelected: 15)
+        XCTAssertTrue(PanelFace.drums(layout15, selectedIndex: nil).rendersSame(as: second))
+    }
 }

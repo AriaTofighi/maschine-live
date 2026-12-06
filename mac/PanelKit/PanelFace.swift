@@ -10,7 +10,7 @@ public enum PanelFace: Equatable {
     case transport(playing: Bool, volume: String)
     case controls(ControlPage, panel: Int)
     case browser(ControlPage, detail: Bool, waveform: Waveform?)
-    case drums(DrumLayout)
+    case drums(DrumLayout, selectedIndex: Int? = nil)
     case drumDetail(pad: DrumLayout.Pad?, editTrack: String, tempo: Double, playing: Bool, volume: String, recordTarget: String)
     case marker(panel: Int, frame: Int)
 
@@ -56,6 +56,22 @@ public enum PanelFace: Equatable {
         return (a ?? []).dropFirst(start).prefix(2).elementsEqual((b ?? []).dropFirst(start).prefix(2))
     }
 
+    private static func effectiveSelection(_ layout: DrumLayout, override: Int?) -> Int? {
+        if let override, layout.pads.indices.contains(override) { return override }
+        return layout.pads.firstIndex(where: \.selected)
+    }
+
+    private static func drumsContentEqual(_ a: DrumLayout, _ b: DrumLayout) -> Bool {
+        guard a.target == b.target, a.layoutTrack == b.layoutTrack, a.pads.count == b.pads.count else { return false }
+        for (lhs, rhs) in zip(a.pads.prefix(16), b.pads.prefix(16)) {
+            if lhs.note != rhs.note || lhs.name != rhs.name || lhs.occupied != rhs.occupied ||
+               lhs.muted != rhs.muted || lhs.solo != rhs.solo || lhs.color != rhs.color {
+                return false
+            }
+        }
+        return true
+    }
+
     public func rendersSame(as previous: PanelFace?) -> Bool {
         if case let .controls(a, panel) = self, case let .controls(b, oldPanel) = previous,
            panel == oldPanel {
@@ -65,6 +81,10 @@ public enum PanelFace: Equatable {
                 Self.panelGridEqual(a.pads, b.pads, panel: panel) &&
                 Self.panelGridEqual(a.lights, b.lights, panel: panel) &&
                 (a.rows ?? []).dropFirst(start).prefix(4).elementsEqual((b.rows ?? []).dropFirst(start).prefix(4))
+        }
+        if case let .drums(a, selA) = self, case let .drums(b, selB) = previous {
+            return Self.effectiveSelection(a, override: selA) == Self.effectiveSelection(b, override: selB) &&
+                Self.drumsContentEqual(a, b)
         }
         return self == previous
     }
@@ -114,6 +134,43 @@ public enum PanelFace: Equatable {
         return 0..<bandHeight
     }
 
+    private static func drumPadBox(_ index: Int) -> CGRect {
+        CGRect(x: CGFloat((index % 4) * 120 + 3), y: CGFloat((index / 4) * 57 + 3), width: 114, height: 52)
+    }
+
+    private func renderDrumSelectionChanges(after previous: PanelFace?, into canvas: CGContext) -> [MK3DisplayProtocol.DirtyRect]? {
+        guard case let .drums(layout, sel) = self,
+              case let .drums(oldLayout, oldSel) = previous,
+              Self.drumsContentEqual(layout, oldLayout) else { return nil }
+        let oldIndex = Self.effectiveSelection(oldLayout, override: oldSel)
+        let newIndex = Self.effectiveSelection(layout, override: sel)
+        guard oldIndex != newIndex else { return [] }
+        var dirty = [MK3DisplayProtocol.DirtyRect]()
+        func rect(for box: CGRect) -> MK3DisplayProtocol.DirtyRect {
+            MK3DisplayProtocol.DirtyRect(
+                x: Int(box.minX)..<Int(box.maxX),
+                y: (canvas.height - Int(box.maxY))..<(canvas.height - Int(box.minY))
+            )
+        }
+        if let oldIndex, oldIndex < 16 {
+            let box = Self.drumPadBox(oldIndex)
+            let pad = layout.pads[oldIndex]
+            canvas.setFillColor(gray: pad.occupied ? 0.19 : 0.1, alpha: 1)
+            canvas.fill(CGRect(x: box.minX, y: box.minY, width: box.width, height: 2))
+            canvas.fill(CGRect(x: box.minX, y: box.maxY - 2, width: box.width, height: 2))
+            canvas.fill(CGRect(x: box.minX, y: box.minY, width: 2, height: box.height))
+            canvas.fill(CGRect(x: box.maxX - 2, y: box.minY, width: 2, height: box.height))
+            dirty.append(rect(for: box))
+        }
+        if let newIndex, newIndex < 16 {
+            let box = Self.drumPadBox(newIndex)
+            canvas.setStrokeColor(gray: 1, alpha: 1)
+            canvas.stroke(box.insetBy(dx: 1, dy: 1), width: 2)
+            dirty.append(rect(for: box))
+        }
+        return dirty
+    }
+
     private static func drawMeter(_ level: Int?, y: CGFloat, into canvas: CGContext) {
         guard let level, level > 0 else { return }
         canvas.setFillColor(red: 0.3, green: 0.8, blue: 0.5, alpha: 1)
@@ -122,18 +179,35 @@ public enum PanelFace: Equatable {
 
     public func render(into canvas: CGContext = MK3DisplayProtocol.makeCanvas(antialias: true),
                        replacing previous: PanelFace? = nil) -> CGContext {
-        _ = renderDirtyRows(into: canvas, replacing: previous)
+        _ = renderDirtyRegions(into: canvas, replacing: previous)
         return canvas
     }
 
     /// Renders into `canvas` and returns the top-down bitmap row range modified by this update.
     @discardableResult
     public func renderDirtyRows(into canvas: CGContext, replacing previous: PanelFace? = nil) -> Range<Int> {
+        let regions = renderDirtyRegions(into: canvas, replacing: previous)
+        guard let first = regions.first else { return 0..<0 }
+        let top = regions.reduce(first.y.lowerBound) { min($0, $1.y.lowerBound) }
+        let bottom = regions.reduce(first.y.upperBound) { max($0, $1.y.upperBound) }
+        return top..<bottom
+    }
+
+    /// Renders into `canvas` and returns the top-down bitmap rectangles modified by this update.
+    @discardableResult
+    public func renderDirtyRegions(into canvas: CGContext, replacing previous: PanelFace? = nil) -> [MK3DisplayProtocol.DirtyRect] {
         canvas.saveGState()
         defer { canvas.restoreGState() }
-        if let dirty = renderMeterChanges(after: previous, into: canvas) { return dirty }
-        if let dirty = renderDrumDetailChanges(after: previous, into: canvas) { return dirty }
-        let fullRows = 0..<canvas.height
+        if let dirty = renderMeterChanges(after: previous, into: canvas) {
+            return dirty.isEmpty ? [] : [MK3DisplayProtocol.DirtyRect(x: 14..<192, y: dirty)]
+        }
+        if let dirty = renderDrumDetailChanges(after: previous, into: canvas) {
+            return dirty.isEmpty ? [] : [MK3DisplayProtocol.DirtyRect(x: 0..<canvas.width, y: dirty)]
+        }
+        if let dirty = renderDrumSelectionChanges(after: previous, into: canvas) {
+            return dirty
+        }
+        let fullRegions = [MK3DisplayProtocol.DirtyRect(x: 0..<canvas.width, y: 0..<canvas.height)]
         let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
         canvas.setFillColor(gray: 0.07, alpha: 1)
         canvas.fill(bounds)
@@ -147,7 +221,7 @@ public enum PanelFace: Equatable {
         case .waiting(let status):
             draw("MASCHINE LIVE", size: 15, y: 152, gray: 0.45)
             draw(status, size: 30, y: 108, gray: 0.92)
-            return fullRows
+            return fullRegions
         case let .track(name, tempo):
             (label, value, detail) = ("SELECTED TRACK", name, String(format: "%.1f BPM", tempo))
         case let .transport(playing, volume):
@@ -178,7 +252,7 @@ public enum PanelFace: Equatable {
                 Self.drawMeter(row.meter, y: y - 10, into: canvas)
             }
             draw(page.footer ?? "", size: 14, y: 12, gray: 0.8, x: 12, width: 456)
-            return fullRows
+            return fullRegions
         case let .browser(page, detail, waveform):
             draw(detail ? (page.title ?? "Selection") : "Places", size: 24, y: 238, gray: 1)
             if detail {
@@ -201,16 +275,16 @@ public enum PanelFace: Equatable {
                          y: CGFloat(207 - 27 * i), gray: row.selected == true ? 1 : 0.74)
                 }
             }
-            return fullRows
-        case let .drums(layout):
+            return fullRegions
+        case let .drums(layout, selectedOverride):
+            let selected = Self.effectiveSelection(layout, override: selectedOverride)
             draw(layout.target.isEmpty ? "Layout · " + (layout.layoutTrack ?? "") : layout.target, size: 23, y: 237, gray: 1, x: 8)
             for (index, pad) in layout.pads.prefix(16).enumerated() {
-                let x = CGFloat((index % 4) * 120 + 3)
-                let y = CGFloat((index / 4) * 57 + 3)
-                let box = CGRect(x: x, y: y, width: 114, height: 52)
+                let box = Self.drumPadBox(index)
+                let x = box.minX, y = box.minY
                 canvas.setFillColor(gray: pad.occupied ? 0.19 : 0.1, alpha: 1)
                 canvas.fill(box)
-                if pad.selected {
+                if index == selected {
                     canvas.setStrokeColor(gray: 1, alpha: 1)
                     canvas.stroke(box.insetBy(dx: 1, dy: 1), width: 2)
                 }
@@ -225,7 +299,7 @@ public enum PanelFace: Equatable {
                 draw("\(index + 1) · \(pad.note)" + flags, size: 14, y: y + 31, gray: 0.8, x: x + 12, width: 98)
                 draw(pad.occupied ? pad.name : "Empty", size: 16, y: y + 8, gray: 1, x: x + 12, width: 98)
             }
-            return fullRows
+            return fullRegions
         case let .drumDetail(pad, editTrack, tempo, playing, volume, recordTarget):
             draw(pad.map { "MIDI note \($0.note)" } ?? "MIDI", size: 20, y: 235, gray: 0.8)
             draw(pad.map { $0.occupied ? $0.name : "Empty" } ?? "Fixed bank", size: 38, y: 183, gray: 1)
@@ -233,17 +307,17 @@ public enum PanelFace: Equatable {
                  size: 26, y: 124, gray: 0.9)
             draw("Edit: " + editTrack + " · " + volume, size: 22, y: 73, gray: 0.8)
             draw(recordTarget, size: 20, y: 23, gray: 0.9)
-            return fullRows
+            return fullRegions
         case let .marker(panel, frame):
             canvas.setFillColor(red: panel == 0 ? 0.4 : 0, green: 0.1, blue: panel == 1 ? 0.5 : 0, alpha: 1)
             canvas.fill(bounds)
             canvas.setFillColor(gray: 1, alpha: 1)
             canvas.fill(CGRect(x: (frame * (panel + 1) * 20) % 460, y: panel == 0 ? 41 : 173, width: 16, height: 37))
-            return fullRows
+            return fullRegions
         }
         draw(label, size: 19, y: 216, gray: 0.76)
         draw(value, size: 42, y: 132, gray: 1)
         draw(detail, size: 29, y: 42, gray: 0.9)
-        return fullRows
+        return fullRegions
     }
 }

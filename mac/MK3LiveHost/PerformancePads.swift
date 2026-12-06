@@ -218,11 +218,12 @@ final class PerformancePads {
             return
         }
         emit(pad, pressure: peak.pressure, shift: false, hardware: peak.hardware,
-             onsetOverride: peak.onsetOverride, nowNS: nowNS)
+             onsetOverride: peak.onsetOverride, fromPeak: true, nowNS: nowNS)
     }
 
     private func emit(_ pad: Int, pressure: Int, shift: Bool, hardware: Bool,
-                      onsetOverride: Bool = false, nowNS: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+                      onsetOverride: Bool = false, fromPeak: Bool = false,
+                      nowNS: UInt64 = DispatchTime.now().uptimeNanoseconds) {
         let before = bank.isSounding(pad)
         if !before && hardware && (onsetOverride || pressure >= bank.pressThreshold(for: pad)) &&
            isCrosstalk(pad, peak: pressure, nowNS: nowNS) {
@@ -242,6 +243,7 @@ final class PerformancePads {
                 if hardware && pressure >= crosstalkSourceFloor {
                     recentStrikes[pad] = (nowNS, pressure)
                 }
+                if !fromPeak { onTouchDown?(pad) }
             } else {
                 noteOnNS.removeValue(forKey: pad)
                 lastReleaseNS[pad] = nowNS

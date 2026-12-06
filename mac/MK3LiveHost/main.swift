@@ -75,6 +75,8 @@ final class Host: NSObject, NSApplicationDelegate {
     private var nextLayout: DrumLayout?
     private var layout: DrumLayout?
     private var lastPad: Int?
+    private var pendingHardwareEchoes = [(note: UInt8, timeNS: UInt64)]()
+    private static let hardwareEchoWindowNS: UInt64 = 300_000_000
     private var selectedTrack = ""
     private var tempo = 0.0
     var volume = ""
@@ -220,7 +222,7 @@ final class Host: NSObject, NSApplicationDelegate {
         performance.onTouchDown = { [weak self] pad in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.lastPad = pad
+                self.recordHardwarePadFocus(pad)
                 self.peakingPads.insert(pad)
                 self.flushPadFeedback(urgent: true)
             }
@@ -237,7 +239,8 @@ final class Host: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.peakingPads.remove(pad)
-                if held { self.lastPad = pad }
+                // Do not overwrite `lastPad` here: `onTouchDown` already set focus in exact press order,
+                // so an earlier pad whose peak timer finishes later cannot revert focus backward.
                 self.flushPadFeedback(urgent: held)
             }
         }
@@ -473,6 +476,22 @@ final class Host: NSObject, NSApplicationDelegate {
         updateLEDs()
     }
 
+    func recordHardwarePadFocus(_ pad: Int, nowNS: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        lastPad = pad
+        pruneHardwareEchoes(nowNS: nowNS)
+        let notes = bank.notes
+        if notes.indices.contains(pad), notes[pad] < 128 {
+            pendingHardwareEchoes.append((note: notes[pad], timeNS: nowNS))
+            if pendingHardwareEchoes.count > 32 {
+                pendingHardwareEchoes.removeFirst(pendingHardwareEchoes.count - 32)
+            }
+        }
+    }
+
+    private func pruneHardwareEchoes(nowNS: UInt64) {
+        pendingHardwareEchoes.removeAll { nowNS >= $0.timeNS && nowNS - $0.timeNS > Self.hardwareEchoWindowNS }
+    }
+
     private func applyLayout(currentBank: PadBank? = nil) {
         let activeBank = currentBank ?? bank
         let notes: [UInt8]
@@ -481,9 +500,28 @@ final class Host: NSObject, NSApplicationDelegate {
         } else { notes = nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note) }
         let rebind = notes != activeBank.notes || nextLayout?.target != layout?.target
         guard performance.bind(notes, deferWhileHeld: rebind) else { return }
-        if rebind { lastPad = nil }
-        if nextLayout?.pads.first(where: \.selected)?.note != layout?.pads.first(where: \.selected)?.note {
+        if rebind {
             lastPad = nil
+            pendingHardwareEchoes.removeAll()
+        } else {
+            let nextSelected = nextLayout?.pads.first(where: \.selected)?.note
+            let prevSelected = layout?.pads.first(where: \.selected)?.note
+            if nextSelected != prevSelected {
+                pruneHardwareEchoes(nowNS: DispatchTime.now().uptimeNanoseconds)
+                if let nextSelected,
+                   let match = pendingHardwareEchoes.firstIndex(where: { $0.note == nextSelected }) {
+                    // Consume this delayed Auto-Select echo from an earlier hardware hit.
+                    pendingHardwareEchoes.removeFirst(match + 1)
+                    let lastNote = lastPad.flatMap { activeBank.notes.indices.contains($0) ? activeBank.notes[$0] : nil }
+                    if pendingHardwareEchoes.isEmpty && nextSelected == lastNote {
+                        lastPad = nil
+                    }
+                } else {
+                    // Selection changed outside recent hardware strikes (e.g. mouse click in Live).
+                    pendingHardwareEchoes.removeAll()
+                    lastPad = nil
+                }
+            }
         }
         layout = nextLayout
     }
@@ -492,9 +530,13 @@ final class Host: NSObject, NSApplicationDelegate {
         guard session != nil, !selectedTrack.isEmpty else { return }
         var notes = [String]()
         if let layout, !layout.target.isEmpty || layout.hasRack {
-            let pad = layout.hasRack ? lastPad.map { layout.pads[PadBank.printedIndex($0)] }
-                ?? layout.pads.first(where: \.selected) ?? layout.pads[0] : nil
-            let left = layout.hasRack ? PanelFace.drums(layout) : .track(name: selectedTrack, tempo: tempo)
+            let selectedIndex = layout.hasRack
+                ? (lastPad.map(PadBank.printedIndex) ?? layout.pads.firstIndex(where: \.selected))
+                : nil
+            let pad = layout.hasRack ? (selectedIndex.map { layout.pads[$0] } ?? layout.pads[0]) : nil
+            let left = layout.hasRack
+                ? PanelFace.drums(layout, selectedIndex: selectedIndex)
+                : .track(name: selectedTrack, tempo: tempo)
             let label = layout.record == "finish" ? "Finish" : "Session Record"
             let destination = layout.target.isEmpty ? layout.status : layout.scene.flatMap { $0 > 0 ? $0 : nil }.map { "\(label) · \(layout.target) · Scene \($0)" } ?? ""
             liveFaces = [left, .drumDetail(pad: pad, editTrack: selectedTrack, tempo: tempo,
@@ -864,16 +906,19 @@ final class Host: NSObject, NSApplicationDelegate {
             var images = [(Int, CGImage)]()
             for panel in changed {
                 let canvas = self.canvases[panel]
-                let dirtyRows = faces[panel].renderDirtyRows(into: canvas, replacing: self.drawnFaces[panel])
+                let dirtyRegions = faces[panel].renderDirtyRegions(into: canvas, replacing: self.drawnFaces[panel])
                 self.drawnFaces[panel] = faces[panel]
                 if sendToHardware {
                     let syncFull = !self.pixelsValid[panel]
-                    let rowsToConvert = syncFull ? (0..<canvas.height) : dirtyRows
-                    if !rowsToConvert.isEmpty {
-                        MK3DisplayProtocol.rgb565(from: canvas, rows: rowsToConvert, into: &self.pixels[panel])
+                    if syncFull {
+                        MK3DisplayProtocol.rgb565(from: canvas, rows: 0..<canvas.height, into: &self.pixels[panel])
                         self.pixelsValid[panel] = true
-                        self.panels.send(display: panel, pixels565: self.pixels[panel],
-                                         dirtyRows: syncFull ? nil : dirtyRows)
+                        self.panels.send(display: panel, pixels565: self.pixels[panel], dirtyRegions: nil)
+                    } else if !dirtyRegions.isEmpty {
+                        for region in dirtyRegions {
+                            MK3DisplayProtocol.rgb565(from: canvas, rows: region.y, into: &self.pixels[panel])
+                        }
+                        self.panels.send(display: panel, pixels565: self.pixels[panel], dirtyRegions: dirtyRegions)
                     }
                 } else {
                     self.pixelsValid[panel] = false

@@ -107,4 +107,54 @@ final class ControllerFeedbackTests: XCTestCase {
         XCTAssertTrue(PanelFace.controls(page, panel: 0).rendersSame(as: .controls(old, panel: 0)))
         XCTAssertFalse(PanelFace.controls(page, panel: 1).rendersSame(as: .controls(old, panel: 1)))
     }
+
+    func testRapidAlternatingPadsIgnoreStaleLiveEchoesButFollowMouseClick() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "test"
+        func receive(liveSelected: Int) throws {
+            let pads: [[String: Any]] = (0..<16).map { i in
+                ["note": 36 + i, "name": "Pad \(i + 1)", "occupied": true,
+                 "selected": i == liveSelected, "muted": false, "solo": false, "color": 0xFF8800]
+            }
+            let payload: [String: Any] = [
+                "selected": "Drums", "tempo": 120, "playing": false,
+                "drums": ["target": "Drums", "status": "", "pads": pads] as [String: Any],
+                "page": ["mode": "Drum", "generation": 1] as [String: Any]
+            ]
+            let bytes = try JSONSerialization.data(withJSONObject: payload)
+            host.receiveSnapshot("test", state: try JSONDecoder().decode(LiveState.self, from: bytes))
+        }
+        func shownIndex() -> Int? {
+            guard case let .drums(layout, sel) = host.liveFaces[0] else { return nil }
+            return sel ?? layout.pads.firstIndex(where: \.selected)
+        }
+
+        // Start with Live selecting printed pad 0 (HID 12, note 36).
+        try receive(liveSelected: 0)
+        XCTAssertEqual(shownIndex(), 0)
+
+        // Rapid alternating presses: HID 12 (printed 0, note 36) -> HID 13 (printed 1, note 37) -> HID 12 (printed 0, note 36).
+        host.recordHardwarePadFocus(12)
+        host.updateLiveFaces()
+        XCTAssertEqual(shownIndex(), 0)
+        host.recordHardwarePadFocus(13)
+        host.updateLiveFaces()
+        XCTAssertEqual(shownIndex(), 1)
+        host.recordHardwarePadFocus(12)
+        host.updateLiveFaces()
+        XCTAssertEqual(shownIndex(), 0)
+
+        // Live's delayed Auto-Select echo for pad 1 (note 37) arrives late — must NOT glitch back to pad 1!
+        try receive(liveSelected: 1)
+        XCTAssertEqual(shownIndex(), 0)
+
+        // Live's final echo for pad 0 (note 36) arrives — stays smoothly on pad 0 and drains echoes.
+        try receive(liveSelected: 0)
+        XCTAssertEqual(shownIndex(), 0)
+
+        // Now user clicks pad 5 in Live with the mouse — left display immediately follows!
+        try receive(liveSelected: 5)
+        XCTAssertEqual(shownIndex(), 5)
+    }
 }

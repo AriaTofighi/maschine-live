@@ -9,6 +9,24 @@ import CoreGraphics
 ///   + the command `[0x00, half the pixel count (24-bit BE)]` + RGB565 pixels
 ///   + `[0x03,0,0,0]` (blit) + `[0x40,0,0,0]` (end)
 public enum MK3DisplayProtocol {
+    /// Pair-aligned top-down bitmap rectangle for partial display updates.
+    public struct DirtyRect: Equatable {
+        public let x: Range<Int>
+        public let y: Range<Int>
+
+        public init(x: Range<Int>, y: Range<Int>) {
+            let left = max(0, x.lowerBound & ~1)
+            let right = min(MK3DisplayProtocol.width, (x.upperBound + 1) & ~1)
+            let top = max(0, y.lowerBound)
+            let bottom = min(MK3DisplayProtocol.height, y.upperBound)
+            self.x = left < right ? left..<right : 0..<0
+            self.y = top < bottom ? top..<bottom : 0..<0
+        }
+
+        public var isEmpty: Bool { x.isEmpty || y.isEmpty }
+        public var pixelCount: Int { x.count * y.count }
+    }
+
     public static let width = 480
     public static let height = 272
     public static let pixelCount = width * height          // 130560
@@ -24,27 +42,32 @@ public enum MK3DisplayProtocol {
 
     // Compare rows in wire order, including both bytes of each pixel. The command counts
     // pixel pairs, so expand left and right edges to an even boundary.
-    static func changedRegion(previous: [UInt8], pixels: [UInt8], rows: Range<Int>? = nil) -> (x: Range<Int>, y: Range<Int>)? {
+    static func changedRegion(previous: [UInt8], pixels: [UInt8],
+                              x cols: Range<Int>? = nil, rows: Range<Int>? = nil) -> (x: Range<Int>, y: Range<Int>)? {
         precondition(previous.count == payloadBytes && pixels.count == payloadBytes)
+        let colStart = cols.map { max(0, $0.lowerBound & ~1) } ?? 0
+        let colEnd = cols.map { min(width, ($0.upperBound + 1) & ~1) } ?? width
         let rowRange = rows.map { max(0, $0.lowerBound)..<min(height, $0.upperBound) } ?? 0..<height
-        guard !rowRange.isEmpty else { return nil }
+        guard colStart < colEnd, !rowRange.isEmpty else { return nil }
         return previous.withUnsafeBytes { old in
             pixels.withUnsafeBytes { new in
-                var left = width, right = 0, top = height, bottom = 0
+                var left = colEnd, right = colStart, top = height, bottom = 0
                 let stride = width * 2
+                let byteStart = colStart * 2
+                let spanBytes = (colEnd - colStart) * 2
                 for y in rowRange {
                     let a = old.baseAddress! + y * stride, b = new.baseAddress! + y * stride
-                    guard memcmp(a, b, stride) != 0 else { continue }
+                    guard memcmp(a + byteStart, b + byteStart, spanBytes) != 0 else { continue }
                     top = min(top, y)
                     bottom = y + 1
                     // All rows are four-byte aligned in length, but the array base need not be.
-                    var x = 0
+                    var x = colStart
                     while x < left {
                         if a.loadUnaligned(fromByteOffset: x * 2, as: UInt32.self) !=
                             b.loadUnaligned(fromByteOffset: x * 2, as: UInt32.self) { left = x; break }
                         x += 2
                     }
-                    x = width
+                    x = colEnd
                     while x > right {
                         if a.loadUnaligned(fromByteOffset: (x - 2) * 2, as: UInt32.self) !=
                             b.loadUnaligned(fromByteOffset: (x - 2) * 2, as: UInt32.self) { right = x; break }

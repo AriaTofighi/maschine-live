@@ -90,7 +90,7 @@ public final class MK3DisplayEngine {
     // dirtyRows is merged so no changed scanline is missed.
     private struct PendingFrame {
         var pixels: [UInt8]
-        var dirtyRows: Range<Int>?
+        var dirtyRegions: [MK3DisplayProtocol.DirtyRect]?
     }
     private let pendingLock = NSLock()
     private var pending: [Int: PendingFrame] = [:]
@@ -148,6 +148,11 @@ public final class MK3DisplayEngine {
     /// not claimed, skipped when identical to the previous frame, and only the latest frame is
     /// kept under high-frequency calls.
     public func send(display: Int, pixels565: [UInt8], dirtyRows: Range<Int>? = nil) {
+        let regions = dirtyRows.map { [MK3DisplayProtocol.DirtyRect(x: 0..<MK3DisplayProtocol.width, y: $0)] }
+        send(display: display, pixels565: pixels565, dirtyRegions: regions)
+    }
+
+    public func send(display: Int, pixels565: [UInt8], dirtyRegions: [MK3DisplayProtocol.DirtyRect]?) {
         guard display == 0 || display == 1 else {
             assertionFailure("MK3DisplayEngine: display 只能是 0(左)或 1(右)")
             return
@@ -157,17 +162,21 @@ public final class MK3DisplayEngine {
             return
         }
         let needsWorker = pendingLock.withLock { () -> Bool in
-            let mergedRows: Range<Int>?
             if let existing = pending[display] {
-                if let a = existing.dirtyRows, let b = dirtyRows {
-                    mergedRows = min(a.lowerBound, b.lowerBound)..<max(a.upperBound, b.upperBound)
+                let merged: [MK3DisplayProtocol.DirtyRect]?
+                if let a = existing.dirtyRegions, let b = dirtyRegions {
+                    var combined = a
+                    for rect in b where !rect.isEmpty && !combined.contains(rect) {
+                        combined.append(rect)
+                    }
+                    merged = combined.count <= 4 ? combined : nil
                 } else {
-                    mergedRows = nil
+                    merged = nil
                 }
-                pending[display] = PendingFrame(pixels: pixels565, dirtyRows: mergedRows)
+                pending[display] = PendingFrame(pixels: pixels565, dirtyRegions: merged)
                 return false
             }
-            pending[display] = PendingFrame(pixels: pixels565, dirtyRows: dirtyRows)
+            pending[display] = PendingFrame(pixels: pixels565, dirtyRegions: dirtyRegions)
             return true
         }
         guard needsWorker else { return }
@@ -176,7 +185,7 @@ public final class MK3DisplayEngine {
             guard let frame = self.pendingLock.withLock({ self.pending.removeValue(forKey: display) }) else {
                 return   // already taken by a newer frame
             }
-            self.transmit(display: display, pixels565: frame.pixels, dirtyRows: frame.dirtyRows)
+            self.transmit(display: display, pixels565: frame.pixels, dirtyRegions: frame.dirtyRegions)
         }
     }
 
@@ -311,30 +320,53 @@ public final class MK3DisplayEngine {
         return packet
     }
 
-    private func transmit(display: Int, pixels565: [UInt8], dirtyRows: Range<Int>?) {
+    private func transmit(display: Int, pixels565: [UInt8], dirtyRegions: [MK3DisplayProtocol.DirtyRect]?) {
         guard let pipe else { return }
-        let packet: NSMutableData
-        var sentRegion: (x: Range<Int>, y: Range<Int>)?
-        if !regionWrites {
-            guard let full = fullPacket(display: display, pixels: pixels565) else { return }
-            packet = full
-        } else if let previous = lastSent[display] {
-            guard let region = MK3DisplayProtocol.changedRegion(previous: previous, pixels: pixels565, rows: dirtyRows) else { return }
-            sentRegion = region
-            let scratch = scratchRegionPacket(display: display)
-            MK3DisplayProtocol.writeTransfer(display: display, pixels565: pixels565, x: region.x, y: region.y, into: scratch)
-            packet = scratch
-        } else {
-            let scratch = scratchRegionPacket(display: display)
-            MK3DisplayProtocol.writeTransfer(display: display, pixels565: pixels565,
-                                             x: 0..<MK3DisplayProtocol.width, y: 0..<MK3DisplayProtocol.height, into: scratch)
-            packet = scratch
-        }
         do {
-            var written = 0
-            try pipe.__sendIORequest(with: packet, bytesTransferred: &written, completionTimeout: 3.0)
-            guard written == packet.length else { throw CocoaError(.fileWriteUnknown) }
-            if regionWrites { updateLastSent(display: display, pixels: pixels565, region: sentRegion) }
+            if !regionWrites {
+                guard let full = fullPacket(display: display, pixels: pixels565) else { return }
+                var written = 0
+                try pipe.__sendIORequest(with: full, bytesTransferred: &written, completionTimeout: 3.0)
+                guard written == full.length else { throw CocoaError(.fileWriteUnknown) }
+            } else if let previous = lastSent[display] {
+                let regionsToSend: [(x: Range<Int>, y: Range<Int>)]
+                if let dirtyRegions, !dirtyRegions.isEmpty {
+                    let tightened = dirtyRegions.compactMap { rect in
+                        MK3DisplayProtocol.changedRegion(previous: previous, pixels: pixels565, x: rect.x, rows: rect.y)
+                    }
+                    guard !tightened.isEmpty else { return }
+                    if tightened.count > 1 {
+                        let minX = tightened.map(\.x.lowerBound).min()!
+                        let maxX = tightened.map(\.x.upperBound).max()!
+                        let minY = tightened.map(\.y.lowerBound).min()!
+                        let maxY = tightened.map(\.y.upperBound).max()!
+                        let unionPixels = (maxX - minX) * (maxY - minY)
+                        let splitPixels = tightened.reduce(0) { $0 + $1.x.count * $1.y.count }
+                        regionsToSend = splitPixels * 2 < unionPixels ? tightened : [(minX..<maxX, minY..<maxY)]
+                    } else {
+                        regionsToSend = tightened
+                    }
+                } else {
+                    guard let region = MK3DisplayProtocol.changedRegion(previous: previous, pixels: pixels565) else { return }
+                    regionsToSend = [region]
+                }
+                let scratch = scratchRegionPacket(display: display)
+                for region in regionsToSend {
+                    MK3DisplayProtocol.writeTransfer(display: display, pixels565: pixels565, x: region.x, y: region.y, into: scratch)
+                    var written = 0
+                    try pipe.__sendIORequest(with: scratch, bytesTransferred: &written, completionTimeout: 3.0)
+                    guard written == scratch.length else { throw CocoaError(.fileWriteUnknown) }
+                    updateLastSent(display: display, pixels: pixels565, region: region)
+                }
+            } else {
+                let scratch = scratchRegionPacket(display: display)
+                MK3DisplayProtocol.writeTransfer(display: display, pixels565: pixels565,
+                                                 x: 0..<MK3DisplayProtocol.width, y: 0..<MK3DisplayProtocol.height, into: scratch)
+                var written = 0
+                try pipe.__sendIORequest(with: scratch, bytesTransferred: &written, completionTimeout: 3.0)
+                guard written == scratch.length else { throw CocoaError(.fileWriteUnknown) }
+                updateLastSent(display: display, pixels: pixels565, region: nil)
+            }
             let completed = DispatchTime.now().uptimeNanoseconds
             DispatchQueue.main.async { self.onFrameWritten?(display, completed) }
         } catch {

@@ -22,6 +22,7 @@ final class PerformancePads {
     private var peaks = [Int: PeakState]()
     private var noteOnNS = [Int: UInt64]()
     private var lastReleaseNS = [Int: UInt64]()
+    private var hardwareReleased = Set<Int>()
     private var recentStrikes = [Int: (timeNS: UInt64, peak: Int)]()
     private var deferredNotes: [UInt8]?
     private var velocity = VelocityMode.defaultMode
@@ -94,8 +95,15 @@ final class PerformancePads {
             let pressLimit = bank.pressThreshold(for: pad)
             let releaseLimit = bank.releaseThreshold(for: pad)
             // MK3 HID report 0x02 upper nibble: 0x1 = hardware Note-On, 0x2/0x3 = hardware Note-Off.
-            let hardwareNoteOn = hardware && flags == 0x1 && pressure >= max(24, pressLimit / 2)
+            // Keep the hardware Note-On floor strictly above releaseLimit (with half the hysteresis
+            // band as margin) so a soft onset can never immediately self-release on the next sample.
+            let hardwareNoteOnThreshold = releaseLimit + max(1, (pressLimit - releaseLimit) / 2)
+            let hardwareNoteOn = hardware && flags == 0x1 && pressure >= hardwareNoteOnThreshold
             let hardwareNoteOff = hardware && (flags == 0x2 || flags == 0x3)
+
+            if !hardware || pressure <= releaseLimit || hardwareNoteOn {
+                hardwareReleased.remove(pad)
+            }
 
             if let peak = peaks[pad] {
                 if !hardwareNoteOff && now < peak.deadline && pressure > releaseLimit {
@@ -116,6 +124,9 @@ final class PerformancePads {
                 finishPeak(pad)
                 if hardwareNoteOff || pressure <= releaseLimit {
                     emit(pad, pressure: 0, shift: shifted, hardware: hardware, nowNS: nowNS)
+                    if hardwareNoteOff && pressure > releaseLimit {
+                        hardwareReleased.insert(pad)
+                    }
                     return
                 }
             }
@@ -123,6 +134,9 @@ final class PerformancePads {
             if bank.isSounding(pad) {
                 if hardwareNoteOff || pressure <= releaseLimit {
                     emit(pad, pressure: 0, shift: shifted, hardware: hardware, nowNS: nowNS)
+                    if hardwareNoteOff && pressure > releaseLimit {
+                        hardwareReleased.insert(pad)
+                    }
                 } else if response.aftertouch,
                           let started = noteOnNS[pad],
                           nowNS &- started >= aftertouchSettleNS {
@@ -131,6 +145,18 @@ final class PerformancePads {
                         send(message, source: hardware ? pad : nil)
                     }
                 }
+                return
+            }
+
+            if hardwareNoteOff {
+                emit(pad, pressure: 0, shift: shifted, hardware: hardware, nowNS: nowNS)
+                if pressure > releaseLimit {
+                    hardwareReleased.insert(pad)
+                }
+                return
+            }
+
+            if hardwareReleased.contains(pad) {
                 return
             }
 
@@ -167,7 +193,7 @@ final class PerformancePads {
                 return
             }
 
-            emit(pad, pressure: hardwareNoteOff ? 0 : pressure, shift: shifted, hardware: hardware, nowNS: nowNS)
+            emit(pad, pressure: pressure, shift: shifted, hardware: hardware, nowNS: nowNS)
         }
     }
 
@@ -242,6 +268,7 @@ final class PerformancePads {
             for peak in peaks.values { peak.timer.cancel() }
             peaks.removeAll()
             noteOnNS.removeAll()
+            hardwareReleased.removeAll()
             for message in bank.releaseAll(waitForRelease: waitForRelease) { send(message) }
             if let notes = deferredNotes { bank.setNotes(notes); deferredNotes = nil }
         }

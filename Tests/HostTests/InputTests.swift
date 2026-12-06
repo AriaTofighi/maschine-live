@@ -214,4 +214,104 @@ final class InputTests: XCTestCase {
         _ = bank.sample(12, pressure: 0)
         XCTAssertNil(bank.aftertouch(12, value: 100))
     }
+
+    func testSoftHardwareOnsetDoesNotSelfReleaseAndDoubleTrigger() {
+        for sensitivity in PadSensitivity.allCases {
+            for mode in [VelocityMode.firstContact, .peak4ms, .peak8ms] {
+                let pads = PerformancePads()
+                let response = PadResponse(sensitivity: sensitivity, curve: .linear)
+                pads.setResponse(response)
+                pads.setVelocity(mode)
+                var edges = [(Int, Bool)]()
+                pads.onEdge = { edges.append(($0, $1)) }
+
+                let release = response.releaseThreshold(for: 12)
+                let press = response.pressThreshold(for: 12)
+                let subReleaseOnset = max(1, release - 10)
+                let subReleaseRising = release
+                let midValidOnset = release + max(1, (press - release) / 2)
+
+                // Soft press starting below releaseLimit with hardware Note-On flag, then rising past pressLimit:
+                // must NOT fire a premature ghost hit that immediately self-releases and double-triggers.
+                pads.sample(12, pressure: subReleaseOnset, flags: 0x1, hardware: true)
+                pads.sample(12, pressure: subReleaseRising, flags: 0x4, hardware: true)
+                pads.sample(12, pressure: press + 20, flags: 0x4, hardware: true)
+                pads.sample(12, pressure: press * 2 + 50, flags: 0x4, hardware: true)
+                pads.sample(12, pressure: press * 2, flags: 0x4, hardware: true) // early-peak crest for peak modes
+                pads.sample(12, pressure: 0, flags: 0x2, hardware: true)
+
+                let noteOns = edges.filter { $0.0 == 12 && $0.1 }
+                let noteOffs = edges.filter { $0.0 == 12 && !$0.1 }
+                XCTAssertEqual(noteOns.count, 1, "Expected 1 note-on for \(sensitivity)/\(mode), got \(edges)")
+                XCTAssertEqual(noteOffs.count, 1, "Expected 1 note-off for \(sensitivity)/\(mode), got \(edges)")
+
+                // Soft press starting at hardware Note-On margin above releaseLimit must trigger cleanly once
+                // and stay sounding on subsequent rising/steady samples without self-releasing.
+                edges.removeAll()
+                let done = DispatchSemaphore(value: 0)
+                pads.onEdge = { pad, held in
+                    edges.append((pad, held))
+                    if pad == 12 && held { done.signal() }
+                }
+                pads.sample(12, pressure: midValidOnset, flags: 0x1, hardware: true)
+                pads.sample(12, pressure: midValidOnset + 10, flags: 0x4, hardware: true)
+                XCTAssertEqual(done.wait(timeout: .now() + 1), .success)
+                XCTAssertTrue(pads.snapshot.isSounding(12), "Expected pad sounding for \(sensitivity)/\(mode)")
+                pads.sample(12, pressure: press + 30, flags: 0x4, hardware: true)
+                pads.sample(12, pressure: 0, flags: 0x2, hardware: true)
+                XCTAssertEqual(edges.filter { $0.0 == 12 && $0.1 }.count, 1, "Double note-on for \(sensitivity)/\(mode)")
+                XCTAssertEqual(edges.filter { $0.0 == 12 && !$0.1 }.count, 1, "Double note-off for \(sensitivity)/\(mode)")
+            }
+        }
+    }
+
+    func testHardwareNoteOffAbovePressThresholdDoesNotRetriggerOnReleaseTail() {
+        let pads = PerformancePads()
+        pads.setResponse(PadResponse(sensitivity: .medium, curve: .linear))
+        pads.setVelocity(.peak8ms)
+        var edges = [(Int, Bool)]()
+        pads.onEdge = { edges.append(($0, $1)) }
+
+        // 1. Sounding pad receives hardware Note-Off while pressure is still well above pressLimit (120).
+        // Trailing Note-Off (0x3) and pressure tail (0x4) must NOT re-trigger a second hit.
+        pads.sample(12, pressure: 400, flags: 0x1, hardware: true)
+        pads.sample(12, pressure: 900, flags: 0x4, hardware: true)
+        pads.sample(12, pressure: 800, flags: 0x4, hardware: true) // early peak -> Note-On #1
+        XCTAssertEqual(edges.filter(\.1).count, 1)
+
+        pads.sample(12, pressure: 300, flags: 0x2, hardware: true) // hardware Note-Off -> Note-Off #1
+        pads.sample(12, pressure: 260, flags: 0x3, hardware: true) // duplicate Note-Off above pressLimit
+        pads.sample(12, pressure: 250, flags: 0x4, hardware: true) // release tail > 2*pressLimit
+        pads.sample(12, pressure: 180, flags: 0x4, hardware: true) // release tail > pressLimit
+        XCTAssertFalse(pads.snapshot.isSounding(12))
+        XCTAssertFalse(pads.busy)
+        XCTAssertEqual(edges.filter(\.1).count, 1)
+        XCTAssertEqual(edges.filter { !$0.1 }.count, 1)
+
+        // 2. A fresh hardware Note-On (0x1) re-arms immediately even if no pressure==0 sample arrived.
+        pads.sample(12, pressure: 500, flags: 0x1, hardware: true)
+        pads.sample(12, pressure: 600, flags: 0x4, hardware: true)
+        pads.sample(12, pressure: 550, flags: 0x4, hardware: true) // early peak -> Note-On #2
+        XCTAssertEqual(edges.filter(\.1).count, 2)
+
+        // 3. Hardware Note-Off arriving mid-peak while pressure > pressLimit also suppresses release tail,
+        //    and dropping below releaseLimit re-arms normal threshold-based strikes.
+        pads.sample(12, pressure: 0, flags: 0x2, hardware: true)
+        edges.removeAll()
+
+        pads.sample(12, pressure: 400, flags: 0x1, hardware: true) // enters peak window
+        pads.sample(12, pressure: 280, flags: 0x2, hardware: true) // hardware Note-Off mid-peak -> 1 on + 1 off
+        pads.sample(12, pressure: 260, flags: 0x4, hardware: true) // release tail -> ignored
+        pads.sample(12, pressure: 200, flags: 0x4, hardware: true) // release tail -> ignored
+        XCTAssertFalse(pads.busy)
+        XCTAssertEqual(edges.filter(\.1).count, 1)
+        XCTAssertEqual(edges.filter { !$0.1 }.count, 1)
+
+        // Dropping below releaseLimit re-arms even without a 0x1 flag.
+        pads.sample(12, pressure: 0, flags: 0x0, hardware: true)
+        pads.sample(12, pressure: 400, flags: 0x4, hardware: true)
+        pads.sample(12, pressure: 500, flags: 0x4, hardware: true)
+        pads.sample(12, pressure: 440, flags: 0x4, hardware: true)
+        XCTAssertEqual(edges.filter(\.1).count, 2)
+    }
 }

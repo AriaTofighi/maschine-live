@@ -4,7 +4,7 @@ from .banks import device_banks, is_unconfigured_pigments, param_bipolar, param_
 from .arrange_page import ArrangePage
 from .step import Steps
 from .browser import Places
-from .session_pages import Chords, Keys, Launcher
+from .session_pages import Chords, KeyState, Keys, Launcher
 from .sound import Sound
 
 
@@ -45,8 +45,9 @@ class Pages:
         self.looper_bars = 2
         self.steps = Steps()
         self.launcher = Launcher()
-        self.keys = Keys()
-        self.chords = Chords()
+        self.key = KeyState()   # One key for Keys, Chords and transpose.
+        self.keys = Keys(self.key)
+        self.chords = Chords(self.key)
         self.highlight = highlight
         self.ring = None
         self.mode = "Drum"

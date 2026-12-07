@@ -125,7 +125,7 @@ class StateListeners:
                 if slot and slot.has_clip:
                     watch(slot.clip, "name color playing_status is_triggered")
         elif mode in ("Keys", "Chords") or pages.pad_mode in ("Keys", "Chords"):
-            watch(song, "root_note scale_mode scale_intervals")
+            watch(song, "root_note scale_name scale_mode scale_intervals")
             for item in getattr(song, "tracks", ()):
                 if item.has_midi_input and item.can_be_armed:
                     watch(item, "arm current_monitoring_state input_routing_type input_routing_channel", drum=True)

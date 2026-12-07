@@ -53,7 +53,7 @@ enum ButtonGuide {
               ["Arrange": "Toggle follow", "Device": "Enter the Rack", "Mixer": "Show returns", "Browser": "Open the folder or load",
                "*": "—"], shift: "Device: leave the Rack"),
         Entry("Pads", (0..<16).map { .pad($0) },
-              ["Drum": "Play the Drum Rack", "Keys": "Play notes in Live’s scale", "Chords": "Play chords",
+              ["Drum": "Play the Drum Rack", "Keys": "Play notes in the shared key (synced with Live’s scale by default)", "Chords": "Play chords",
                "Session": "Launch clips", "Step": "Add or select steps", "*": "Keep playing the last pad mode"],
               shift: "1–4 Undo/Redo · 5–8 Quant/Nudge · 9–12 Clear/Copy/Paste · 13–16 Semi/Oct"),
 

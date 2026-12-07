@@ -338,14 +338,14 @@ class ClipShortcutTests(unittest.TestCase):
 
     def test_transpose_falls_back_to_playing_layout_without_midi_clip(self):
         self.slot.clip = None
-        for mode, layout in (("Keys", self.pages.keys), ("Chords", self.pages.chords)):
+        for mode in ("Keys", "Chords"):
             with self.subTest(mode=mode):
                 self.pages.mode = "Arrange"
                 self.pages.pad_mode = mode
                 self.assertEqual(self.command("clip.transpose", semitones=-1), "Root C♯")
-                self.assertEqual(layout.root_offset, 11)
+                self.assertEqual(self.song.root_note, 1)
                 self.assertEqual(self.command("clip.transpose", semitones=1), "Root D")
-                self.assertEqual(layout.root_offset, 0)
+                self.assertEqual(self.song.root_note, 2)
                 self.assertEqual(self.command("clip.transpose", semitones=12), "Octave 4")
                 self.assertEqual(self.command("clip.transpose", semitones=-12), "Octave 3")
 

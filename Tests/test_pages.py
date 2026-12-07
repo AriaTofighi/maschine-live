@@ -100,6 +100,50 @@ class PageTests(unittest.TestCase):
         self.assertEqual(self.tracks[3].clip_slots[3].edges, [True, False])
         self.assertEqual(self.rings[-1], (5, 1, 4, 4, False))
 
+    def edit(self, action, **fields):
+        self.pages.snapshot(self.song)   # The host always reads the page before it sends the next edit.
+        return self.command(action, **fields)
+
+    def live_song(self, root=0, scale="Major", scale_mode=False):
+        self.song.root_note, self.song.scale_name, self.song.scale_mode = root, scale, scale_mode
+
+    def test_new_set_starts_on_c_chromatic_and_chords_use_its_major_scale(self):
+        self.live_song()   # Live's default Set: C Major with Scale mode off.
+        self.command("mode", mode="Keys")
+        state = self.pages.snapshot(self.song)
+        self.assertEqual(state["title"], "C Chromatic")
+        self.assertEqual(state["softActive"], [7])
+        self.command("mode", mode="Chords")
+        state = self.pages.snapshot(self.song)
+        self.assertEqual(state["title"], "C Major")
+        self.assertEqual(state["pads"][12:15], ["C", "Dm", "Em"])
+
+    def test_key_is_shared_between_keys_and_chords_and_written_to_live(self):
+        self.live_song()
+        self.command("mode", mode="Keys")
+        self.edit("axis", axis="horizontal", delta=2)       # Root D
+        self.edit("axis", axis="vertical", delta=2)         # Chromatic -> Major -> Minor
+        self.assertEqual((self.song.root_note, self.song.scale_name, self.song.scale_mode), (2, "Minor", True))
+        self.assertEqual(self.pages.snapshot(self.song)["title"], "D Minor")
+        self.command("mode", mode="Chords")
+        self.assertEqual(self.pages.snapshot(self.song)["title"], "D Minor")
+        self.edit("axis", axis="vertical", delta=-2)        # Back to Chromatic: Scale mode off, scale kept
+        self.assertEqual((self.song.scale_name, self.song.scale_mode), ("Minor", False))
+        self.command("mode", mode="Keys")
+        self.assertEqual(self.pages.snapshot(self.song)["title"], "D Chromatic")
+
+    def test_keys_follow_live_and_sync_off_leaves_the_set_alone(self):
+        self.live_song(root=9, scale="Dorian", scale_mode=True)
+        self.command("mode", mode="Keys")
+        self.assertEqual(self.pages.snapshot(self.song)["title"], "A Dorian")
+        self.edit("soft", index=7)                          # Sync Live off
+        self.assertEqual(self.pages.snapshot(self.song)["softActive"], [])
+        self.edit("axis", axis="horizontal", delta=1)
+        self.assertEqual(self.pages.snapshot(self.song)["title"], "B♭ Dorian")
+        self.assertEqual(self.song.root_note, 9)
+        self.edit("soft", index=7)                          # Sync on again: follow the Set
+        self.assertEqual(self.pages.snapshot(self.song)["title"], "A Dorian")
+
     def test_keys_pitch_order_and_octave_limits(self):
         self.command("mode", mode="Keys")
         pitches = self.pages.snapshot(self.song)["notes"]

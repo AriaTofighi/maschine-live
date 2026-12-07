@@ -2,27 +2,123 @@
 
 
 NOTE_NAMES = ("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B")
-SCALE_DEFS = (
-    ("Live", None),
-    ("Chromatic", list(range(12))),
-    ("Major", [0, 2, 4, 5, 7, 9, 11]),
+CHROMATIC = "Chromatic"
+MAJOR = [0, 2, 4, 5, 7, 9, 11]
+# Used only when Live.Song.get_all_scales_ordered() is unavailable (tests, older Live).
+FALLBACK_SCALES = (
+    ("Major", MAJOR),
     ("Minor", [0, 2, 3, 5, 7, 8, 10]),
     ("Dorian", [0, 2, 3, 5, 7, 9, 10]),
     ("Mixolydian", [0, 2, 4, 5, 7, 9, 10]),
-    ("Pent Maj", [0, 2, 4, 7, 9]),
-    ("Pent Min", [0, 3, 5, 7, 10]),
+    ("Lydian", [0, 2, 4, 6, 7, 9, 11]),
+    ("Phrygian", [0, 1, 3, 5, 7, 8, 10]),
+    ("Locrian", [0, 1, 3, 5, 6, 8, 10]),
+    ("Major Pentatonic", [0, 2, 4, 7, 9]),
+    ("Minor Pentatonic", [0, 3, 5, 7, 10]),
 )
 
 
-def _scale_intervals(song, scale_index):
-    mode, intervals = SCALE_DEFS[scale_index % len(SCALE_DEFS)]
-    if mode == "Live":
-        if getattr(song, "scale_mode", False):
+def live_scales():
+    """Live's own scale list as ((name, intervals), ...), so names written to song.scale_name always match."""
+    try:
+        import Live
+        items = Live.Song.get_all_scales_ordered()
+    except Exception:
+        return FALLBACK_SCALES
+    scales = []
+    for item in items or ():
+        name, intervals = getattr(item, "name", None), getattr(item, "intervals", None)
+        try:
+            if name is None:
+                name, intervals = item
+            intervals = [int(i) % 12 for i in intervals]
+        except (TypeError, ValueError):
+            continue
+        if name and intervals:
+            scales.append((str(name), intervals))
+    return tuple(scales) or FALLBACK_SCALES
+
+
+class KeyState:
+    """One root and scale shared by Keys, Chords and the clip transpose fallback.
+
+    With sync on (the default) the key lives in the Set: root = song.root_note, scale = song.scale_name and
+    Chromatic = Live's Scale mode off. A new Set is C Major with Scale mode off, so the pads start on C Chromatic.
+    With sync off the MK3 keeps its own copy and leaves the Set alone."""
+
+    def __init__(self):
+        self.sync = True
+        self.root = 0
+        self.scale_name = "Major"   # The scale Chords use, and the one Chromatic returns to.
+        self.chromatic = True
+        self._scales = None
+
+    def scales(self):
+        if self._scales is None:
+            self._scales = live_scales()
+        return self._scales
+
+    def read(self, song):
+        """(root, scale name, chromatic)."""
+        if self.sync and hasattr(song, "root_note"):
+            try:
+                root = int(song.root_note) % 12
+                name = str(getattr(song, "scale_name", "") or self.scale_name)
+                chromatic = not bool(getattr(song, "scale_mode", False))
+                return root, name, chromatic
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
+        return self.root, self.scale_name, self.chromatic
+
+    def intervals(self, song, name):
+        for scale, intervals in self.scales():
+            if scale == name:
+                return list(intervals)
+        if self.sync:
             live_intervals = list(getattr(song, "scale_intervals", ()) or ())
             if live_intervals:
-                return mode, live_intervals
-        return mode, list(range(12))
-    return mode, intervals
+                return live_intervals
+        return list(MAJOR)
+
+    def write(self, song, root=None, name=None, chromatic=None):
+        cur_root, cur_name, cur_chromatic = self.read(song)
+        self.root = cur_root if root is None else root % 12
+        self.scale_name = cur_name if name is None else name
+        self.chromatic = cur_chromatic if chromatic is None else chromatic
+        if not self.sync:
+            return
+        for prop, value, changed in (("root_note", self.root, root is not None),
+                                     ("scale_name", self.scale_name, name is not None),
+                                     ("scale_mode", not self.chromatic, chromatic is not None)):
+            if changed:
+                try:
+                    setattr(song, prop, value)
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    pass
+
+    def step_root(self, song, step):
+        self.write(song, root=self.read(song)[0] + step)
+        return self.read(song)[0]
+
+    def step_scale(self, song, step):
+        _, name, chromatic = self.read(song)
+        options = [CHROMATIC] + [scale for scale, _ in self.scales()]
+        index = 0 if chromatic else (options.index(name) if name in options else 1)
+        choice = options[(index + step) % len(options)]
+        if choice == CHROMATIC:
+            self.write(song, chromatic=True)
+        else:
+            self.write(song, name=choice, chromatic=False)
+
+    def toggle_sync(self, song):
+        if self.sync:
+            # Keep playing in the Set's key after unlinking.
+            self.root, self.scale_name, self.chromatic = self.read(song)
+        self.sync = not self.sync
+
+    def label(self, song):
+        root, name, chromatic = self.read(song)
+        return NOTE_NAMES[root], CHROMATIC if chromatic else name
 
 
 class Launcher:
@@ -139,16 +235,14 @@ class Launcher:
 
 
 class Keys:
-    scales = tuple(name for name, _ in SCALE_DEFS)
-
-    def __init__(self):
-        self.root_offset = 0
+    def __init__(self, key=None):
+        self.key = key or KeyState()
         self.octave = 3
-        self.scale = 0
 
     def compute(self, song):
-        root = (int(getattr(song, "root_note", 0)) + self.root_offset) % 12
-        mode, intervals = _scale_intervals(song, self.scale)
+        root, name, chromatic = self.key.read(song)
+        mode = CHROMATIC if chromatic else name
+        intervals = list(range(12)) if chromatic else self.key.intervals(song, name)
         pitches = [12 * self.octave + root + 12 * (i // len(intervals)) + intervals[i % len(intervals)]
                    for i in range(16)]
         pitches = [p if 0 <= p <= 127 else -1 for p in pitches]
@@ -159,12 +253,13 @@ class Keys:
 
     def snapshot(self, pages, song):
         root, mode, notes = self.compute(song)
-        pages.bind(("Keys", tuple(notes), self.scale))
+        pages.bind(("Keys", tuple(notes), mode, self.key.sync))
         return dict(mode="Keys", title="%s %s" % (NOTE_NAMES[root], mode), subtitle="Octave %d" % self.octave,
                     generation=pages.generation, notes=notes,
                     pads=[NOTE_NAMES[n % 12] + str(n // 12 - 2) if n >= 0 else "—" for n in notes],
                     lights=["off" if n < 0 else "root" if n % 12 == root else "key" for n in notes],
-                    softLabels=["Octave −", "Octave +", "Root −", "Root +", "Scale −", "Scale +", "Chords", "Device"],
+                    softLabels=["Octave −", "Octave +", "Root −", "Root +", "Scale −", "Scale +", "Chords", "Sync Live"],
+                    softActive=[7] if self.key.sync else [],
                     softKeys=[0, 1, 2, 3, 4, 5, 6, 7],
                     footer="")
 
@@ -179,30 +274,25 @@ class Keys:
             self.octave = max(0, min(10, self.octave + step))
         elif cmd["action"] == "page.axis":
             if cmd.get("axis") == "vertical":
-                self.scale = (self.scale + step) % len(self.scales)
+                self.key.step_scale(song, step)
             else:
-                self.root_offset = (self.root_offset + step) % 12
+                self.key.step_root(song, step)
         elif cmd["action"] == "page.soft":
             i = cmd.get("index")
             if i == 0:
                 self.octave = max(0, self.octave - 1)
             elif i == 1:
                 self.octave = min(10, self.octave + 1)
-            elif i == 2:
-                self.root_offset = (self.root_offset - 1) % 12
-            elif i == 3:
-                self.root_offset = (self.root_offset + 1) % 12
-            elif i == 4:
-                self.scale = (self.scale - 1) % len(self.scales)
-            elif i == 5:
-                self.scale = (self.scale + 1) % len(self.scales)
+            elif i in (2, 3):
+                self.key.step_root(song, -1 if i == 2 else 1)
+            elif i in (4, 5):
+                self.key.step_scale(song, -1 if i == 4 else 1)
             elif i == 6:
                 pages.mode = "Chords"
                 pages.pad_mode = "Chords"
                 pages.generation += 1
             elif i == 7:
-                pages.mode = "Device"
-                pages.generation += 1
+                self.key.toggle_sync(song)
             else:
                 return False
         else:
@@ -213,18 +303,18 @@ class Keys:
 class Chords:
     chord_types = ("Triad", "7th", "9th", "Sus2", "Sus4", "Power")
 
-    def __init__(self):
-        self.root_offset = 0
+    def __init__(self, key=None):
+        self.key = key or KeyState()
         self.octave = 3
-        self.scale = 2  # Default to Major (or Live scale if enabled)
         self.chord_type = 0
         self.inversion = 0
 
     def compute(self, song):
-        root = (int(getattr(song, "root_note", 0)) + self.root_offset) % 12
-        mode, intervals = _scale_intervals(song, self.scale)
+        # Chromatic has no chords of its own: build them from the scale the key returns to (Live remembers it too).
+        root, mode, _ = self.key.read(song)
+        intervals = self.key.intervals(song, mode)
         if len(intervals) < 5:
-            intervals = [0, 2, 4, 5, 7, 9, 11]
+            intervals = list(MAJOR)
         ctype = self.chord_types[self.chord_type]
         n_scale = len(intervals)
 
@@ -291,11 +381,14 @@ class Chords:
 
     def snapshot(self, pages, song):
         root, mode, ctype, hid_chords, roots, labels, lights = self.compute(song)
-        pages.bind(("Chords", tuple(tuple(c) for c in hid_chords), self.scale, self.chord_type, self.inversion))
+        chromatic = self.key.read(song)[2]
+        pages.bind(("Chords", tuple(tuple(c) for c in hid_chords), mode, chromatic, self.key.sync,
+                    self.chord_type, self.inversion))
         return dict(
             mode="Chords",
             title="%s %s" % (NOTE_NAMES[root], mode),
-            subtitle="%s · Inversion %d · Octave %d" % (ctype, self.inversion, self.octave),
+            subtitle="%s · Inversion %d · Octave %d%s" % (ctype, self.inversion, self.octave,
+                                                          " · Keys chromatic" if chromatic else ""),
             generation=pages.generation,
             notes=roots,
             chords=hid_chords,
@@ -318,9 +411,9 @@ class Chords:
             self.octave = max(1, min(7, self.octave + step))
         elif cmd["action"] == "page.axis":
             if cmd.get("axis") == "vertical":
-                self.scale = (self.scale + step) % len(SCALE_DEFS)
+                self.key.step_scale(song, step)
             else:
-                self.root_offset = (self.root_offset + step) % 12
+                self.key.step_root(song, step)
         elif cmd["action"] == "page.soft":
             i = cmd.get("index")
             if i == 0:

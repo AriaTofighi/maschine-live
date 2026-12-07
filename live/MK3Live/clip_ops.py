@@ -83,9 +83,7 @@ class ClipOps:
             if action == "clip.transpose" and pages.pad_mode in ("Keys", "Chords"):
                 keys = pages.keys if pages.pad_mode == "Keys" else pages.chords
                 if abs(delta) == 1:
-                    keys.root_offset = (keys.root_offset + delta) % 12
-                    root = (int(getattr(song, "root_note", 0)) + keys.root_offset) % 12
-                    return True, "Root " + NOTE_NAMES[root]
+                    return True, "Root " + NOTE_NAMES[pages.key.step_root(song, delta)]
                 low, high = (0, 10) if keys is pages.keys else (1, 7)
                 keys.octave = max(low, min(high, keys.octave + delta // 12))
                 return True, "Octave %d" % keys.octave

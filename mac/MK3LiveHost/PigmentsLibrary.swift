@@ -23,6 +23,71 @@ final class PigmentsLibrary {
     static let cacheURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("MK3Live/pigments-index.json")
 
+    static let marksURL = cacheURL.deletingLastPathComponent().appendingPathComponent("pigments-favorites.json")
+
+    /// Which presets the list shows before the type, character and bank filters.
+    enum Collection: String, CaseIterable { case all = "All presets", favorites = "Favorites", recent = "Recent" }
+
+    private struct Marks: Codable {
+        var favorites: [String]
+        var recent: [String]
+    }
+
+    private(set) var collection = Collection.all
+    private(set) var favorites = Set<String>()
+    private(set) var recent = [String]()
+    private let marksURL: URL
+
+    init(marksURL: URL = PigmentsLibrary.marksURL) {
+        self.marksURL = marksURL
+        if let data = try? Data(contentsOf: marksURL), let marks = try? JSONDecoder().decode(Marks.self, from: data) {
+            favorites = Set(marks.favorites)
+            recent = marks.recent
+        }
+    }
+
+    private func saveMarks() {
+        let marks = Marks(favorites: favorites.sorted(), recent: recent)
+        let url = marksURL
+        ioQueue.async {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(marks) { try? data.write(to: url, options: .atomic) }
+        }
+    }
+
+    func isFavorite(_ preset: PigmentsPreset) -> Bool { favorites.contains(preset.nksfPath) }
+
+    /// SHIFT + D5: star or unstar the selected preset.
+    func toggleFavorite() {
+        guard let preset = currentPreset else { return }
+        if favorites.remove(preset.nksfPath) == nil {
+            favorites.insert(preset.nksfPath)
+            status = "★ Added \(preset.name) to favorites"
+        } else {
+            status = "Removed \(preset.name) from favorites"
+        }
+        saveMarks()
+        if collection == .favorites { refilter(resetIndex: false) }
+        onChange?()
+    }
+
+    /// SHIFT + D6: All presets → Favorites → Recent.
+    func cycleCollection() {
+        let all = Collection.allCases
+        collection = all[(all.firstIndex(of: collection)! + 1) % all.count]
+        status = collection.rawValue
+        refilter(resetIndex: true)
+        onChange?()
+    }
+
+    /// Remember a preset loaded into Live, newest first.
+    func markLoaded(_ preset: PigmentsPreset) {
+        recent.removeAll { $0 == preset.nksfPath }
+        recent.insert(preset.nksfPath, at: 0)
+        recent = Array(recent.prefix(50))
+        saveMarks()
+    }
+
     private struct CacheFile: Codable {
         let version: Int
         let count: Int
@@ -46,7 +111,7 @@ final class PigmentsLibrary {
     var autoPreview = true
     var status = ""
 
-    private var player: AVAudioPlayer?
+    private let player = PreviewPlayer()
     private var previewTimer: Timer?
     var onChange: (() -> Void)?
     var onPreviewFile: ((String?) -> Void)?
@@ -80,7 +145,15 @@ final class PigmentsLibrary {
     }
 
     func refilter(resetIndex: Bool) {
-        filtered = allPresets.filter { p in
+        let source: [PigmentsPreset]
+        switch collection {
+        case .all: source = allPresets
+        case .favorites: source = allPresets.filter { favorites.contains($0.nksfPath) }
+        case .recent:
+            let byPath = Dictionary(allPresets.map { ($0.nksfPath, $0) }, uniquingKeysWith: { a, _ in a })
+            source = recent.compactMap { byPath[$0] }
+        }
+        filtered = source.filter { p in
             if let t = selectedType, !p.types.contains(t) { return false }
             if let c = selectedCharacter, !p.characters.contains(c) { return false }
             if let b = selectedBank, p.bank != b { return false }
@@ -158,14 +231,10 @@ final class PigmentsLibrary {
     func playPreview(_ path: String) {
         stopPreview()
         do {
-            let p = try AVAudioPlayer(contentsOf: URL(fileURLWithPath: path))
-            p.volume = 0.85
-            p.prepareToPlay()
-            p.play()
-            player = p
+            try player.play(URL(fileURLWithPath: path), volume: 0.85)
             status = "Previewing"
         } catch {
-            status = "Preview unavailable"
+            status = "Preview unavailable: " + error.localizedDescription
         }
         onChange?()
     }
@@ -173,8 +242,7 @@ final class PigmentsLibrary {
     func stopPreview() {
         previewTimer?.invalidate()
         previewTimer = nil
-        if let player, player.isPlaying { player.stop() }
-        player = nil
+        player.stop()
     }
 
     func toggleAutoPreview() {
@@ -188,17 +256,19 @@ final class PigmentsLibrary {
         let bankStart = (index / 8) * 8
         let slice = Array(filtered.dropFirst(bankStart).prefix(8))
         let rows = slice.enumerated().map { i, preset in
-            PigmentsBrowserView.Item(name: preset.name, subtitle: preset.primaryType, selected: bankStart + i == index)
+            PigmentsBrowserView.Item(name: (isFavorite(preset) ? "★ " : "") + preset.name, subtitle: preset.primaryType,
+                                     selected: bankStart + i == index)
         }
         let current = currentPreset
         return PigmentsBrowserView(
             rows: rows,
             totalCount: filtered.count,
             selectedIndex: index,
-            typeFilter: selectedType ?? "Any type",
+            typeFilter: (collection == .all ? "" : collection.rawValue + " · ") + (selectedType ?? "Any type"),
             charFilter: selectedCharacter ?? "Any character",
             bankFilter: selectedBank ?? "Any bank",
-            presetName: current?.name ?? (loading ? "Scanning Pigments…" : "No Pigments presets"),
+            presetName: current.map { (isFavorite($0) ? "★ " : "") + $0.name }
+                ?? (loading ? "Scanning Pigments…" : collection == .all ? "No Pigments presets" : "No \(collection.rawValue.lowercased()) presets"),
             author: current?.author ?? "",
             bank: current?.bank ?? "",
             types: current?.types ?? [],
@@ -450,5 +520,46 @@ final class PigmentsLibrary {
 private extension Data {
     func readUInt32LE(at offset: Int) -> UInt32 {
         UInt32(self[offset]) | (UInt32(self[offset + 1]) << 8) | (UInt32(self[offset + 2]) << 16) | (UInt32(self[offset + 3]) << 24)
+    }
+}
+
+/// Plays Pigments' Ogg Vorbis previews. AVAudioPlayer opens them but can't play Vorbis, so decode the
+/// short file with AVAudioFile and play the samples through an engine on the default output.
+final class PreviewPlayer {
+    enum Failure: LocalizedError {
+        case empty
+        var errorDescription: String? { "empty preview" }
+    }
+
+    private let engine = AVAudioEngine()
+    private let node = AVAudioPlayerNode()
+    private var format: AVAudioFormat?
+
+    init() { engine.attach(node) }
+
+    func play(_ url: URL, volume: Float) throws {
+        let file = try AVAudioFile(forReading: url)
+        guard file.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))
+        else { throw Failure.empty }
+        try file.read(into: buffer)
+        node.stop()
+        if format != buffer.format {
+            engine.disconnectNodeOutput(node)
+            engine.connect(node, to: engine.mainMixerNode, format: buffer.format)
+            format = buffer.format
+        }
+        // The engine stops when the output device changes; start it again on the next preview.
+        if !engine.isRunning {
+            engine.prepare()
+            try engine.start()
+        }
+        node.volume = volume
+        node.scheduleBuffer(buffer, at: nil, options: .interrupts)
+        node.play()
+    }
+
+    func stop() {
+        node.stop()
     }
 }

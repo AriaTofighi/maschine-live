@@ -1,0 +1,61 @@
+import Foundation
+import MK3Kit
+import PadKit
+import PanelKit
+import XCTest
+@testable import ControlLink
+@testable import MK3LiveHost
+
+final class ButtonGuideTests: XCTestCase {
+    func testEveryPageHasAFullLegendThatFitsBothDisplays() {
+        for page in ShortcutProfile.modes {
+            let legend = ButtonGuide.legend(page: page)
+            XCTAssertGreaterThan(legend.count, 15, page)
+            XCTAssertLessThanOrEqual(legend.count, 22, page)
+            XCTAssertFalse(legend.contains { $0.action.isEmpty || $0.action == "—" }, page)
+        }
+    }
+
+    func testLegendLeadsWithShiftActions() {
+        let rec = ButtonGuide.legend(page: "Drum").first { $0.button == "REC" }
+        XCTAssertEqual(rec?.action.hasPrefix("⇧ Capture MIDI"), true)
+    }
+
+    func testArrangementLegendTalksAboutTheLoopBrace() {
+        let pattern = ButtonGuide.legend(page: "Drum", arranger: true).first { $0.button == "PATTERN" }
+        XCTAssertEqual(pattern?.action, "Tap: next section · Hold: loop length")
+        let session = ButtonGuide.legend(page: "Drum").first { $0.button == "PATTERN" }
+        XCTAssertEqual(session?.action, "Tap: new clip · Hold: record length")
+    }
+
+    func testTooltipsFollowThePage() {
+        XCTAssertEqual(ButtonGuide.tooltip(for: .button(.arrowLeft), page: "Keys")?.hasPrefix("Octave"), true)
+        XCTAssertEqual(ButtonGuide.tooltip(for: .button(.arrowLeft), page: "Mixer")?.hasPrefix("Previous or next 8"), true)
+        XCTAssertNil(ButtonGuide.tooltip(for: .button(.d1), page: "Drum"))
+        XCTAssertNil(ButtonGuide.tooltip(for: .button(.navPush), page: "Drum"))
+    }
+
+    func testControlsAppearOnlyOnce() {
+        var seen = Set<HardwareControl>()
+        for entry in ButtonGuide.entries {
+            for control in entry.controls {
+                XCTAssertTrue(seen.insert(control).inserted, "\(control.key) is listed twice")
+            }
+        }
+    }
+
+    func testReadmeListsEveryPage() throws {
+        let readme = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("README.md")
+        let text = try String(contentsOf: readme, encoding: .utf8)
+        for page in ShortcutProfile.modes {
+            XCTAssertTrue(text.contains("| \(page) |"), "README is missing the \(page) page")
+        }
+    }
+
+    func testLoopLabels() {
+        XCTAssertEqual(Take(state: "recording", pos: 5, length: 8, bar: 4).label, "REC · bar 2 / 2")
+        XCTAssertEqual(Take(state: "waiting", pos: 0, length: 8, bar: 4).label, "REC · waiting")
+    }
+}

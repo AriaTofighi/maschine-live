@@ -26,6 +26,28 @@ public struct NoteRepeatStatus: Equatable {
 }
 
 /// Persistent bottom-bar metadata rendered across both displays.
+/// Labels for D1–D8 while a modifier such as PATTERN or EVENTS is held. Drawn over the page's own labels.
+public struct ButtonMenu: Equatable {
+    public var labels: [String]
+    public var active: Set<Int>
+
+    public init(labels: [String], active: Set<Int> = []) {
+        self.labels = labels
+        self.active = active
+    }
+}
+
+/// One line of the hold-SHIFT legend: a hardware button and what it does here.
+public struct LegendLine: Equatable {
+    public var button: String
+    public var action: String
+
+    public init(_ button: String, _ action: String) {
+        self.button = button
+        self.action = action
+    }
+}
+
 public struct StatusContext: Equatable {
     public var trackName: String
     public var trackColor: Int
@@ -40,12 +62,26 @@ public struct StatusContext: Equatable {
     public var stripMode: String
     public var noteRepeat: NoteRepeatStatus?
     public var touchedKnobs: Set<Int>
+    /// A short confirmation or explanation for the last action. Replaces the right display's bottom line.
+    public var toast: String?
+    /// The selected MIDI track could receive the pads. Drum shows Make playable on D8.
+    public var canMakePlayable: Bool
+    /// Drum D5: the knobs edit the focused pad ("Pad") or the whole kit ("Kit"). Nil hides the label.
+    public var knobScope: String?
+    /// Replaces the D1–D8 labels while a modifier menu is held.
+    public var buttonMenu: ButtonMenu?
+    /// Replaces both displays with what each button does on this page while SHIFT is held.
+    public var legend: [LegendLine]?
+    /// "REC · bar 2 / 4" or "Overdub" while a take records where the pads play.
+    public var recordLabel: String?
 
     public init(trackName: String = "", trackColor: Int = 0, padMode: String = "Drum",
                 playing: Bool = false, recording: Bool = false, tempo: Double = 120,
                 metronome: Bool = false, autoArm: Bool = false, deviceLocked: Bool = false,
                 masterMode: String = "", stripMode: String = "Pitch", noteRepeat: NoteRepeatStatus? = nil,
-                touchedKnobs: Set<Int> = []) {
+                touchedKnobs: Set<Int> = [], toast: String? = nil, canMakePlayable: Bool = false,
+                buttonMenu: ButtonMenu? = nil, legend: [LegendLine]? = nil, recordLabel: String? = nil,
+                knobScope: String? = nil) {
         self.trackName = trackName
         self.trackColor = trackColor
         self.padMode = padMode
@@ -59,12 +95,18 @@ public struct StatusContext: Equatable {
         self.stripMode = stripMode
         self.noteRepeat = noteRepeat
         self.touchedKnobs = touchedKnobs
+        self.toast = toast
+        self.canMakePlayable = canMakePlayable
+        self.buttonMenu = buttonMenu
+        self.legend = legend
+        self.recordLabel = recordLabel
+        self.knobScope = knobScope
     }
 }
 
 public struct ControlPage: Decodable, Equatable {
     public struct Row: Decodable, Equatable {
-        public let label: String
+        public fileprivate(set) var label: String
         public let value: String
         public let selected: Bool?
         public fileprivate(set) var meter: Int?
@@ -111,6 +153,19 @@ public struct ControlPage: Decodable, Equatable {
     public let canDrillIn: Bool?
     public let pads: [String]?
     public let clock: BeatAnchor?
+    /// What the sound knobs edit on a pad page: "Kit", a drum pad's name, "Instrument" or "Track".
+    public let scope: String?
+
+    /// The same page with knob labels renamed, such as Pigments' "Macro 1" to the preset's macro name.
+    public func relabeled(_ names: [String: String]) -> ControlPage {
+        var page = self
+        for index in (page.rows ?? []).indices {
+            if let name = page.rows?[index].label, let renamed = names[name], !renamed.isEmpty {
+                page.rows?[index].label = renamed
+            }
+        }
+        return page
+    }
 
     @discardableResult
     public mutating func applyMeters(_ levels: [Int], generation: Int) -> Bool {

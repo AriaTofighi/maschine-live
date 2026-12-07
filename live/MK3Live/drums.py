@@ -6,9 +6,7 @@ def performance_route(song):
     for track in song.tracks:
         if not track.has_midi_input or not track.can_be_armed:
             continue
-        if track.input_routing_type.display_name not in ("MK3 Performance", "All Ins"):
-            continue
-        if track.input_routing_channel.display_name not in ("All Channels", "Ch. 1", "1"):
+        if not _receives_performance(track):
             continue
         if track.arm:
             armed.append(track)
@@ -25,6 +23,59 @@ def performance_route(song):
     if track.current_monitoring_state == 2:
         notices.insert(0, "Recording only")
     return track, notices
+
+
+PERFORMANCE_INPUT = "MK3 Performance"
+
+
+def _receives_performance(track):
+    return (track.input_routing_type.display_name in (PERFORMANCE_INPUT, "All Ins") and
+            track.input_routing_channel.display_name in ("All Channels", "Ch. 1", "1"))
+
+
+def can_make_playable(song, route_target=None):
+    """True when the selected track could play the pads but doesn't yet."""
+    track = song.view.selected_track
+    if not (getattr(track, "has_midi_input", False) and getattr(track, "can_be_armed", False)) or track.is_frozen:
+        return False
+    return route_target is None or route_target != track
+
+
+def make_playable(song):
+    """Route MK3 Performance to the selected MIDI track, set Monitor to Auto and arm it.
+
+    Disarms only other tracks that also receive the MK3 notes, so the route has one target.
+    Returns (ok, message) for the on-screen confirmation.
+    """
+    track = song.view.selected_track
+    if not getattr(track, "has_midi_input", False) or not getattr(track, "can_be_armed", False):
+        return False, "Select a MIDI track to play"
+    if track.is_frozen:
+        return False, "Unfreeze " + str(track.name)[:32] + " first"
+    source = next((t for t in track.available_input_routing_types if t.display_name == PERFORMANCE_INPUT), None)
+    if source is None:
+        return False, "Turn on Track for MK3 Performance in Live's MIDI settings"
+    disarmed = 0
+    song.begin_undo_step()
+    try:
+        if track.input_routing_type.display_name != PERFORMANCE_INPUT:
+            track.input_routing_type = source
+        channel = next((c for c in track.available_input_routing_channels if c.display_name == "All Channels"), None)
+        if channel is not None and track.input_routing_channel.display_name != "All Channels":
+            track.input_routing_channel = channel
+        track.current_monitoring_state = 1  # Auto
+        for other in song.tracks:
+            if (other != track and other.has_midi_input and other.can_be_armed and other.arm and
+                    _receives_performance(other)):
+                other.arm = False
+                disarmed += 1
+        track.arm = True
+    finally:
+        song.end_undo_step()
+    message = "Pads play " + str(track.name)[:32]
+    if disarmed:
+        message += " · disarmed %d other track%s" % (disarmed, "" if disarmed == 1 else "s")
+    return True, message
 
 
 def visible_rack(devices):

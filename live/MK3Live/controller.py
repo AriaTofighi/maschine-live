@@ -3,10 +3,31 @@ from collections import OrderedDict, deque
 import queue
 import time
 
-from .drums import DrumControls, performance_route
+from .browser import NOT_INDEXED
+from .looping import Looper, bar_length, clip_name
+from . import arrangement, devices
+from .drums import DrumControls, can_make_playable, make_playable, performance_route
 from .pages import Pages, nudge
 from .listeners import StateListeners
 from . import __version__
+
+
+# Shown on the MK3 screens when a command can't run and the handler gave no reason of its own.
+FAILURE_MESSAGES = {
+    "transport.record": "Arm a track to record",
+    "transport.capture": "Nothing to capture yet. Play something first.",
+    "clip.quantize": "Select a MIDI clip to quantize",
+    "clip.duplicate": "Select a clip to duplicate",
+    "clip.create": "Select an empty slot on a MIDI track",
+    "device.lock": "No device to lock",
+    "edit.drums": "No single track with that name",
+    "perform.set": "No device parameter for the strip",
+    "track.arm": "This track can't be armed",
+    "view.toggle_arranger": "Can't switch views",
+}
+
+
+PAD_PAGES = ("Drum", "Keys", "Chords")
 
 
 class Transport:
@@ -31,6 +52,14 @@ class Transport:
         self.touch = None
         self.touch_deadline = 0
         self.queue_wait_ms = deque(maxlen=512)
+        self.looper = Looper()
+        self.next_take = 0.0
+        # Optional explanation for the last command, shown briefly on the MK3 screens.
+        self.message = None
+        self.retry = False
+        self.route_track = None
+        self.can_make_playable = False
+        self.route_broken = False
 
     def end_touch(self):
         previous, self.touch = self.touch, None
@@ -142,6 +171,59 @@ class Transport:
         except (AttributeError, RuntimeError, TypeError):
             return False
 
+    def _performance_slot(self, song):
+        """The armed MK3 track and its slot in the selected scene, or (None, None)."""
+        try:
+            target, _ = performance_route(song)
+            scenes = list(song.scenes)
+            if target is None or target.is_frozen or song.view.selected_scene not in scenes:
+                return None, None
+            return target, target.clip_slots[scenes.index(song.view.selected_scene)]
+        except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+            return None, None
+
+    def _arranger(self):
+        """True while Live shows Arrangement View: REC, PATTERN, EVENTS and DUPLICATE then work on the timeline."""
+        if self.application is None:
+            return False
+        try:
+            return bool(self.application().view.is_view_visible("Arranger"))
+        except (AttributeError, RuntimeError, TypeError):
+            return False
+
+    def _route_track(self, song):
+        try:
+            return performance_route(song)[0]
+        except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+            return None
+
+    def _edit_clip(self, song):
+        """The clip EVENTS and DUPLICATE act on: the selected slot's clip, else the take where the pads play."""
+        slot = getattr(song.view, "highlighted_clip_slot", None)
+        if slot is not None and getattr(slot, "has_clip", False):
+            return slot, slot.clip
+        _, slot = self._performance_slot(song)
+        if slot is not None and getattr(slot, "has_clip", False):
+            return slot, slot.clip
+        return None, None
+
+    def _record(self, song):
+        """REC on every page. Records where the pads play: the armed MK3 track's slot in the selected scene.
+
+        Without an MK3 track, REC records on the selected track as before, which also covers armed
+        audio tracks.
+        """
+        if self._arranger():
+            ok, self.message = arrangement.record(song, self.looper.bars, self.looper.overdub)
+            self.next_take = time.monotonic()
+            return ok
+        target, slot = self._performance_slot(song)
+        if slot is not None:
+            ok, self.message = self.looper.record(song, slot, target)
+            self.next_take = time.monotonic()  # Poll the take until it finishes.
+            return ok
+        return self._smart_record(song)
+
     def _smart_record(self, song):
         # Toggle session_record when available; also start recording on an empty armed highlighted slot if stopped.
         slot = getattr(song.view, "highlighted_clip_slot", None)
@@ -161,8 +243,35 @@ class Transport:
             return True
         return False
 
+    def _take(self, song, now):
+        try:
+            if self._arranger():
+                take = arrangement.take(song)
+            else:
+                _, slot = self._performance_slot(song)
+                take = self.looper.take(slot, bar_length(song))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            take = None
+        self.next_take = now + 0.15 if take is not None else 0.0
+        return take
+
+    def _sound(self, song):
+        if self.pages.mode not in PAD_PAGES:
+            return None
+        try:
+            return self.pages.sound.snapshot(song, self.pages.mode, self.pages.format_value, self.drum_controls.reference)
+        except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+            return None
+
+    def offers_playable(self, mode):
+        """Keys and Chords swap D8 (Device) for Make playable while no track receives the pads."""
+        return mode in ("Keys", "Chords") and self.route_broken and self.can_make_playable
+
     def apply(self, cmd, song):
         action = cmd.get("action")
+        if action == "page.soft" and cmd.get("index") == 7 and self.offers_playable(self.pages.mode):
+            ok, self.message = make_playable(song)
+            return ok
         if isinstance(action, str) and action.startswith("page."):
             return self.pages.apply(cmd, song)
         if action == "transport.play":
@@ -174,16 +283,35 @@ class Transport:
                 song.stop_playing()
             return True
         if action == "transport.record":
-            return self._smart_record(song)
+            return self._record(song)
+        if isinstance(action, str) and action.startswith("sound."):
+            if self.pages.mode not in PAD_PAGES:
+                return False
+            return self.pages.sound.apply(cmd, song, self.pages.mode, self.drum_controls.reference)
+        if action in ("loop.length", "loop.overdub", "clip.grid", "clip.triplet", "clip.strength", "clip.record_quantize"):
+            ok, self.message = self.looper.apply_setting(cmd, song)
+            if ok and action == "loop.length" and self._arranger():
+                ok, self.message = arrangement.length(song, self.looper.bars)
+            return ok
+        if action == "track.make_playable":
+            ok, self.message = make_playable(song)
+            return ok
         if action == "transport.capture":
             fn = getattr(song, "capture_midi", None)
+            if getattr(song, "can_capture_midi", True) is False:
+                self.message = "Nothing to capture yet. Play something first."
+                return False
             if callable(fn):
                 fn()
+                self.message = "Captured MIDI"
                 return True
             return False
         if action == "transport.restart":
+            # Jump to the start (or the loop start) and play, like Maschine's RESTART.
             if hasattr(song, "current_song_time"):
                 song.current_song_time = float(getattr(song, "loop_start", 0.0) if getattr(song, "loop", False) else 0.0)
+                if not song.is_playing:
+                    song.start_playing()
                 return True
             return False
         if action == "transport.loop":
@@ -229,34 +357,57 @@ class Transport:
             return True
         if action == "device.lock":
             return self.pages.toggle_device_lock(song)
+        if action in ("device.toggle", "device.delete", "rack.variation", "rack.randomize"):
+            device = self.pages.device(song)
+            if action == "device.toggle":
+                ok, self.message = devices.toggle(device)
+            elif action == "device.delete":
+                ok, self.message = devices.delete(song, device)
+                if ok:
+                    self.pages.locked_device = None
+            elif action == "rack.variation":
+                ok, self.message = devices.variation(devices.rack_for(song, device), cmd.get("store") is True)
+            else:
+                ok, self.message = devices.randomize(devices.rack_for(song, device))
+            return ok
+        if action == "clip.duplicate" and self._arranger():
+            clip = arrangement.edit_clip(song, self._route_track(song))
+            if getattr(clip, "is_arrangement_clip", False):
+                ok, self.message = arrangement.duplicate(song, clip)
+                return ok
         if action == "clip.duplicate":
-            slot = getattr(song.view, "highlighted_clip_slot", None)
-            if slot is not None and getattr(slot, "has_clip", False):
-                clip = slot.clip
+            slot, clip = self._edit_clip(song)
+            if clip is not None:
                 if getattr(clip, "is_midi_clip", False) and hasattr(clip, "duplicate_loop"):
                     clip.duplicate_loop()
+                    length = float(getattr(clip, "length", 0) or 0)
+                    self.message = "Doubled " + clip_name(clip) + (
+                        " to %g bars" % round(length / bar_length(song), 2) if length else "")
                     return True
-                track = song.view.selected_track
+                track = getattr(slot, "canonical_parent", None) or song.view.selected_track
                 if hasattr(track, "duplicate_clip_slot") and slot in list(track.clip_slots):
                     track.duplicate_clip_slot(list(track.clip_slots).index(slot))
+                    self.message = "Duplicated " + clip_name(clip)
                     return True
             return False
         if action == "clip.quantize":
-            slot = getattr(song.view, "highlighted_clip_slot", None)
-            clip = slot.clip if slot is not None and getattr(slot, "has_clip", False) else None
-            if clip is not None and getattr(clip, "is_midi_clip", False) and hasattr(clip, "quantize"):
-                amount = float(cmd.get("amount", 1.0))
-                clip.quantize(5, max(0.0, min(1.0, amount)))  # 5 = 1/16 note in Live.Clip.GridQuantization
-                return True
-            return False
+            if self._arranger():
+                clip = arrangement.edit_clip(song, self._route_track(song))
+            else:
+                _, clip = self._edit_clip(song)
+            ok, self.message = self.looper.quantize(clip, cmd.get("amount"))
+            return ok
+        if action == "clip.create" and self._arranger():
+            ok, self.message = arrangement.next_section(song, self.looper.bars)
+            return ok
         if action == "clip.create":
             slot = getattr(song.view, "highlighted_clip_slot", None)
             track = song.view.selected_track
             if (slot is not None and not getattr(slot, "has_clip", True) and
                     getattr(track, "has_midi_input", False) and not getattr(track, "is_frozen", False)):
-                bars = max(1, min(16, int(cmd.get("bars", 2))))
-                bar_len = float(getattr(song, "signature_numerator", 4)) * 4.0 / float(getattr(song, "signature_denominator", 4))
-                slot.create_clip(bars * bar_len)
+                bars = max(1, min(16, int(cmd.get("bars") or self.looper.bars or 2)))
+                slot.create_clip(bars * bar_length(song))
+                self.message = "New %d-bar clip" % bars
                 return True
             return False
         if action == "track.select":
@@ -279,14 +430,21 @@ class Transport:
             parts = cmd.get("parts")
             if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
                 return False
-            return self.pages.places.load_user_library_path(parts, song)
+            places = self.pages.places
+            ok = places.load_user_library_path(parts, song)
+            if not ok:
+                self.message = places.status or "Couldn't load the preset"
+                self.retry = places.status == NOT_INDEXED
+            return ok
         if action == "perform.set":
             norm = cmd.get("value")
             if not isinstance(norm, (int, float)):
                 return False
-            dev = self.pages.device(song)
-            params = self.pages.device_parameters(dev)
-            param = next((p for p in params if p is not None and getattr(p, "is_enabled", True)), None)
+            # The Perform strip plays the knob you touched last, else the device's first control.
+            param = self.pages.touched_param()
+            if param is None:
+                params = self.pages.device_parameters(self.pages.device(song))
+                param = next((p for p in params if p is not None and getattr(p, "is_enabled", True)), None)
             if param is None:
                 return False
             clamped = max(0.0, min(1.0, float(norm)))
@@ -306,10 +464,16 @@ class Transport:
         if action == "edit.undo":
             if song.can_undo:
                 song.undo()
+                self.message = "Undo"
+            else:
+                self.message = "Nothing to undo"
             return True
         if action == "edit.redo":
             if song.can_redo:
                 song.redo()
+                self.message = "Redo"
+            else:
+                self.message = "Nothing to redo"
             return True
         if cmd.get("target") != "volume" or cmd.get("generation") != self.generation:
             return False
@@ -349,6 +513,8 @@ class Transport:
             self.next_state = 0
             self.reconcile_at = 0
         self.pages.expire()
+        if self.listeners.rebind:
+            self.pages.bank_cache = None  # A device or its parameter list changed.
         if self.touch is not None and time.monotonic() >= self.touch_deadline:
             self.end_touch()
         deadline = time.monotonic() + 0.002
@@ -361,6 +527,8 @@ class Transport:
             except queue.Empty:
                 break
             self.queue_wait_ms.append((time.monotonic() - queued_at) * 1000)
+            self.message = None
+            self.retry = False
             cid = cmd.get("id")
             if type(cid) is not int or cid < 1:
                 session.close()
@@ -377,16 +545,21 @@ class Transport:
                 ok = self.apply(cmd, song)
             except Exception:
                 ok = False
+            message = self.message or (None if ok else FAILURE_MESSAGES.get(cmd.get("action")))
             self.results[cid] = ok
             self.last_id = cid
             if len(self.results) > 128:
                 self.results.popitem(last=False)
+            extra = {"message": message[:96]} if message else {}
+            if self.retry and not ok:
+                extra["retry"] = True
             session.reply("result", id=cid, ok=ok, arrivedNs=int(queued_at * 1e9), applyNs=applied_start,
-                          finishNs=time.monotonic_ns(), depth=session.commands.qsize())
+                          finishNs=time.monotonic_ns(), depth=session.commands.qsize(), **extra)
             if cmd.get("action") not in ("page.held", "gesture.held"):
                 changed = True
                 act = str(cmd.get("action"))
-                if act in ("page.mode", "page.padMode", "edit.drums", "device.lock", "track.select", "track.bank") or act.startswith("drum."):
+                if act in ("page.mode", "page.padMode", "edit.drums", "device.lock", "track.select", "track.bank",
+                           "track.make_playable", "sound.kit", "sound.bank", "device.delete") or act.startswith("drum."):
                     self.listeners.structure()
         now = time.monotonic()
         resync = session.resync.is_set()
@@ -399,6 +572,12 @@ class Transport:
         reconcile = now >= self.reconcile_at
         if reconcile:
             self.reconcile_at = now + 1
+        if self.looper.tick(song):
+            changed = True
+        if self.looper.pending is not None or self.next_take:
+            # Refresh take progress a few times a second while recording or overdubbing.
+            if now >= self.next_take:
+                changed = True
         due = (mode == "Browser" and self.pages.places.due is not None and now >= self.pages.places.due or
                mode == "Step" and self.pages.steps.clip is not None and self.pages.steps.anchor
                and self.pages.steps.anchor[1]["running"] and now >= self.pages.steps.next_anchor)
@@ -419,6 +598,19 @@ class Transport:
         if not refresh:
             return
         self.listeners.dirty = False
+        selected_track = song.view.selected_track
+        try:
+            same_track = selected_track == self.route_track
+        except (RuntimeError, TypeError):
+            same_track = False
+        if reconcile or self.listeners.drums_dirty or not same_track:
+            self.route_track = selected_track
+            try:
+                target = performance_route(song)[0]
+                self.route_broken = target is None
+                self.can_make_playable = can_make_playable(song, target)
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                self.route_broken = self.can_make_playable = False
         if (mode in ("Keys", "Chords") or pad_mode in ("Keys", "Chords")) and (reconcile or self.listeners.drums_dirty):
             self.listeners.drums_dirty = False
             try:
@@ -446,6 +638,8 @@ class Transport:
                         title=self.pages.mode + " unavailable", footer=str(error)[:100])
         if mode in ("Keys", "Chords"):
             page["routingNotice"] = self.keys_routing_notice
+            if self.offers_playable(mode) and len(page.get("softLabels") or ()) == 8:
+                page["softLabels"] = page["softLabels"][:7] + ["Make playable"]
         state = dict(
             playing=bool(song.is_playing),
             tempo=float(song.tempo),
@@ -463,9 +657,16 @@ class Transport:
             selectedColor=int(getattr(self.track, "color", 0) or 0),
             metronome=bool(getattr(song, "metronome", False)),
             autoArm=bool(getattr(song, "session_automation_record", False)),
-            sessionRecord=bool(getattr(song, "session_record", False)),
+            sessionRecord=bool(getattr(song, "session_record", False)) or
+                          (bool(getattr(song, "record_mode", False)) and self._arranger()),
             looping=bool(getattr(song, "loop", False)),
             deviceLocked=self.pages.locked_device is not None,
+            follow=bool(getattr(song.view, "follow_song", False)),
+            sound=self._sound(song),
+            canMakePlayable=self.can_make_playable,
+            looper=self.looper.state(song),
+            take=self._take(song, now),
+            arranger=self._arranger(),
             clock=self._song_clock(song),
         )
         # Keep pad note/chord maps live when screens show Device/Mixer/Channel/Browser while pads are in Keys/Chords!
@@ -476,7 +677,8 @@ class Transport:
             _, _, _, ch_chords, ch_roots, _, _ = self.pages.chords.compute(song)
             state["padNotes"] = ch_roots
             state["padChords"] = ch_chords
-        binding = (self.track, self.pages.generation, self.drum_controls.generation, self.track_offset)
+        binding = (self.track, self.pages.generation, self.drum_controls.generation, self.track_offset,
+                   self.pages.sound.generation)
         try:
             binding_same = binding == self.listener_binding
         except (RuntimeError, TypeError):

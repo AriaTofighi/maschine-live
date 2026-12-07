@@ -219,6 +219,8 @@ final class InputTests: XCTestCase {
         for sensitivity in PadSensitivity.allCases {
             for mode in [VelocityMode.firstContact, .peak4ms, .peak8ms] {
                 let pads = PerformancePads()
+                var nowNS: UInt64 = 1_000_000_000
+                pads.clock = { nowNS }
                 let response = PadResponse(sensitivity: sensitivity, curve: .linear)
                 pads.setResponse(response)
                 pads.setVelocity(mode)
@@ -228,13 +230,13 @@ final class InputTests: XCTestCase {
                 let release = response.releaseThreshold(for: 12)
                 let press = response.pressThreshold(for: 12)
                 let subReleaseOnset = max(1, release - 10)
-                let subReleaseRising = release
-                let midValidOnset = release + max(1, (press - release) / 2)
+                let subPressOnset = release + max(1, (press - release) / 2)
 
-                // Soft press starting below releaseLimit with hardware Note-On flag, then rising past pressLimit:
-                // must NOT fire a premature ghost hit that immediately self-releases and double-triggers.
+                // Soft press starting below pressLimit with hardware Note-On flag, then rising past pressLimit:
+                // must NOT fire a premature ghost hit that self-releases and double-triggers.
                 pads.sample(12, pressure: subReleaseOnset, flags: 0x1, hardware: true)
-                pads.sample(12, pressure: subReleaseRising, flags: 0x4, hardware: true)
+                pads.sample(12, pressure: subPressOnset, flags: 0x1, hardware: true)
+                XCTAssertTrue(edges.isEmpty, "Sub-pressLimit onset must wait for full press threshold")
                 pads.sample(12, pressure: press + 20, flags: 0x4, hardware: true)
                 pads.sample(12, pressure: press * 2 + 50, flags: 0x4, hardware: true)
                 pads.sample(12, pressure: press * 2, flags: 0x4, hardware: true) // early-peak crest for peak modes
@@ -245,16 +247,16 @@ final class InputTests: XCTestCase {
                 XCTAssertEqual(noteOns.count, 1, "Expected 1 note-on for \(sensitivity)/\(mode), got \(edges)")
                 XCTAssertEqual(noteOffs.count, 1, "Expected 1 note-off for \(sensitivity)/\(mode), got \(edges)")
 
-                // Soft press starting at hardware Note-On margin above releaseLimit must trigger cleanly once
-                // and stay sounding on subsequent rising/steady samples without self-releasing.
+                // Advance past the retrigger decay window for an independent soft press right at pressLimit.
+                nowNS += 60_000_000
                 edges.removeAll()
                 let done = DispatchSemaphore(value: 0)
                 pads.onEdge = { pad, held in
                     edges.append((pad, held))
                     if pad == 12 && held { done.signal() }
                 }
-                pads.sample(12, pressure: midValidOnset, flags: 0x1, hardware: true)
-                pads.sample(12, pressure: midValidOnset + 10, flags: 0x4, hardware: true)
+                pads.sample(12, pressure: press, flags: 0x1, hardware: true)
+                pads.sample(12, pressure: press + 10, flags: 0x4, hardware: true)
                 XCTAssertEqual(done.wait(timeout: .now() + 1), .success)
                 XCTAssertTrue(pads.snapshot.isSounding(12), "Expected pad sounding for \(sensitivity)/\(mode)")
                 pads.sample(12, pressure: press + 30, flags: 0x4, hardware: true)
@@ -267,6 +269,8 @@ final class InputTests: XCTestCase {
 
     func testHardwareNoteOffAbovePressThresholdDoesNotRetriggerOnReleaseTail() {
         let pads = PerformancePads()
+        var nowNS: UInt64 = 1_000_000_000
+        pads.clock = { nowNS }
         pads.setResponse(PadResponse(sensitivity: .medium, curve: .linear))
         pads.setVelocity(.peak8ms)
         var edges = [(Int, Bool)]()
@@ -288,15 +292,23 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(edges.filter(\.1).count, 1)
         XCTAssertEqual(edges.filter { !$0.1 }.count, 1)
 
-        // 2. A fresh hardware Note-On (0x1) re-arms immediately even if no pressure==0 sample arrived.
+        // 2. A fresh hardware Note-On (0x1) inside the hard bounce mask is rejected, while one
+        //    after the mask clears the decaying floor even if pressure never dipped to zero.
+        nowNS += 12_000_000 // 12 ms < 22 ms hard mask -> firmware chatter rejected
+        pads.sample(12, pressure: 200, flags: 0x1, hardware: true)
+        XCTAssertFalse(pads.busy)
+        XCTAssertEqual(edges.filter(\.1).count, 1)
+
+        nowNS += 30_000_000 // 42 ms total -> well past hard mask
         pads.sample(12, pressure: 500, flags: 0x1, hardware: true)
         pads.sample(12, pressure: 600, flags: 0x4, hardware: true)
         pads.sample(12, pressure: 550, flags: 0x4, hardware: true) // early peak -> Note-On #2
         XCTAssertEqual(edges.filter(\.1).count, 2)
 
         // 3. Hardware Note-Off arriving mid-peak while pressure > pressLimit also suppresses release tail,
-        //    and dropping below releaseLimit re-arms normal threshold-based strikes.
+        //    and dropping below releaseLimit re-arms normal threshold-based strikes after the mask.
         pads.sample(12, pressure: 0, flags: 0x2, hardware: true)
+        nowNS += 60_000_000
         edges.removeAll()
 
         pads.sample(12, pressure: 400, flags: 0x1, hardware: true) // enters peak window
@@ -307,11 +319,164 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(edges.filter(\.1).count, 1)
         XCTAssertEqual(edges.filter { !$0.1 }.count, 1)
 
-        // Dropping below releaseLimit re-arms even without a 0x1 flag.
+        // Dropping below releaseLimit re-arms even without a 0x1 flag once past the retrigger window.
         pads.sample(12, pressure: 0, flags: 0x0, hardware: true)
+        nowNS += 60_000_000
         pads.sample(12, pressure: 400, flags: 0x4, hardware: true)
         pads.sample(12, pressure: 500, flags: 0x4, hardware: true)
         pads.sample(12, pressure: 440, flags: 0x4, hardware: true)
         XCTAssertEqual(edges.filter(\.1).count, 2)
+    }
+
+    func testPadTriggerGateRejectsBouncesAndAllowsIntentionalRestrikes() {
+        var gate = PadTriggerGate()
+        let press = 120
+        let release = 75
+        var t: UInt64 = 1_000_000_000
+
+        // Idle pad ignores sub-pressLimit even with hardwareNoteOn, triggers cleanly at pressLimit.
+        XCTAssertFalse(gate.observeIdle(12, pressure: 110, pressLimit: press, releaseLimit: release,
+                                        hardwareNoteOn: true, nowNS: t))
+        XCTAssertTrue(gate.observeIdle(12, pressure: 120, pressLimit: press, releaseLimit: release,
+                                       hardwareNoteOn: true, nowNS: t))
+
+        // Record light-tap release at t = 0 ms.
+        gate.recordRelease(12, peak: 180, pressure: 0, releaseLimit: release, nowNS: t)
+
+        // 1. Bounce starting inside the 22 ms hard mask is blocked for its entire excursion,
+        //    never firing late on its falling tail even after 22 ms and 55 ms pass.
+        XCTAssertFalse(gate.observeIdle(12, pressure: 150, pressLimit: press, releaseLimit: release,
+                                        hardwareNoteOn: false, nowNS: t + 5_000_000))
+        XCTAssertFalse(gate.observeIdle(12, pressure: 170, pressLimit: press, releaseLimit: release,
+                                        hardwareNoteOn: false, nowNS: t + 25_000_000))
+        XCTAssertFalse(gate.observeIdle(12, pressure: 140, pressLimit: press, releaseLimit: release,
+                                        hardwareNoteOn: false, nowNS: t + 60_000_000))
+        // Dropping <= releaseLimit ends the blocked excursion.
+        XCTAssertFalse(gate.observeIdle(12, pressure: 50, pressLimit: press, releaseLimit: release,
+                                        hardwareNoteOn: false, nowNS: t + 62_000_000))
+
+        // 2. Late light rebound starting in the 22..55 ms decay ramp stays frozen at its elevated
+        //    threshold and never fires on its tail past 55 ms.
+        t += 100_000_000
+        gate.recordRelease(12, peak: 180, pressure: 0, releaseLimit: release, nowNS: t)
+        XCTAssertFalse(gate.observeIdle(12, pressure: 140, pressLimit: press, releaseLimit: release,
+                                        hardwareNoteOn: false, nowNS: t + 30_000_000))
+        XCTAssertFalse(gate.observeIdle(12, pressure: 210, pressLimit: press, releaseLimit: release,
+                                        hardwareNoteOn: false, nowNS: t + 35_000_000))
+        XCTAssertFalse(gate.observeIdle(12, pressure: 130, pressLimit: press, releaseLimit: release,
+                                        hardwareNoteOn: false, nowNS: t + 60_000_000))
+        XCTAssertFalse(gate.observeIdle(12, pressure: 0, pressLimit: press, releaseLimit: release,
+                                        hardwareNoteOn: false, nowNS: t + 62_000_000))
+
+        // 3. Intentional firm strike rising during the decay ramp breaks through as soon as it
+        //    clears the frozen threshold (without being suppressed by its first rising sample).
+        t += 100_000_000
+        gate.recordRelease(12, peak: 180, pressure: 0, releaseLimit: release, nowNS: t)
+        XCTAssertFalse(gate.observeIdle(12, pressure: 140, pressLimit: press, releaseLimit: release,
+                                        hardwareNoteOn: false, nowNS: t + 30_000_000))
+        XCTAssertTrue(gate.observeIdle(12, pressure: 420, pressLimit: press, releaseLimit: release,
+                                       hardwareNoteOn: false, nowNS: t + 31_000_000))
+
+        // 4. After the 55 ms decay window, soft ghost notes trigger at full sensitivity.
+        t += 100_000_000
+        gate.recordRelease(12, peak: 180, pressure: 0, releaseLimit: release, nowNS: t)
+        XCTAssertTrue(gate.observeIdle(12, pressure: 125, pressLimit: press, releaseLimit: release,
+                                       hardwareNoteOn: false, nowNS: t + 56_000_000))
+    }
+
+    func testLightTapBounceMidPeakDipAndReleaseDebounceDoNotDoubleTrigger() {
+        let pads = PerformancePads()
+        var nowNS: UInt64 = 1_000_000_000
+        pads.clock = { nowNS }
+        pads.setResponse(PadResponse(sensitivity: .medium, curve: .linear))
+        pads.setVelocity(.peak8ms)
+        var edges = [(Int, Bool)]()
+        pads.onEdge = { edges.append(($0, $1)) }
+
+        // 1. Mid-peak contact-edge dip (130 -> 60 -> 190 -> 210 -> 170) must NOT flush a 0 ms ghost
+        //    hit or double-trigger; it produces one note once the true 210 crest passes.
+        pads.sample(12, pressure: 130, flags: 0x1, hardware: true)
+        nowNS += 1_000_000
+        pads.sample(12, pressure: 60, flags: 0x4, hardware: true)  // below releaseLimit (75)
+        nowNS += 1_000_000
+        pads.sample(12, pressure: 190, flags: 0x4, hardware: true)
+        nowNS += 1_000_000
+        pads.sample(12, pressure: 210, flags: 0x4, hardware: true)
+        nowNS += 1_000_000
+        pads.sample(12, pressure: 170, flags: 0x4, hardware: true) // early-peak crest -> Note-On #1
+        XCTAssertEqual(edges.filter(\.1).count, 1)
+        XCTAssertEqual(edges.filter { !$0.1 }.count, 0)
+
+        // 2. Brief mid-hold dip (<= 75 for 3 ms) is absorbed by the 6 ms release debounce without
+        //    emitting a Note-Off or double-triggering when pressure recovers.
+        nowNS += 4_000_000
+        pads.sample(12, pressure: 55, flags: 0x4, hardware: true)
+        nowNS += 3_000_000
+        pads.sample(12, pressure: 160, flags: 0x4, hardware: true)
+        XCTAssertTrue(pads.snapshot.isSounding(12))
+        XCTAssertEqual(edges.filter(\.1).count, 1)
+        XCTAssertEqual(edges.filter { !$0.1 }.count, 0)
+
+        // 3. Sustained release (pressure <= 75 for >= 6 ms) commits Note-Off cleanly.
+        nowNS += 5_000_000
+        pads.sample(12, pressure: 0, flags: 0x0, hardware: true)
+        nowNS += 7_000_000
+        pads.sample(12, pressure: 0, flags: 0x0, hardware: true)
+        XCTAssertFalse(pads.snapshot.isSounding(12))
+        XCTAssertEqual(edges.filter { !$0.1 }.count, 1)
+
+        // 4. Bounce starting 4 ms after release and lingering past the 22 ms hard mask (including
+        //    firmware 0x1 chatter at 12 ms) must NOT trigger Note-On #2.
+        nowNS += 4_000_000
+        pads.sample(12, pressure: 150, flags: 0x4, hardware: true)
+        nowNS += 8_000_000
+        pads.sample(12, pressure: 170, flags: 0x1, hardware: true) // firmware 0x1 at 12 ms -> blocked
+        nowNS += 18_000_000
+        pads.sample(12, pressure: 145, flags: 0x4, hardware: true) // tail at 30 ms -> still blocked
+        nowNS += 5_000_000
+        pads.sample(12, pressure: 0, flags: 0x0, hardware: true)
+        XCTAssertEqual(edges.filter(\.1).count, 1)
+
+        // 5. Intentional firm accent 30 ms after release (inside the decay ramp) breaks through cleanly,
+        //    and a soft ghost note 60 ms after release triggers at full sensitivity.
+        nowNS += 30_000_000
+        pads.sample(12, pressure: 150, flags: 0x1, hardware: true)
+        pads.sample(12, pressure: 500, flags: 0x4, hardware: true)
+        pads.sample(12, pressure: 650, flags: 0x4, hardware: true)
+        pads.sample(12, pressure: 580, flags: 0x4, hardware: true) // early-peak crest -> Note-On #2
+        XCTAssertEqual(edges.filter(\.1).count, 2)
+        pads.sample(12, pressure: 0, flags: 0x2, hardware: true)
+        XCTAssertEqual(edges.filter { !$0.1 }.count, 2)
+
+        nowNS += 60_000_000
+        pads.sample(12, pressure: 140, flags: 0x1, hardware: true)
+        pads.sample(12, pressure: 185, flags: 0x4, hardware: true)
+        pads.sample(12, pressure: 140, flags: 0x4, hardware: true) // early-peak crest -> Note-On #3
+        XCTAssertEqual(edges.filter(\.1).count, 3)
+        pads.sample(12, pressure: 0, flags: 0x2, hardware: true)
+        XCTAssertEqual(edges.filter { !$0.1 }.count, 3)
+    }
+
+    func testStaccatoLightTapDroppedMidPeakStillReleasesViaTimer() {
+        let pads = PerformancePads()
+        pads.setResponse(PadResponse(sensitivity: .medium, curve: .linear))
+        pads.setVelocity(.peak4ms)
+        let onSem = DispatchSemaphore(value: 0)
+        let offSem = DispatchSemaphore(value: 0)
+        var edges = [(Int, Bool)]()
+        pads.onEdge = { pad, held in
+            edges.append((pad, held))
+            if pad == 12 { (held ? onSem : offSem).signal() }
+        }
+
+        // Ultra-short light tap: crosses pressLimit then drops to 0 on sample 2 with no further packets.
+        pads.sample(12, pressure: 150, flags: 0x1, hardware: true)
+        pads.sample(12, pressure: 0, flags: 0x4, hardware: true)
+
+        XCTAssertEqual(onSem.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(offSem.wait(timeout: .now() + 1), .success)
+        XCTAssertFalse(pads.snapshot.isSounding(12))
+        XCTAssertEqual(edges.filter(\.1).count, 1)
+        XCTAssertEqual(edges.filter { !$0.1 }.count, 1)
     }
 }

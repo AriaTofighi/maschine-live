@@ -4,6 +4,7 @@ from .banks import device_banks, is_unconfigured_pigments, param_bipolar, param_
 from .step import Steps
 from .browser import Places
 from .session_pages import Chords, Keys, Launcher
+from .sound import Sound
 
 
 def name(obj):
@@ -57,6 +58,9 @@ class Pages:
         self.generation = 0
         self.gestures = {}
         self.formatted = []
+        self.bank_cache = None
+        self.sound = Sound()
+        self.last_param = None  # (param, monotonic time) of the last Device/Mixer/Channel knob used
 
     def set_ring(self, rect):
         if self.ring != rect:
@@ -72,13 +76,27 @@ class Pages:
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 pass   # Live can delete the device while the encoder is touched.
 
+    def touched_param(self):
+        """The parameter of the knob touched or turned most recently, on any page, for the Perform strip."""
+        picks = [p for p in (self.last_param, self.sound.last_param) if p is not None]
+        for param, _ in sorted(picks, key=lambda p: -p[1]):
+            try:
+                if getattr(param, "is_enabled", True):
+                    return param
+            except (AttributeError, RuntimeError, TypeError):
+                continue
+        return None
+
     def expire(self):
+        self.sound.expire()
         now = time.monotonic()
         for index, (_, _, deadline) in list(self.gestures.items()):
             if now >= deadline:
                 self.end(index)
 
     def close(self):
+        self.sound.close()
+        self.bank_cache = None
         self.formatted.clear()
         self.launcher.close()
         self.places.close()
@@ -153,7 +171,18 @@ class Pages:
         return True
 
     def device_bank_list(self, device):
-        return device_banks(device)
+        # Resolving banks walks every plug-in parameter, and a snapshot asks several times.
+        # Reuse the last result until the device or its parameter list changes.
+        try:
+            key = (device, len(getattr(device, "parameters", ()) or ()), int(getattr(device, "visible_macro_count", 0) or 0))
+            if self.bank_cache is not None and self.bank_cache[0] == key:
+                return self.bank_cache[1]
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            self.bank_cache = None
+            return device_banks(device)
+        banks = device_banks(device)
+        self.bank_cache = (key, banks)
+        return banks
 
     def device_parameters(self, device):
         banks = self.device_bank_list(device)
@@ -528,6 +557,8 @@ class Pages:
         if action == "page.touch" and token:
             self.end(index)
             self.gestures[index] = (token, None, time.monotonic() + 0.75)
+            if param is not None:
+                self.last_param = (param, time.monotonic())
             return True
         if token and (not touch or touch[0] != token):
             return False
@@ -538,6 +569,7 @@ class Pages:
             self.gestures[index] = (token, touch[1], time.monotonic() + 0.75)
             return True
         if action == "page.nudge" and param is not None and param.is_enabled:
+            self.last_param = (param, time.monotonic())
             if touch and token and touch[1] is None:
                 param.begin_gesture()
                 self.gestures[index] = (token, param, time.monotonic() + 0.75)

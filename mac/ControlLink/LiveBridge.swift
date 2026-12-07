@@ -4,6 +4,23 @@ import Network
 import PanelKit
 import PadKit
 
+/// The Remote Script's reply to one command.
+public struct CommandResult {
+    public let action: String
+    public let ok: Bool
+    public let message: String?
+    public let retry: Bool
+    public let fields: LiveBridge.Message
+
+    public init(action: String, ok: Bool, message: String?, retry: Bool, fields: LiveBridge.Message) {
+        self.action = action
+        self.ok = ok
+        self.message = message
+        self.retry = retry
+        self.fields = fields
+    }
+}
+
 /// One ordered control connection. Performance MIDI bypasses this queue.
 public final class LiveBridge {
     public typealias Message = [String: Any]
@@ -20,6 +37,9 @@ public final class LiveBridge {
     public var onClockOffset: ((Double) -> Void)?
     private var ping: UInt64?
     public var onTiming: ((Message) -> Void)?
+    /// A finished command: its action, outcome, optional explanation, whether Live asked for a retry,
+    /// and the fields it was sent with.
+    public var onResult: ((CommandResult) -> Void)?
     public var onError: ((String) -> Void)?
 
     private let queue = DispatchQueue(label: "mk3live.bridge")
@@ -174,7 +194,8 @@ public final class LiveBridge {
                     break
                 }
                 decoded?.apply(changes, drumsChanged: msg.drumsChanged, pageChanged: msg.pageChanged,
-                               padNotesChanged: msg.padNotesChanged, padChordsChanged: msg.padChordsChanged)
+                               padNotesChanged: msg.padNotesChanged, padChordsChanged: msg.padChordsChanged,
+                               takeChanged: msg.takeChanged, soundChanged: msg.soundChanged)
                 self.revision = revision
                 publish(msg, line: line)
             case "meter":
@@ -191,6 +212,7 @@ public final class LiveBridge {
                     var trace: Message = ["kind": kind, "id": id, "v": msg.v]
                     trace["session"] = msg.session
                     trace["ok"] = msg.ok
+                    trace["message"] = msg.message
                     trace["arrivedNs"] = msg.arrivedNs
                     trace["applyNs"] = msg.applyNs
                     trace["finishNs"] = msg.finishNs
@@ -204,6 +226,9 @@ public final class LiveBridge {
                     DispatchQueue.main.async { self.onTiming?(result) }
                     if Self.isNudge(action), !hasInflightNudge { flush() }
                     if msg.ok == false { report("Live rejected " + action) }
+                    let outcome = CommandResult(action: action, ok: msg.ok ?? false, message: msg.message,
+                                                retry: msg.retry == true, fields: command)
+                    DispatchQueue.main.async { self.onResult?(outcome) }
                 }
             default: break
             }

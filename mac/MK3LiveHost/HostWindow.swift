@@ -91,7 +91,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         volumeValue.alignment = .right
         volumeValue.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         let volume = Controls.hstack([speaker, volumeValue, liveButtons[2], liveButtons[3]], spacing: 4)
-        let pads = Controls.hstack([velocityChoice, previousBank, nextBank, reference], spacing: 4)
+        let pads = Controls.hstack([velocityChoice, previousBank, nextBank, reference, makePlayableButton], spacing: 4)
         liveStatus.font = .systemFont(ofSize: 11)
         liveStatus.alignment = .center
         liveStatus.isHidden = true
@@ -104,7 +104,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         for case let spacer in bar.arrangedSubviews where type(of: spacer) == NSView.self {
             spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         }
-        for control in [velocityChoice, panicButton, reference] { control.controlSize = .small }
+        for control in [velocityChoice, panicButton, reference, makePlayableButton] { control.controlSize = .small }
         for case let button as NSButton in [liveButtons[2], liveButtons[3], previousBank, nextBank] as [NSView] {
             button.controlSize = .small
             button.bezelStyle = .accessoryBarAction
@@ -113,6 +113,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         velocityChoice.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         panicButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         reference.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        makePlayableButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
 
         let column = NSStackView(views: [stage, notices, Hairline(), bar])
         column.orientation = .vertical
@@ -370,7 +371,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         let library = abletonUserLibraryURL
         let alert = NSAlert()
         alert.messageText = "Export Pigments Racks to Ableton User Library?"
-        alert.informativeText = "This generates pre-mapped .adg racks (with each preset's custom macro names and 6 knob banks) in \(library.path)/Presets/Instruments/MK3Live Pigments/."
+        alert.informativeText = "This generates pre-mapped .adg racks (with each preset's custom macro names and 8 knob banks) in \(library.path)/Presets/Instruments/MK3Live Pigments/."
         alert.addButton(withTitle: "Export All")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }

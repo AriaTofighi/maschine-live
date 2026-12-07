@@ -9,17 +9,17 @@ enum PageGuide {
 
     static let pages = [
         Page(name: "Drum", button: "PAD MODE",
-             summary: "Play the armed Drum Rack. D1–D4 undo, redo, capture and quantize. Hold MUTE, SOLO, SELECT or ERASE + pad to control one drum."),
+             summary: "Play the Drum Rack the pads play. D1–D4 undo, redo, capture and quantize, D5 switches the knobs between kit and pad, D8 makes the selected track playable. Knobs edit the hit pad’s sound."),
         Page(name: "Mixer", button: "MIXER",
              summary: "Eight channel strips with meters and faders. D1–D4 switch between Volume, Pan, Sends and Returns. Group A–H select tracks."),
         Page(name: "Device", button: "PLUG-IN",
-             summary: "Curated Ableton Push banks and 6-page Pigments mapping. D1–D8 jump directly to parameter banks; Push 4D to enter Racks."),
+             summary: "Curated Ableton Push banks and 8-bank Pigments mapping. D1–D8 jump directly to parameter banks; push the encoder to enter Racks. PLUG-IN again turns the device on or off."),
         Page(name: "Channel", button: "CHANNEL",
              summary: "Dedicated selected-track strip: Volume, Pan, Sends A–D, Cue and Master on Knobs 1–8 with quick Mute/Solo/Arm."),
         Page(name: "Session", button: "SCENE",
              summary: "Launch clips from a 4 × 4 block of the Session view. D1–D4 launch scenes, D5–D8 stop tracks, ERASE + pad deletes clips."),
         Page(name: "Keys", button: "KEYBOARD",
-             summary: "Play melodies in Live’s key and scale. Stays active on pads while you tweak PLUG-IN or MIXER up top."),
+             summary: "Play melodies in Live’s key and scale. Knobs edit the instrument. Stays active on pads while you tweak PLUG-IN or MIXER up top."),
         Page(name: "Chords", button: "CHORDS",
              summary: "Play diatonic triads, 7ths, 9ths and sus chords locked to Live’s scale. Slide the Touch Strip in NOTES mode to strum."),
         Page(name: "Step", button: "STEP",
@@ -51,6 +51,10 @@ final class KeyBadge: Surface {
     required init?(coder: NSCoder) { fatalError() }
 }
 
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 extension Host {
     var fullGuideURL: URL? { Bundle.main.url(forResource: "Controller Guide", withExtension: "md") }
 
@@ -69,7 +73,7 @@ extension Host {
         }
         let start = Card("Get started", rows: [
             step(1, "In Live, choose MK3Live as a Control Surface. The Live light turns green when it connects."),
-            step(2, "Arm a MIDI track with an instrument and select MK3 Performance as its input."),
+            step(2, "Select a MIDI track with an instrument and press Make playable (Drum D8). It sets the input to MK3 Performance and arms it."),
             step(3, "Connect your MK3. Input and displays start automatically. Allow Input Monitoring if macOS asks.")
         ])
 
@@ -90,14 +94,49 @@ extension Host {
         grid.column(at: 0).width = 92
         let pages = Card("Pages", rows: [grid])
 
-        var views: [NSView] = [start, pages]
+        let buttonRows: [[NSView]] = ButtonGuide.entries.compactMap { entry in
+            guard let text = entry.text(on: "*"), text != "—" else { return nil }
+            let name = Text.label(entry.name, size: 12, weight: .semibold)
+            name.preferredMaxLayoutWidth = 150
+            let body = Text.caption(entry.shift.map { text + "\nSHIFT: " + $0 } ?? text)
+            body.preferredMaxLayoutWidth = 380
+            return [name, body]
+        }
+        let buttonGrid = NSGridView(views: buttonRows)
+        buttonGrid.rowSpacing = 8
+        buttonGrid.columnSpacing = 14
+        buttonGrid.rowAlignment = .firstBaseline
+        buttonGrid.column(at: 0).width = 160
+        let buttons = Card("Buttons · hold SHIFT on the MK3 to see them per page", rows: [buttonGrid])
+
+        var views: [NSView] = [start, pages, buttons]
         if fullGuideURL != nil {
             views.append(Controls.row(NSView(), [Controls.push("Open Full Guide", target: self, action: #selector(openFullGuide))]))
         }
         let column = Controls.column(views, spacing: 12,
                                      insets: NSEdgeInsets(top: 8, left: 16, bottom: 16, right: 16))
+        column.translatesAutoresizingMaskIntoConstraints = false
         column.widthAnchor.constraint(equalToConstant: 600).isActive = true
-        let window = Host.makeWindow(title: "Maschine Live Guide", content: column, utility: true)
+        let document = FlippedView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(column)
+        NSLayoutConstraint.activate([
+            column.topAnchor.constraint(equalTo: document.topAnchor),
+            column.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            column.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            column.bottomAnchor.constraint(equalTo: document.bottomAnchor)
+        ])
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.documentView = document
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            scroll.widthAnchor.constraint(equalToConstant: 600),
+            scroll.heightAnchor.constraint(equalToConstant: 720)
+        ])
+        let window = Host.makeWindow(title: "Maschine Live Guide", content: scroll, utility: true)
         window.makeKeyAndOrderFront(nil)
         guideWindow = window
     }

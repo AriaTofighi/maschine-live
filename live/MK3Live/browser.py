@@ -4,6 +4,13 @@ from urllib.parse import unquote, urlparse
 import time
 import xml.etree.ElementTree as ET
 
+# A freshly written preset that Live's browser hasn't picked up yet. The host retries the load.
+NOT_INDEXED = "Waiting for Live to index the preset"
+
+
+# Live's own browser categories, listed before your Places so native devices load from the MK3.
+CATEGORIES = ("sounds", "drums", "instruments", "audio_effects", "midi_effects")
+
 
 def places_roots(config):
     # Read the running Live version's small local library preferences on Browser entry.
@@ -58,6 +65,7 @@ class Places:
             self.status = ""
 
     def load_user_library_path(self, rel_parts, song):
+        self.status = ""
         """Walk browser.user_library by relative path segments and load the target .adg/.adv preset."""
         if self.provider is None or not rel_parts:
             return False
@@ -77,7 +85,7 @@ class Places:
                     found = child
                     break
             if found is None:
-                self.status = "Live hasn’t indexed this preset yet"
+                self.status = NOT_INDEXED
                 return False
             node = found
         if not getattr(node, "is_loadable", False):
@@ -124,7 +132,8 @@ class Places:
                 browser = self.provider()
                 if self.config is not None:
                     self.roots = places_roots(self.config())
-                roots = list(browser.user_folders) + [browser.user_library]
+                roots = [getattr(browser, name, None) for name in CATEGORIES]
+                roots = [r for r in roots if r is not None] + list(browser.user_folders) + [browser.user_library]
                 self.iterator = iter(roots)
         # Fetch only the visible bank on a Live callback.
         need = (self.index // 8 + 1) * 8 - len(self.entries)
@@ -174,7 +183,8 @@ class Places:
         audio_target = bool(sample and slot is not None and track.has_audio_input and slot in track.clip_slots and
                             not slot.has_clip and not track.is_frozen)
         preset = bool(item and not item.is_folder and item.is_loadable and any(text.lower().endswith((".adg", ".adv")) for text in (str(item.name), unquote(str(item.uri)))))
-        preset_target = bool(preset and track.has_midi_input and not track.is_frozen and
+        loadable = bool(item and not item.is_folder and item.is_loadable and not sample)
+        preset_target = bool((preset or loadable) and not track.is_frozen and
                              getattr(self.provider(), "hotswap_target", None) is None)
         self.target = "audio" if audio_target else "preset" if preset_target else None
         pages.bind(("Browser", str(item.uri) if item else "", track, slot, device, self.target))

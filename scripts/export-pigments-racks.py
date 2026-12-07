@@ -8,10 +8,10 @@ import re
 import struct
 import xml.etree.ElementTree as ET
 
-# All 45 Arturia Pigments 7 NKS VST3 parameters (exact display_name + VST3 ParamID).
+# All 61 Arturia Pigments 7 NKS VST3 parameters (exact display_name + VST3 ParamID).
 # Written into Ableton Live 12's native Plug-In Default Configuration (Default.appc) so EVERY
 # Pigments VST3 instance — whether dropped from Ableton's Plug-Ins browser, browsed manually inside
-# Pigments' GUI, or loaded via MK3Live's Pigments Browser — exposes all 45 parameters bi-directionally.
+# Pigments' GUI, or loaded via MK3Live's Pigments Browser — exposes all 61 parameters bi-directionally.
 PIGMENTS_NKS_PARAMS = [
     ("Macro 1", 1),
     ("Macro 2", 2),
@@ -82,7 +82,7 @@ PIGMENTS_VST3_DEVICE_ID = "device:vst3:instr:41727475-4156-4953-4b61-743150726f6
 
 
 def build_pigments_default_appc():
-    """Return Ableton Live 12 Default.appc JSON dict for Arturia Pigments VST3 with all 45 NKS parameters."""
+    """Return Ableton Live 12 Default.appc JSON dict for Arturia Pigments VST3 with all 61 NKS parameters."""
     params = []
     for i, (name, pid) in enumerate(PIGMENTS_NKS_PARAMS):
         params.append({
@@ -229,7 +229,7 @@ def build_template_xml(template_adg):
                 manual.set("Value", "1")
 
     # 2. Hide Rack Macros and show the Pigments VST3 device directly in the chain!
-    #    Unmap ALL 45 VST3 parameters from Rack Macros (MacroControlIndex = -1) so Pigments owns its own
+    #    Unmap ALL 61 VST3 parameters from Rack Macros (MacroControlIndex = -1) so Pigments owns its own
     #    Macros 1-4 bi-directionally even when browsing presets manually inside Pigments' GUI.
     mac_vis = next(root.iter("AreMacroControlsVisible"), None)
     if mac_vis is not None:

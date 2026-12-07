@@ -22,7 +22,7 @@ The first build creates a personal **MK3Live Local Build** signing identity in y
 
 1. In **Settings › Link, Tempo & MIDI**, choose **MK3Live** as a Control Surface. Set its Input and Output to **None**.
 2. Under MIDI Ports, turn on **Track** for **MK3 Performance**.
-3. Make a MIDI track with a Drum Rack. Set its input to **MK3 Performance**, set Monitor to **Auto** and arm it.
+3. Make a MIDI track with a Drum Rack and select it. Click **Make Playable** in MK3Live, or press **Make playable** on the MK3: the rightmost button above the right display. Drum shows it whenever the selected track isn't the one the pads play. Keys and Chords show it while no track receives the pads. This sets its input to **MK3 Performance**, sets Monitor to **Auto**, arms it and disarms other tracks receiving the MK3. You can also do this by hand in Live.
 
 If notes play twice, turn off **Track** for the Maschine's own MIDI port.
 
@@ -36,17 +36,48 @@ Pads start in **Peak · 4 ms**. Soft taps send lower velocities and harder strik
 
 ## Pages
 
-Switch pages with the buttons on the MK3 or the page bar at the top of the window (⌘1–⌘7).
+Switch pages with the buttons on the MK3 or the page bar at the top of the window (⌘1–⌘9). **Hold SHIFT** on the MK3 for a moment and the displays list what every button does on the current page. Hover a control in the window's MK3 picture for the same text.
 
 | Page | MK3 button | What it does |
 | --- | --- | --- |
-| Drum | PAD MODE | Pads play the armed Drum Rack. Arrows change bank. Buttons 1–4 undo, redo, capture MIDI and quantize. REC records into the scene shown on the display. TAP sets tempo, SHIFT + TAP toggles the metronome. |
-| Mixer | MIXER | Buttons 1–4 show Volume, Pan, Sends (press again for the next send) and Returns. Knobs adjust. Group A–H select tracks. |
-| Device | PLUG-IN | Knobs edit the selected device. Hold SHIFT for fine moves. The 4-way knob picks a device. |
+| Drum | PAD MODE | Pads play the Drum Rack. Arrows change the Rack bank. Buttons 1–4 undo, redo, capture MIDI and quantize. Button 5 switches the knobs between the whole kit and the last pad you hit. Button 8 shows **Make playable** when the selected track isn't the one the pads play. |
+| Mixer | MIXER | Buttons 1–4 show Volume, Pan, Sends (press again for the next send) and Returns. Knobs adjust. Arrows move 8 tracks. |
+| Device | PLUG-IN | Knobs edit the selected device. Hold SHIFT for fine moves. The 4-way knob picks a device and a bank, push it to enter a Rack. PLUG-IN again turns the device on or off. ERASE + PLUG-IN deletes it. |
+| Channel | CHANNEL | Knobs edit the selected track's volume, pan, sends and cue. Arrows pick the track. |
 | Session | SCENE | Pads launch a 4 × 4 block of clips. Top buttons launch scenes and stop tracks. Hold REC and press an empty slot to record. |
-| Keys | KEYBOARD | Pads play notes. Arrows change octave. The 4-way knob changes root and scale. |
-| Step | STEP | Pads add or select steps in the selected MIDI clip. Knobs 1–3 set velocity, length and probability. SELECT + pad sets pitch. ERASE + pad deletes. |
-| Browser | BROWSER | Browse Places and your User Library with the 4-way knob. Button 8 loads the selection. Button 7 stops the preview. |
+| Keys | KEYBOARD | Pads play notes. Arrows change octave. The 4-way knob changes root and scale. Button 8 shows **Make playable** when needed. |
+| Chords | CHORDS | Pads play chords in Live's scale. Arrows change octave. NOTES strip mode strums. |
+| Step | STEP | Pads add or select steps in the selected MIDI clip. Knobs 1–4 set velocity, length, chance and swing. SELECT + pad sets pitch. ERASE + pad deletes. |
+| Browser | BROWSER | Browse Live's Sounds, Drums, Instruments, Audio Effects and MIDI Effects, your Places and your User Library with the 4-way knob. Button 8 loads the selection onto the selected track. Button 7 stops the preview. Press BROWSER again for Pigments presets: SHIFT + 5 stars a preset, SHIFT + 6 shows favorites, recent or all. After you load one, the knobs show its macro names. |
+
+On Drum, Keys and Chords the knobs edit the sound the pads play: the hit drum, the kit, or the instrument. Touch a knob to see the parameters. SHIFT + arrows changes the knob bank.
+
+TAP sets tempo, SHIFT + TAP toggles the metronome. RESTART plays from the start, SHIFT + RESTART toggles the loop. MACRO recalls the next Rack macro variation, SHIFT + MACRO stores one. VARIATION randomizes the Rack's macros.
+
+## Record
+
+REC works the same on every page except Session. It records on the track the pads play, in the scene selected in Live. On an empty slot, REC records a 2-bar loop, then keeps looping and overdubs so you can layer more. Press REC again to stop overdubbing. While recording, the right display shows the bar, for example "REC · bar 2 / 2". SHIFT + REC captures MIDI you just played. If no MIDI track receives the MK3, REC records on the selected track.
+
+Hold **PATTERN** and press button 1–4 to pick a 1, 2, 4 or 8-bar loop, button 5 to record until you press REC, or button 8 to turn overdub after a take on or off. Tap PATTERN for a new empty clip of that length. DUPLICATE doubles the clip.
+
+Tap **EVENTS** to quantize the clip, SHIFT + EVENTS for 50%. Hold EVENTS and press button 1–4 to pick the grid, 5 for triplets, 6 for strength, and 8 to quantize notes while recording.
+
+### In Arrangement View
+
+While Live shows Arrangement View, the same buttons build loops on the timeline. The loop brace is the pattern:
+
+| Button | Arrangement View |
+| --- | --- |
+| REC | Sets the loop brace to the chosen length at the playhead, turns on MIDI Arrangement Overdub so each pass layers, and records. Press again to stop recording and keep playing. |
+| Hold PATTERN + 1–4 | Loop brace of 1, 2, 4 or 8 bars. Button 5 turns the loop off. Button 8 turns layering on or off. |
+| Tap PATTERN | Moves the loop brace to the next section, same length. |
+| RESTART | Plays from the loop start. |
+| EVENTS | Quantizes the clip in Detail View, or the clip under the playhead where the pads play. |
+| DUPLICATE | Copies that clip right after itself on the timeline. |
+
+Session View keeps the clip-slot behaviour above. Press ARRANGER to switch views.
+
+When an action runs or can't run, the bottom line of the right display says so for a moment, for example "Quantized Bass · 1/16 · 100%" or "Select a MIDI clip to quantize".
 
 ## Note Repeat
 

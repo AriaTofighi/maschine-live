@@ -120,18 +120,45 @@ public enum PanelFace: Equatable {
         return Set((a ?? []).filter(range.contains)) == Set((b ?? []).filter(range.contains))
     }
 
+    /// Overlays drawn on top of any face: a held modifier's button menu and the SHIFT legend.
+    private static func chromeEqual(_ a: StatusContext?, _ b: StatusContext?) -> Bool {
+        a?.buttonMenu == b?.buttonMenu && a?.legend == b?.legend
+    }
+
+    private var status: StatusContext? {
+        switch self {
+        case .waiting, .marker: return nil
+        case let .track(_, _, s), let .transport(_, _, s), let .controls(_, _, s), let .browser(_, _, _, s),
+             let .pigmentsBrowser(_, _, _, s), let .drums(_, _, s): return s
+        case let .drumDetail(_, _, _, _, _, _, s): return s
+        }
+    }
+
+    /// Which display this face is drawn on: 0 is the left one.
+    private var panel: Int {
+        switch self {
+        case .track, .drums, .waiting: return 0
+        case .transport, .drumDetail: return 1
+        case let .controls(_, panel, _): return panel
+        case let .browser(_, detail, _, _), let .pigmentsBrowser(_, detail, _, _): return detail ? 1 : 0
+        case let .marker(panel, _): return panel
+        }
+    }
+
     private static func statusEqualForPanel(_ a: StatusContext?, _ b: StatusContext?, panel: Int) -> Bool {
         if a == nil && b == nil { return true }
         guard let a, let b else { return false }
         let range = (panel * 4)..<(panel * 4 + 4)
         if a.touchedKnobs.filter(range.contains) != b.touchedKnobs.filter(range.contains) ||
-            a.noteRepeat != b.noteRepeat || a.trackColor != b.trackColor { return false }
+            a.noteRepeat != b.noteRepeat || a.trackColor != b.trackColor || !chromeEqual(a, b) { return false }
         if panel == 0 {
             return a.trackName == b.trackName && a.padMode == b.padMode && a.masterMode == b.masterMode
         }
         return a.playing == b.playing && a.recording == b.recording && a.tempo == b.tempo &&
             a.metronome == b.metronome && a.autoArm == b.autoArm &&
-            a.deviceLocked == b.deviceLocked && a.stripMode == b.stripMode
+            a.deviceLocked == b.deviceLocked && a.stripMode == b.stripMode &&
+            a.toast == b.toast && a.canMakePlayable == b.canMakePlayable && a.recordLabel == b.recordLabel &&
+            a.knobScope == b.knobScope
     }
 
     private static func effectiveSelection(_ layout: DrumLayout, override: Int?) -> Int? {
@@ -177,7 +204,7 @@ public enum PanelFace: Equatable {
         }
         if case let .drums(a, selA, stA) = self, case let .drums(b, selB, stB) = previous {
             return Self.effectiveSelection(a, override: selA) == Self.effectiveSelection(b, override: selB) &&
-                Self.drumsContentEqual(a, b) && stA?.noteRepeat == stB?.noteRepeat
+                Self.drumsContentEqual(a, b) && stA?.noteRepeat == stB?.noteRepeat && Self.chromeEqual(stA, stB)
         }
         return self == previous
     }
@@ -278,12 +305,16 @@ public enum PanelFace: Equatable {
             let rightText = right.joined(separator: "   ")
             let used = text(rightText, 470, 265, size: 13, weight: .medium, color: .secondary, width: 260, align: .right, into: c)
             text(s.trackName.isEmpty ? "Live" : s.trackName, 26, 265, size: 13, weight: .semibold, width: 430 - used, into: c)
+        } else if let toast = s.toast, !toast.isEmpty {
+            fill(box(6, 251, 468, 19), .raised, radius: 5, into: c)
+            text(toast, 240, 265, size: 13, weight: .semibold, width: 456, align: .center, into: c)
         } else {
-            let state: (String, String, RGB) = s.recording ? ("●", "Recording", .rec)
-                : s.playing ? ("▶", "Playing", .play) : ("■", "Stopped", .secondary)
+            let state: (String, String, RGB) = s.recordLabel.map { ("●", $0, RGB.rec) } ?? (s.recording ? ("●", "Recording", .rec)
+                : s.playing ? ("▶", "Playing", .play) : ("■", "Stopped", .secondary))
             text(state.0, 12, 265, size: 11, weight: .semibold, color: state.2, into: c)
-            text(state.1, 26, 265, size: 13, weight: .semibold, color: state.2 == .secondary ? .secondary : .text, into: c)
-            text(String(format: "%g BPM", (s.tempo * 10).rounded() / 10), 110, 265, size: 13, weight: .semibold, width: 90, into: c)
+            let labelWidth = max(80, measure(state.1, size: 13, weight: .semibold) + 4)
+            text(state.1, 26, 265, size: 13, weight: .semibold, color: state.2 == .secondary ? .secondary : .text, width: 200, into: c)
+            text(String(format: "%g BPM", (s.tempo * 10).rounded() / 10), 30 + min(200, labelWidth), 265, size: 13, weight: .semibold, width: 90, into: c)
             var on = [String]()
             if s.metronome { on.append("Metronome") }
             if s.autoArm { on.append("Auto-arm") }
@@ -428,7 +459,7 @@ public enum PanelFace: Equatable {
     private func renderDrumSelectionChanges(after previous: PanelFace?, into canvas: CGContext) -> [MK3DisplayProtocol.DirtyRect]? {
         guard case let .drums(layout, sel, st) = self,
               case let .drums(oldLayout, oldSel, oldSt) = previous,
-              st?.noteRepeat == oldSt?.noteRepeat,
+              st?.noteRepeat == oldSt?.noteRepeat, Self.chromeEqual(st, oldSt),
               Self.drumsContentEqual(layout, oldLayout) else { return nil }
         let oldIndex = Self.effectiveSelection(oldLayout, override: oldSel)
         let newIndex = Self.effectiveSelection(layout, override: sel)
@@ -496,6 +527,18 @@ public enum PanelFace: Equatable {
         let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
         Self.fill(bounds, .bg, into: canvas)
         let c = canvas
+        if let legend = status?.legend {
+            Self.drawLegend(legend, panel: panel, into: c)
+            return full
+        }
+        defer {
+            if let menu = status?.buttonMenu {
+                Self.fill(Self.box(0, 0, 480, 30), .bg, into: c)
+                let start = panel * 4
+                let labels = Array(menu.labels.dropFirst(start).prefix(4))
+                Self.drawButtons(labels, active: Set(menu.active.filter { (start..<start + 4).contains($0) }.map { $0 - start }), into: c)
+            }
+        }
 
         switch self {
         case .waiting(let message):
@@ -514,7 +557,8 @@ public enum PanelFace: Equatable {
             Self.drawDrumModeButtons(status, panel: 1, into: c)
             Self.text("Volume", 24, 90, size: 14, weight: .medium, color: .secondary, into: c)
             Self.text(volume, 24, 128, size: 34, weight: .bold, into: c)
-            Self.text("Knob 1 adjusts volume", 24, 168, size: 14, weight: .medium, color: .secondary, into: c)
+            Self.text("Knobs edit the instrument · VOLUME + encoder sets volume", 24, 168, size: 14, weight: .medium,
+                      color: .secondary, width: 440, into: c)
             Self.drawStatus(status, panel: 1, into: c)
 
         case let .controls(page, panel, status):
@@ -557,13 +601,32 @@ public enum PanelFace: Equatable {
         return full
     }
 
-    /// Drum mode: D1–D4 run Undo, Redo, Capture and Quantize; Note Repeat takes over both rows while on.
+    /// Drum mode: D1–D4 run Undo, Redo, Capture and Quantize, and D8 offers Make playable when the
+    /// selected track isn't receiving the pads. Note Repeat takes over both rows while on.
     private static func drawDrumModeButtons(_ status: StatusContext?, panel: Int, into c: CGContext) {
         if let r = status?.noteRepeat {
             let (labels, active) = repeatButtons(r, panel: panel)
             drawButtons(labels, active: active, into: c)
         } else if panel == 0 {
             drawButtons(drumButtons, active: [], into: c)
+        } else {
+            let scope = status?.knobScope ?? ""
+            drawButtons([scope.isEmpty ? "" : "Knobs: " + scope, "", "", status?.canMakePlayable == true ? "Make playable" : ""],
+                        active: [], into: c)
+        }
+    }
+
+    // MARK: - SHIFT legend
+
+    /// What each button does on this page: the first half on the left display, the rest on the right.
+    private static func drawLegend(_ lines: [LegendLine], panel: Int, into c: CGContext) {
+        let perPanel = 11
+        let slice = Array(lines.dropFirst(panel * perPanel).prefix(perPanel))
+        text(panel == 0 ? "Buttons on this page · ⇧ = with SHIFT" : "", 12, 22, size: 13, weight: .semibold, color: .secondary, into: c)
+        for (i, line) in slice.enumerated() {
+            let baseline = CGFloat(46 + i * 21)
+            text(line.button, 12, baseline, size: 12.5, weight: .semibold, width: 118, into: c)
+            text(line.action, 136, baseline, size: 12.5, weight: .medium, color: .secondary, width: 334, into: c)
         }
     }
 

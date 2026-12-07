@@ -2,6 +2,7 @@ import AppKit
 import MK3Kit
 import PanelKit
 import PadKit
+import ControlLink
 
 final class PageControls: NSObject {
     enum MasterEncoderMode: String {
@@ -97,6 +98,11 @@ final class PageControls: NSObject {
 
     // Modifiers & decoupled modes
     var selectHeld = false
+    private(set) var patternHeld = false
+    private(set) var eventsHeld = false
+    private var menuUsed = false
+    /// What each button does on this page, shown while SHIFT is held.
+    var legend: [LegendLine]?
     var recordHeld = false
     var eraseHeld = false
     var swingHeld = false
@@ -121,6 +127,10 @@ final class PageControls: NSObject {
     var autoArmOnSelect = true
 
     private(set) var controlPads = Set<Int>() { didSet { updatePadRouting() } }
+    private var padGate = PadTriggerGate()
+    private var controlPadPeaks = [Int: Int]()
+    private var pendingPadReleases = [Int: (startedAt: UInt64, item: DispatchWorkItem)]()
+    var clock: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     private(set) var touched = Set<Int>()
     private var blockedTouches = Set<Int>()
     private var remainder = Array(repeating: 0.0, count: 8)
@@ -233,11 +243,50 @@ final class PageControls: NSObject {
         if down && mapped(button.identifier) { return true }
         defer {
             if [.select, .erase, .swing, .rec, .mute, .solo, .volume, .tempo, .noteRepeat,
-                .pitch, .mod, .performFX, .notes].contains(button) {
+                .pitch, .mod, .performFX, .notes, .pattern, .events].contains(button) {
                 updatePadRouting()
                 host.updateLEDs()
                 host.updateLiveFaces()
             }
+        }
+
+        // PATTERN and EVENTS: hold for a menu on D1–D8, tap to create a clip or quantize.
+        if button == .pattern || button == .events {
+            let isPattern = button == .pattern
+            if down {
+                patternHeld = isPattern
+                eventsHeld = !isPattern
+                menuUsed = false
+            } else if isPattern ? patternHeld : eventsHeld {
+                patternHeld = false
+                eventsHeld = false
+                if !menuUsed {
+                    if isPattern {
+                        host.bridge?.command("clip.create", session: host.session, fields: [:])
+                    } else {
+                        host.bridge?.command("clip.quantize", session: host.session,
+                                             fields: host.shiftHeld ? ["amount": 0.5] : [:])
+                    }
+                }
+            }
+            return true
+        }
+        if patternHeld || eventsHeld, let i = button.displayButtonIndex {
+            if down {
+                menuUsed = true
+                chooseMenu(i)
+            }
+            return true
+        }
+
+        // SHIFT + ◀ ▶ on Drum, Keys and Chords: the sound's previous or next knob bank.
+        if host.shiftHeld, soundPage, button == .arrowLeft || button == .arrowRight {
+            if down, let sound = host.sound {
+                host.bridge?.command("sound.bank", session: host.session,
+                                     fields: ["delta": button == .arrowLeft ? -1 : 1, "generation": sound.generation])
+                showSoundKnobs()
+            }
+            return true
         }
 
         // Note Repeat button
@@ -355,30 +404,25 @@ final class PageControls: NSObject {
             case .duplicate:
                 host.bridge?.command("clip.duplicate", session: host.session, fields: [:])
                 return true
-            case .events:
-                host.bridge?.command("clip.quantize", session: host.session, fields: ["amount": host.shiftHeld ? 0.5 : 1.0])
+            case .macroSet:
+                host.bridge?.command("rack.variation", session: host.session, fields: ["store": host.shiftHeld])
                 return true
-            case .pattern:
-                host.bridge?.command("clip.create", session: host.session, fields: ["bars": host.shiftHeld ? 4 : 2])
+            case .variation:
+                host.bridge?.command("rack.randomize", session: host.session, fields: [:])
                 return true
             default: break
             }
         }
 
-        // Context-smart REC button (Shift + REC = Capture MIDI!)
+        // REC records where the pads play on every page (Session uses it as a modifier). SHIFT + REC captures MIDI.
         if button == .rec {
             if page?.mode == "Session" {
                 recordHeld = down
                 return true
             }
             if down {
-                if host.shiftHeld {
-                    host.bridge?.command("transport.capture", session: host.session, fields: [:])
-                } else if page?.mode == "Drum" && host.sessionRecord.isEnabled {
-                    return false // let Host.recordSlot() handle Drum Rack slot recording
-                } else {
-                    host.bridge?.command("transport.record", session: host.session, fields: [:])
-                }
+                host.bridge?.command(host.shiftHeld ? "transport.capture" : "transport.record",
+                                     session: host.session, fields: [:])
             }
             return true
         }
@@ -386,6 +430,14 @@ final class PageControls: NSObject {
         // Mode buttons (Top Screen Modes + Pad Modes)
         if let mode = Self.modeButtons[button] {
             if down {
+                if button == .plugin && eraseHeld {
+                    host.bridge?.command("device.delete", session: host.session, fields: [:])
+                    return true
+                }
+                if button == .plugin && page?.mode == "Device" {
+                    host.bridge?.command("device.toggle", session: host.session, fields: [:])
+                    return true
+                }
                 if button == .browser && page?.mode == "Browser" && host.pigments.isAvailable {
                     // Pressing BROWSER again toggles between Live Places and Pigments NKS browser!
                     pigmentsBrowserActive.toggle()
@@ -406,14 +458,15 @@ final class PageControls: NSObject {
                 touched.remove(i)
                 blockedTouches.remove(i)
                 remainder[i] = 0
-                if let token = tokens.removeValue(forKey: i) { send("release", ["gesture": token, "index": i]) }
+                if let token = tokens.removeValue(forKey: i) { knob("release", ["gesture": token, "index": i]) }
+                showSoundKnobs()
             }
             host.updateLiveFaces(continuous: true)
-            guard let page, page.mode != "Drum" || pendingMode != nil else { return false }
-            if down && pendingMode == nil && ["Mixer", "Device", "Channel"].contains(page.mode) {
+            guard let page else { return false }
+            if down && pendingMode == nil && (["Mixer", "Device", "Channel"].contains(page.mode) || soundPage) {
                 let token = UUID().uuidString
                 tokens[i] = token
-                send("touch", ["gesture": token, "index": i])
+                knob("touch", ["gesture": token, "index": i])
             }
             return true
         }
@@ -437,10 +490,15 @@ final class PageControls: NSObject {
         }
 
         // Drum page: D1–D4 are Undo, Redo, Capture and Quantize, as labelled on the left display.
+        // D8 offers Make playable while the selected track isn't the one the pads play.
         if (page == nil || page?.mode == "Drum") && pendingMode == nil, let i = button.displayButtonIndex {
             if down, i < 4 {
                 let action = ["edit.undo", "edit.redo", "transport.capture", "clip.quantize"][i]
-                host.bridge?.command(action, session: host.session, fields: action == "clip.quantize" ? ["amount": 1.0] : [:])
+                host.bridge?.command(action, session: host.session, fields: [:])
+            } else if down, i == 4, host.sound != nil {
+                host.bridge?.command("sound.kit", session: host.session, fields: [:])
+            } else if down, i == 7, host.canMakePlayable {
+                host.makePlayable()
             }
             return true
         }
@@ -469,6 +527,49 @@ final class PageControls: NSObject {
         return true
     }
 
+    /// PATTERN + D1–D4 picks the record length (D5 records until REC), D8 toggles overdub after a take.
+    /// EVENTS + D1–D4 picks the quantize grid, D5 triplets, D6 strength, D8 record quantize.
+    private func chooseMenu(_ index: Int) {
+        let action: String?
+        var fields = [String: Any]()
+        if patternHeld {
+            switch index {
+            case 0...3: action = "loop.length"; fields["bars"] = [1, 2, 4, 8][index]
+            case 4: action = "loop.length"; fields["bars"] = 0
+            case 7: action = "loop.overdub"
+            default: action = nil
+            }
+        } else {
+            switch index {
+            case 0...3: action = "clip.grid"; fields["index"] = index
+            case 4: action = "clip.triplet"
+            case 5: action = "clip.strength"
+            case 7: action = "clip.record_quantize"
+            default: action = nil
+            }
+        }
+        if let action { host.bridge?.command(action, session: host.session, fields: fields) }
+    }
+
+    func buttonMenu(looper: LoopSettings, arranger: Bool = false) -> ButtonMenu? {
+        if patternHeld {
+            let active: Set<Int> = [looper.bars == 0 ? 4 : [1, 2, 4, 8].firstIndex(of: looper.bars) ?? 1]
+            let labels = arranger
+                ? ["Loop 1 bar", "Loop 2", "Loop 4", "Loop 8", "Loop off", "", "", "Layer"]
+                : ["1 bar", "2 bars", "4 bars", "8 bars", "Until REC", "", "", "Overdub"]
+            return ButtonMenu(labels: labels,
+                              active: active.union(looper.overdub ? [7] : []))
+        }
+        if eventsHeld {
+            var active: Set<Int> = [looper.grid]
+            if looper.triplet { active.insert(4) }
+            if looper.recordQuantize { active.insert(7) }
+            return ButtonMenu(labels: ["1/4", "1/8", "1/16", "1/32", "Triplet", "\(looper.strength)%", "", "Rec quantize"],
+                              active: active)
+        }
+        return nil
+    }
+
     private func handlePigmentsSoft(_ index: Int) {
         switch index {
         case 0: pigmentsBrowserActive = false // Switch back to Live Places
@@ -477,6 +578,8 @@ final class PageControls: NSObject {
         case 3:
             if host.shiftHeld { host.pigments.clearFilters() }
             else { host.pigments.cycleBank(1) }
+        case 4 where host.shiftHeld: host.pigments.toggleFavorite()
+        case 5 where host.shiftHeld: host.pigments.cycleCollection()
         case 4: host.pigments.schedulePreview(immediate: true)
         case 5: host.pigments.toggleAutoPreview()
         case 6: host.pigments.stopPreview(); host.pigments.status = "Preview stopped"; host.updateLiveFaces()
@@ -485,13 +588,77 @@ final class PageControls: NSObject {
         }
     }
 
-    func pad(_ index: Int, pressure: Int, hardware: Bool = false) -> Bool {
+    private func cancelPendingPadRelease(_ index: Int) {
+        if let pending = pendingPadReleases.removeValue(forKey: index) {
+            pending.item.cancel()
+        }
+    }
+
+    private func commitControlPadRelease(_ index: Int, pressure: Int, releaseLimit: Int,
+                                         hardware: Bool, blockTail: Bool, nowNS: UInt64,
+                                         onCommit: () -> Void) {
+        cancelPendingPadRelease(index)
+        let peak = controlPadPeaks.removeValue(forKey: index) ?? 0
+        let wasDown = controlPads.remove(index) != nil
+        if hardware {
+            if wasDown {
+                padGate.recordRelease(index, peak: peak, pressure: pressure,
+                                      releaseLimit: releaseLimit, nowNS: nowNS, blockTail: blockTail)
+            } else if blockTail {
+                padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
+            }
+        }
+        if wasDown { onCommit() }
+    }
+
+    private func handleControlPadRelease(_ index: Int, pressure: Int, releaseLimit: Int,
+                                         hardware: Bool, hardwareNoteOff: Bool, nowNS: UInt64,
+                                         onCommit: @escaping () -> Void) {
+        if hardwareNoteOff || !hardware || padGate.releaseDebounceNS == 0 {
+            commitControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
+                                    hardware: hardware, blockTail: hardwareNoteOff,
+                                    nowNS: nowNS, onCommit: onCommit)
+            return
+        }
+        if let pending = pendingPadReleases[index] {
+            if nowNS >= pending.startedAt && nowNS - pending.startedAt >= padGate.releaseDebounceNS {
+                commitControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
+                                        hardware: hardware, blockTail: false,
+                                        nowNS: nowNS, onCommit: onCommit)
+            }
+            return
+        }
+        var item: DispatchWorkItem!
+        item = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingPadReleases[index]?.item === item else { return }
+            let currentRelease = self.host.bank.releaseThreshold(for: index)
+            self.commitControlPadRelease(index, pressure: 0, releaseLimit: currentRelease,
+                                         hardware: true, blockTail: false,
+                                         nowNS: self.clock(), onCommit: onCommit)
+        }
+        pendingPadReleases[index] = (nowNS, item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(padGate.releaseDebounceNS)), execute: item)
+    }
+
+    private func acceptsControlPadOnset(_ index: Int, pressure: Int, pressLimit: Int, releaseLimit: Int,
+                                        hardware: Bool, hardwareNoteOn: Bool, nowNS: UInt64) -> Bool {
+        if hardware {
+            return padGate.observeIdle(index, pressure: pressure, pressLimit: pressLimit,
+                                       releaseLimit: releaseLimit, hardwareNoteOn: hardwareNoteOn, nowNS: nowNS)
+        }
+        return pressure >= pressLimit
+    }
+
+    func pad(_ index: Int, pressure: Int, flags: Int = 0, hardware: Bool = false) -> Bool {
         let bank = host.bank
+        let pressLimit = bank.pressThreshold(for: index)
+        let releaseLimit = bank.releaseThreshold(for: index)
+        let nowNS = clock()
+        let hardwareNoteOn = hardware && flags == 0x1 && pressure >= pressLimit
+        let hardwareNoteOff = hardware && (flags == 0x2 || flags == 0x3)
 
         // Note Repeat intercepts pads while held/latched on performance pages
         if host.noteRepeater.isEnabled && !["Session", "Step"].contains(page?.mode ?? "") {
-            let down = pressure >= bank.pressThreshold(for: index)
-            let up = pressure <= bank.releaseThreshold(for: index)
             let pitches: [UInt8]
             if let chords = bank.chords, chords.indices.contains(index), !chords[index].isEmpty {
                 pitches = chords[index]
@@ -499,17 +666,31 @@ final class PageControls: NSObject {
                 pitches = bank.notes[index] < 128 ? [bank.notes[index]] : []
             }
             let vel = host.velocityMode.velocity(peak: pressure, response: host.padResponse, pad: index)
-            if up {
-                controlPads.remove(index)
-                host.noteRepeater.updatePad(index, pitches: pitches, velocity: vel, down: false)
-                host.schedulePadFeedback()
-                return true
-            }
-            if down || controlPads.contains(index) {
-                controlPads.insert(index)
+            if controlPads.contains(index) {
+                if hardwareNoteOff || pressure <= releaseLimit {
+                    handleControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
+                                            hardware: hardware, hardwareNoteOff: hardwareNoteOff, nowNS: nowNS) { [weak self] in
+                        self?.host.noteRepeater.updatePad(index, pitches: pitches, velocity: vel, down: false)
+                        self?.host.schedulePadFeedback()
+                    }
+                    return true
+                }
+                cancelPendingPadRelease(index)
+                controlPadPeaks[index] = max(controlPadPeaks[index] ?? 0, pressure)
                 host.noteRepeater.updatePad(index, pitches: pitches, velocity: vel, down: true)
                 host.schedulePadFeedback()
                 return true
+            }
+            if hardwareNoteOff {
+                padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
+                return true
+            }
+            if acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
+                                      hardware: hardware, hardwareNoteOn: hardwareNoteOn, nowNS: nowNS) {
+                controlPads.insert(index)
+                controlPadPeaks[index] = pressure
+                host.noteRepeater.updatePad(index, pitches: pitches, velocity: vel, down: true)
+                host.schedulePadFeedback()
             }
             return true
         }
@@ -517,13 +698,26 @@ final class PageControls: NSObject {
         // Drum Pad quick Mute / Solo / Select / Erase modifiers!
         if (page?.mode == "Drum" || host.activePadMode == "Drum") && !["Session", "Step"].contains(page?.mode ?? "") &&
             (muteHeld || soloHeld || selectHeld || eraseHeld) {
-            if pressure <= bank.releaseThreshold(for: index) && controlPads.remove(index) != nil {
-                host.schedulePadFeedback()
+            if controlPads.contains(index) {
+                if hardwareNoteOff || pressure <= releaseLimit {
+                    handleControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
+                                            hardware: hardware, hardwareNoteOff: hardwareNoteOff, nowNS: nowNS) { [weak self] in
+                        self?.host.schedulePadFeedback()
+                    }
+                    return true
+                }
+                cancelPendingPadRelease(index)
+                controlPadPeaks[index] = max(controlPadPeaks[index] ?? 0, pressure)
                 return true
             }
-            if controlPads.contains(index) { return true }
-            if pressure >= bank.pressThreshold(for: index) {
+            if hardwareNoteOff {
+                padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
+                return true
+            }
+            if acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
+                                      hardware: hardware, hardwareNoteOn: hardwareNoteOn, nowNS: nowNS) {
                 controlPads.insert(index)
+                controlPadPeaks[index] = pressure
                 let note = Int(bank.notes[index])
                 if muteHeld { muteUsedAsChord = true; host.drumPadAction("drum.mute", note: note) }
                 else if soloHeld { soloUsedAsChord = true; host.drumPadAction("drum.solo", note: note) }
@@ -534,20 +728,37 @@ final class PageControls: NSObject {
             return true
         }
 
-        if pressure <= bank.releaseThreshold(for: index) && controlPads.remove(index) != nil {
-            host.schedulePadFeedback()
-            send("padUp", ["index": index])
+        if controlPads.contains(index) {
+            if hardwareNoteOff || pressure <= releaseLimit {
+                handleControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
+                                        hardware: hardware, hardwareNoteOff: hardwareNoteOff, nowNS: nowNS) { [weak self] in
+                    self?.host.schedulePadFeedback()
+                    self?.send("padUp", ["index": index])
+                }
+                return true
+            }
+            cancelPendingPadRelease(index)
+            controlPadPeaks[index] = max(controlPadPeaks[index] ?? 0, pressure)
             return true
         }
-        if controlPads.contains(index) { return true }
         if host.shiftHeld && (index == 12 || index == 13) && !bank.isDown(index) {
             return false   // PadBank owns both edges of the Undo/Redo chord.
         }
         guard pendingMode != nil || ["Session", "Step"].contains(page?.mode ?? "") else { return false }
+        if hardwareNoteOff {
+            if bank.isDown(index) {
+                host.performance.sample(index, pressure: pressure, flags: flags, hardware: hardware)
+            } else {
+                padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
+            }
+            return true
+        }
         if bank.isDown(index) {
-            if pressure <= bank.releaseThreshold(for: index) { host.performance.sample(index, pressure: 0, hardware: hardware) }
-        } else if pressure >= bank.pressThreshold(for: index) {
+            if pressure <= releaseLimit { host.performance.sample(index, pressure: 0, hardware: hardware) }
+        } else if acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
+                                         hardware: hardware, hardwareNoteOn: hardwareNoteOn, nowNS: nowNS) {
             controlPads.insert(index)
+            controlPadPeaks[index] = pressure
             host.schedulePadFeedback()
             if page?.mode == "Step" && selectHeld {
                 send("pitch", ["index": Int(bank.notes[index])])
@@ -561,6 +772,10 @@ final class PageControls: NSObject {
     }
 
     func resetPads() {
+        for pending in pendingPadReleases.values { pending.item.cancel() }
+        pendingPadReleases.removeAll()
+        controlPadPeaks.removeAll()
+        padGate.reset()
         for i in controlPads { send("padUp", ["index": i]) }
         controlPads.removeAll()
         selectHeld = false
@@ -628,6 +843,7 @@ final class PageControls: NSObject {
     func allowsHardwareTurn(_ index: Int) -> Bool {
         guard pendingMode == nil, !blockedTouches.contains(index) else { return false }
         guard touched.contains(index) else { return true }
+        if soundPage { return tokens[index] != nil }
         switch page?.mode ?? "Drum" {
         case "Drum": return index != 0 || host.gesture != nil
         case "Mixer", "Device", "Channel": return tokens[index] != nil
@@ -635,16 +851,80 @@ final class PageControls: NSObject {
         }
     }
 
+    /// Drum, Keys and Chords: the knobs edit the sound the pads play.
+    var soundPage: Bool { ["Drum", "Keys", "Chords"].contains(page?.mode ?? "") && host.sound != nil }
+
+    /// Show the sound's knobs on both displays while a knob is touched and for a moment after.
+    private(set) var soundKnobsUntil = 0.0
+    private var soundKnobsTimer: Timer?
+
+    var showsSoundKnobs: Bool {
+        soundPage && (!touched.isEmpty || ProcessInfo.processInfo.systemUptime < soundKnobsUntil)
+    }
+
+    private func showSoundKnobs() {
+        guard soundPage else { return }
+        soundKnobsUntil = ProcessInfo.processInfo.systemUptime + 1.5
+        soundKnobsTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.55, repeats: false) { [weak self] _ in self?.host.updateLiveFaces() }
+        RunLoop.main.add(timer, forMode: .common)
+        soundKnobsTimer = timer
+    }
+
+    /// A knob gesture or turn: the sound's knobs on pad pages, the page's own knobs elsewhere.
+    private func knob(_ action: String, _ fields: [String: Any]) {
+        if soundPage, let sound = host.sound {
+            guard pendingMode == nil else { return }
+            var command = fields
+            command["generation"] = sound.generation
+            host.bridge?.command("sound." + action, session: host.session, fields: command)
+        } else {
+            send(action, fields)
+        }
+    }
+
+    private var browserRemainder = Array(repeating: 0.0, count: 4)
+
+    /// Pigments browser: knobs 1–4 pick type, character and bank, and scroll presets.
+    /// Live Places: knob 1 scrolls the list.
+    private func turnBrowser(_ index: Int, delta: Int, span: Int) {
+        guard index < 4, span > 0 else { return }
+        browserRemainder[index] += Double(delta) * 127 / Double(span)
+        let threshold = index == 3 || !pigmentsBrowserActive ? 4.0 : 10.0
+        let steps = Int(browserRemainder[index] / threshold)
+        guard steps != 0 else { return }
+        browserRemainder[index] -= Double(steps) * threshold
+        if pigmentsBrowserActive {
+            switch index {
+            case 0: host.pigments.cycleType(steps)
+            case 1: host.pigments.cycleCharacter(steps)
+            case 2: host.pigments.cycleBank(steps)
+            default: host.pigments.step(steps)
+            }
+        } else if index == 0 {
+            send("axis", ["axis": "vertical", "delta": steps])
+        }
+    }
+
     func turn(_ index: Int, delta: Int, span: Int) -> Bool {
         guard allowsHardwareTurn(index) else { return true }
-        guard let page, page.mode != "Drum" else { return false }
-        guard ["Mixer", "Device", "Channel", "Step"].contains(page.mode) else { return true }
+        guard let page else { return false }
+        if page.mode == "Browser" {
+            turnBrowser(index, delta: delta, span: span)
+            return true
+        }
+        let sound = soundPage
+        guard ["Mixer", "Device", "Channel", "Step"].contains(page.mode) || sound else { return page.mode != "Drum" }
         guard remainder.indices.contains(index), span > 0 else { return true }
         remainder[index] += Double(delta) * 127 / Double(span)
         let steps = Int(remainder[index])
         if steps != 0 {
             remainder[index] -= Double(steps)
-            send("nudge", ["index": index, "delta": steps, "gesture": tokens[index] ?? "", "fine": host.shiftHeld])
+            knob("nudge", ["index": index, "delta": steps, "gesture": tokens[index] ?? "", "fine": host.shiftHeld])
+            if sound {
+                showSoundKnobs()
+                host.updateLiveFaces(continuous: true)
+            }
         }
         return true
     }
@@ -652,7 +932,7 @@ final class PageControls: NSObject {
     func heartbeat(_ now: Double) {
         guard now - lastHeartbeat >= 0.2 else { return }
         lastHeartbeat = now
-        for (i, token) in tokens { send("held", ["index": i, "gesture": token]) }
+        for (i, token) in tokens { knob("held", ["index": i, "gesture": token]) }
     }
 
     func resetHardwareTouches() {
@@ -662,7 +942,7 @@ final class PageControls: NSObject {
 
     func cancelTouches() {
         blockedTouches = touched
-        for (i, token) in tokens { send("release", ["index": i, "gesture": token]) }
+        for (i, token) in tokens { knob("release", ["index": i, "gesture": token]) }
         tokens.removeAll()
         remainder = Array(repeating: 0, count: 8)
     }

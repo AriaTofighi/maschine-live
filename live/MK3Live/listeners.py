@@ -47,9 +47,10 @@ class StateListeners:
         self.rebind = False
         watch = self.watch
         track = song.view.selected_track
-        watch(song, "is_playing tempo metronome session_automation_record session_record loop")
+        watch(song, "is_playing tempo metronome session_automation_record session_record loop record_mode")
         watch(song, "tracks visible_tracks return_tracks scenes", True)
-        watch(song.view, "selected_track selected_scene highlighted_clip_slot", True)
+        watch(song.view, "selected_track selected_scene highlighted_clip_slot detail_clip", True)
+        watch(song.view, "follow_song")
         watch(track, "name color mute solo arm", drum=pages.mode in ("Drum", "Keys", "Chords", "Step"))
         watch(track.mixer_device.volume, "value")
         mode = pages.mode
@@ -98,6 +99,11 @@ class StateListeners:
         elif mode == "Step":
             watch(song.view.highlighted_clip_slot, "has_clip", True)
             watch(pages.steps.clip, "notes looping loop_start loop_end playing_status")
+        if mode in ("Drum", "Keys", "Chords") and pages.sound.binding:
+            # The knobs follow the sound: refresh when its values or the focused drum pad change.
+            watch(pages.sound.device, "parameters", True)
+            for param in pages.sound.params:
+                watch(param, "value is_enabled")
         if mode in ("Drum", "Step") or (pages.pad_mode == "Drum" and mode not in ("Keys", "Chords")):
             for item in getattr(song, "tracks", ()):
                 if item.has_midi_input:

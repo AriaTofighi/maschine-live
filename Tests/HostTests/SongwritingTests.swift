@@ -113,6 +113,34 @@ final class NoteRepeatTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(NoteRepeater.delayAfterHit(beat: 1.374, step: 0.25, tempo: 120), 0.0625)
     }
 
+    /// Holds Note Repeat at a slow rate (1/4 at 30 BPM: 2 s a step), hits a pad, and returns the MIDI sent
+    /// in the next 150 ms, long before the timer's second pulse.
+    private func messagesAfterFirstHit(arp: Bool) -> [[UInt8]] {
+        let repeater = NoteRepeater()
+        let lock = NSLock()
+        var sent = [[UInt8]]()
+        repeater.setOutput { bytes in lock.withLock { sent.append(bytes) } }
+        repeater.setArpMode(arp)
+        repeater.setTempo(30)
+        repeater.setDivision(0)
+        repeater.setHeld(true, shift: false)
+        repeater.updatePad(0, pitches: [36], velocity: 100, down: true)
+        let waited = expectation(description: "first hit")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { waited.fulfill() }
+        wait(for: [waited], timeout: 1)
+        let out = lock.withLock { sent }
+        repeater.stopAll()
+        return out
+    }
+
+    func testDrumFirstHitSoundsImmediately() {
+        XCTAssertEqual(messagesAfterFirstHit(arp: false).filter { $0[0] == 0x90 }, [[0x90, 36, 100]])
+    }
+
+    func testArpFirstHitSoundsImmediately() {
+        XCTAssertEqual(messagesAfterFirstHit(arp: true).filter { $0[0] == 0x90 }, [[0x90, 36, 100]])
+    }
+
     func testStatusReflectsArpAndLatch() {
         let repeater = NoteRepeater()
         XCTAssertNil(repeater.status)

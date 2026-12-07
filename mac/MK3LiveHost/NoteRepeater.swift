@@ -30,7 +30,8 @@ final class NoteRepeater {
     private var heldPads = [Int: (pitches: [UInt8], velocity: UInt8)]()
     private var soundingNotes = [UInt8: Int]()
     private var pulseToken = 0
-    private weak var port: PerformancePort?
+    /// Where pulses go: the performance MIDI port, or a capture in tests.
+    private var output: (([UInt8]) -> Void)?
 
     var isEnabled: Bool { lock.withLock { active || latched } }
     var isLatched: Bool { lock.withLock { latched } }
@@ -50,7 +51,11 @@ final class NoteRepeater {
         return triplet ? straight * 2 / 3 : straight
     }
 
-    func setPort(_ value: PerformancePort?) { lock.withLock { port = value } }
+    func setPort(_ value: PerformancePort?) {
+        setOutput(value.map { port in { [weak port] bytes in try? port?.send(bytes) } })
+    }
+
+    func setOutput(_ sink: (([UInt8]) -> Void)?) { lock.withLock { output = sink } }
 
     func setTempo(_ bpm: Double) {
         let clamped = max(20.0, min(999.0, bpm))
@@ -170,10 +175,11 @@ final class NoteRepeater {
 
     /// Plays the first pulse now and restarts the timer from it.
     private func restart() {
-        let gate: Double? = lock.withLock {
+        // `gate` overrides the pulse's default gate only in arp mode; drum hits keep the short drum gate.
+        let (fire, gate): (Bool, Double?) = lock.withLock {
             timer?.cancel()
             timer = nil
-            guard active || latched else { return nil }
+            guard active || latched else { return (false, nil) }
             let step = Self.beats(division: division, triplet: triplet)
             let nowNs = Double(DispatchTime.now().uptimeNanoseconds)
             let beat = clock.flatMap { $0.running ? $0.beat + (nowNs - $0.hostNs) / 1e9 * tempo / 60.0 : nil }
@@ -183,9 +189,9 @@ final class NoteRepeater {
             t.setEventHandler { [weak self] in self?.pulse(reschedule: true) }
             timer = t
             t.resume()
-            return arpMode ? delay * 0.8 : nil
+            return (true, arpMode ? delay * 0.8 : nil)
         }
-        guard let gate else { return }
+        guard fire else { return }
         pulse(reschedule: false, gate: gate)
     }
 
@@ -200,7 +206,8 @@ final class NoteRepeater {
             soundingNotes.removeAll()
             return out
         }
-        for pitch in release { try? port?.send([0x80, pitch, 0]) }
+        let output = lock.withLock { self.output }
+        for pitch in release { output?([0x80, pitch, 0]) }
     }
 
     // MARK: - Scheduling
@@ -260,18 +267,18 @@ final class NoteRepeater {
     }
 
     private func pulse(reschedule: Bool, gate override: Double? = nil) {
-        let snapshot: (notes: [(UInt8, UInt8)], gate: Double, port: PerformancePort?)? = lock.withLock {
+        let snapshot: (notes: [(UInt8, UInt8)], gate: Double, output: (([UInt8]) -> Void)?)? = lock.withLock {
             guard active || latched else { return nil }
             let gate = override ?? (arpMode ? interval() * 0.8 : max(0.02, min(0.18, interval() * 0.45)))
-            if heldPads.isEmpty { return ([], gate, port) }
+            if heldPads.isEmpty { return ([], gate, output) }
             if arpMode {
-                return (nextArpNote().map { [$0] } ?? [], gate, port)
+                return (nextArpNote().map { [$0] } ?? [], gate, output)
             }
-            return (heldPitches().map { ($0.key, $0.value) }, gate, port)
+            return (heldPitches().map { ($0.key, $0.value) }, gate, output)
         }
         guard let snapshot else { return }
         if reschedule { scheduleNext() }
-        guard let port = snapshot.port, !snapshot.notes.isEmpty else { return }
+        guard let send = snapshot.output, !snapshot.notes.isEmpty else { return }
         let fired = snapshot.notes.map(\.0)
         // A pitch still sounding from the last pulse is released first so it retriggers cleanly.
         let (retrigger, token): ([UInt8], Int) = lock.withLock {
@@ -280,17 +287,17 @@ final class NoteRepeater {
             for pitch in fired { soundingNotes[pitch] = pulseToken }
             return (retrigger, pulseToken)
         }
-        for pitch in retrigger { try? port.send([0x80, pitch, 0]) }
-        for (pitch, velocity) in snapshot.notes { try? port.send([0x90, pitch, velocity]) }
+        for pitch in retrigger { send([0x80, pitch, 0]) }
+        for (pitch, velocity) in snapshot.notes { send([0x90, pitch, velocity]) }
         queue.asyncAfter(deadline: .now() + max(0.02, snapshot.gate)) { [weak self] in
             guard let self else { return }
-            let (port, release): (PerformancePort?, [UInt8]) = self.lock.withLock {
+            let (send, release): ((([UInt8]) -> Void)?, [UInt8]) = self.lock.withLock {
                 // Only release notes this pulse still owns; a later pulse may have retriggered them.
                 let release = fired.filter { self.soundingNotes[$0] == token }
                 for pitch in release { self.soundingNotes.removeValue(forKey: pitch) }
-                return (self.port, release)
+                return (self.output, release)
             }
-            for pitch in release { try? port?.send([0x80, pitch, 0]) }
+            for pitch in release { send?([0x80, pitch, 0]) }
         }
     }
 }

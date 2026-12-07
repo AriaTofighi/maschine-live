@@ -244,6 +244,10 @@ class Places:
             return False
         action, delta, i = cmd["action"], cmd.get("delta", 0), cmd.get("index")
         item = self.browse()
+        if (action == "page.axis" and cmd.get("tilt") is True and cmd.get("axis") == "horizontal" and
+                type(delta) is int and delta):
+            # 4-D encoder tilts (not turns): left climbs to the parent folder, right acts like pushing it.
+            action = "page.bank" if delta < 0 else "page.push"
         if action == "page.axis" and type(delta) is int:
             self.index = max(0, min(len(self.entries) + 7, self.index + delta))
             self.browse()

@@ -579,7 +579,7 @@ final class PageControls: NSObject {
             if down { send("bank", ["delta": button == .arrowLeft ? -1 : 1]) }
         case .navLeft, .navRight, .navUp, .navDown:
             if down { send("axis", ["axis": [.navUp, .navDown].contains(button) ? "vertical" : "horizontal",
-                                    "delta": [.navLeft, .navUp].contains(button) ? -1 : 1]) }
+                                    "delta": [.navLeft, .navUp].contains(button) ? -1 : 1, "tilt": true]) }
         case .navPush:
             if down { send("push", ["fine": host.shiftHeld]) }
         default: return false

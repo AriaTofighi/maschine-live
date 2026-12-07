@@ -102,6 +102,17 @@ final class NoteRepeatTests: XCTestCase {
         XCTAssertEqual(NoteRepeater.secondsToGrid(beat: 1.249, step: 0.25, tempo: 120), 0.1255, accuracy: 1e-9)
     }
 
+    func testFirstHitNeverGetsASliverOfANote() {
+        // Live stopped: the second pulse is one full 1/16 (125 ms at 120 BPM) after the hit.
+        XCTAssertEqual(NoteRepeater.delayAfterHit(beat: nil, step: 0.25, tempo: 120), 0.125, accuracy: 1e-9)
+        // Just before a grid line (1.24): the hit takes that line, so the next pulse is at 1.5.
+        XCTAssertEqual(NoteRepeater.delayAfterHit(beat: 1.24, step: 0.25, tempo: 120), 0.13, accuracy: 1e-9)
+        // Just after a grid line (1.26): the hit is that line played late; the next pulse is at 1.5.
+        XCTAssertEqual(NoteRepeater.delayAfterHit(beat: 1.26, step: 0.25, tempo: 120), 0.12, accuracy: 1e-9)
+        // Halfway between lines it never drops under half a step.
+        XCTAssertGreaterThanOrEqual(NoteRepeater.delayAfterHit(beat: 1.374, step: 0.25, tempo: 120), 0.0625)
+    }
+
     func testStatusReflectsArpAndLatch() {
         let repeater = NoteRepeater()
         XCTAssertNil(repeater.status)

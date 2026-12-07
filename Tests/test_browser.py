@@ -52,6 +52,19 @@ class BrowserTests(TestCase):
             self.pages.close()
             self.assertIsNone(self.pages.places.due)
 
+    def test_encoder_tilt_left_goes_to_parent_and_right_opens(self):
+        with patch("MK3Live.browser.time.monotonic", return_value=1):
+            # Turning the encoder also arrives as a horizontal axis, but without tilt it only scrolls.
+            self.assertTrue(self.command("axis", axis="horizontal", delta=3))
+            self.assertTrue(self.command("axis", axis="horizontal", delta=-1))
+            self.assertEqual(self.pages.snapshot(self.song)["title"], "02.wav")
+            self.assertTrue(self.command("axis", axis="horizontal", delta=-1, tilt=True))
+            self.assertEqual(self.pages.snapshot(self.song)["title"], "Bench")
+            self.assertFalse(self.command("axis", axis="horizontal", delta=-1, tilt=True))   # Already at Places.
+            self.root.iter_children = iter(self.items)
+            self.assertTrue(self.command("axis", axis="horizontal", delta=1, tilt=True))
+            self.assertEqual(self.pages.snapshot(self.song)["title"], "00.wav")
+
     def test_virtual_places_uri_resolves_unique_configured_folder(self):
         self.pages.places.close()
         config = self.folder / "Library.cfg"

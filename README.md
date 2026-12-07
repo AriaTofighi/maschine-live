@@ -40,12 +40,13 @@ Switch pages with the buttons on the MK3 or the page bar at the top of the windo
 
 | Page | MK3 button | What it does |
 | --- | --- | --- |
-| Drum | PAD MODE | Pads play the Drum Rack. Arrows change the Rack bank. Buttons 1–4 undo, redo, capture MIDI and quantize. Button 5 switches the knobs between the whole kit and the last pad you hit. Button 8 shows **Make playable** when the selected track isn't the one the pads play. |
+| Drum | PAD MODE | Pads play the Drum Rack. Arrows change the Rack bank. Buttons 1–4 undo, redo, capture MIDI and quantize. Button 5 switches the knobs between the whole kit and the last pad you hit. Button 6 switches between the MIDI clip and pad details. Button 8 shows **Make playable** when the selected track isn't the one the pads play. |
 | Mixer | MIXER | Buttons 1–4 show Volume, Pan, Sends (press again for the next send) and Returns. Button 8 creates a new playable MIDI track. Knobs adjust. Arrows move 8 tracks. |
 | Device | PLUG-IN | Knobs edit the selected device. Hold SHIFT for fine moves. The 4-way knob picks a device and a bank, push it to enter a Rack. PLUG-IN again turns the device on or off. ERASE + PLUG-IN deletes it. |
 | Channel | CHANNEL | Knobs edit the selected track's volume, pan, sends and cue. Arrows pick the track. SHIFT + CHANNEL creates a new playable MIDI track from any page. |
+| Arrange | ARRANGER | View four or six timeline tracks beside the active MIDI clip. D5 spans both displays, D6 changes track density. SHIFT + ARRANGER switches Live’s desktop view. |
 | Session | SCENE | Pads launch a 4 × 4 block of clips. Top buttons launch scenes and stop tracks. Hold REC and press an empty slot to record. |
-| Keys | KEYBOARD | Pads play notes. Arrows change octave. The 4-way knob changes root and scale. Button 8 shows **Make playable** when needed. |
+| Keys | KEYBOARD | Pads play notes. Arrows change octave. The 4-way knob changes root and scale. Button 6 switches between the MIDI clip and pad details. Button 8 shows **Make playable** when needed. |
 | Chords | CHORDS | Pads play chords in Live's scale. Arrows change octave. NOTES strip mode strums. |
 | Step | STEP | Pads add or select steps in the active MIDI clip (Session or Arrangement). Knobs 1–4 set velocity, length, chance and swing. SELECT + pad sets pitch. ERASE + pad deletes. |
 | Browser | BROWSER | Browse Live's Sounds, Drums, Instruments, Audio Effects and MIDI Effects, your Places and your User Library with the 4-way knob. Button 8 loads the selection onto the selected track. Button 7 stops the preview. Press BROWSER again for Pigments presets: SHIFT + 5 stars a preset, SHIFT + 6 shows favorites, recent or all. After you load one, the knobs show its macro names. |
@@ -61,6 +62,19 @@ REC works the same on every page except Session. It records on the track the pad
 Hold **PATTERN** and press button 1–4 to pick a 1, 2, 4 or 8-bar loop, button 5 to record until you press REC, or button 8 to turn overdub after a take on or off. Tap PATTERN for a new empty clip of that length. DUPLICATE doubles the clip.
 
 Tap **EVENTS** to quantize the clip, SHIFT + EVENTS for 50%. Hold EVENTS and press button 1–4 to pick the grid, 5 for triplets, 6 for strength, and 8 to quantize notes while recording.
+
+Hold **SHIFT** and use the printed pad numbers on any page.
+
+| Pads | Shortcuts in printed order |
+| --- | --- |
+| 1–4 | Undo, Redo, Step Undo, Step Redo (all use Live’s undo history) |
+| 5–8 | Quantize, Quantize 50%, Nudge Left, Nudge Right |
+| 9–12 | Clear Notes, Clear Automation, Copy, Paste |
+| 13–16 | Semitone Down, Semitone Up, Octave Down, Octave Up |
+
+Keys and Chords show all sixteen pads on the left and the active MIDI clip on the right. In Step, nudge, copy and transpose target the selected note, and clear targets its pitch lane. On Drum, nudge targets the focused drum lane when it contains notes. Clear preserves the clip and loop. Pasting adds notes to the destination clip.
+
+Nudge and Copy use notes that start inside the active loop. Nudging across a loop boundary preserves the note’s duration. Clear Automation works on both audio and MIDI clips.
 
 ### In Arrangement View
 
@@ -78,7 +92,9 @@ While Live shows Arrangement View, the same buttons build loops on the timeline.
 | ERASE + REC / DUPLICATE | Deletes the active Arrangement clip. |
 | SHIFT + CHANNEL | Creates a new playable MIDI track right after the selected track (also Mixer D8). |
 
-Session View keeps the clip-slot behaviour above. Press ARRANGER to switch views.
+Session View keeps the clip-slot behaviour above. Press ARRANGER to open the timeline on the MK3 and in Live. SHIFT + ARRANGER toggles Live’s desktop view while keeping the current MK3 page.
+
+Scrolling the Arrange timeline horizontally turns Follow off. Push the encoder or press FOLLOW to resume following the playhead.
 
 When an action runs or can't run, the bottom line of the right display says so for a moment, for example "Quantized Bass · 1/16 · 100%" or "Select a MIDI clip to quantize".
 

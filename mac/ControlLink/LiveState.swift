@@ -112,6 +112,7 @@ public struct LiveState: Decodable {
     public var canMakePlayable: Bool?
     public var looper: LoopSettings?
     /// The 8 knobs on Drum, Keys and Chords: the sound the pads play.
+    public var clipView: ClipViewData?
     public var sound: ControlPage?
     public var take: Take?
     public var padNotes: [Int]?
@@ -120,7 +121,7 @@ public struct LiveState: Decodable {
 
     mutating func apply(_ patch: Self, drumsChanged: Bool, pageChanged: Bool,
                         padNotesChanged: Bool = false, padChordsChanged: Bool = false, takeChanged: Bool = false,
-                        soundChanged: Bool = false) {
+                        soundChanged: Bool = false, clipViewChanged: Bool = false) {
         if let value = patch.selected { selected = value }
         if let value = patch.playing { playing = value }
         if let value = patch.tempo { tempo = value }
@@ -143,6 +144,7 @@ public struct LiveState: Decodable {
         if let value = patch.canMakePlayable { canMakePlayable = value }
         if let value = patch.looper { looper = value }
         if takeChanged { take = patch.take }
+        if clipViewChanged { clipView = patch.clipView }
         if soundChanged { sound = patch.sound }
         if let value = patch.clock { clock = value }
         if padNotesChanged { padNotes = patch.padNotes }
@@ -160,11 +162,11 @@ struct WireMessage: Decodable {
     let message: String?
     let levels: [Int]?
     let fields: LiveState?
-    let drumsChanged, pageChanged, padNotesChanged, padChordsChanged, takeChanged, soundChanged: Bool
+    let drumsChanged, pageChanged, padNotesChanged, padChordsChanged, takeChanged, clipViewChanged, soundChanged: Bool
 
     private enum Keys: String, CodingKey {
         case v, kind, session, nonce, proof, start, ns, arrivedNs, applyNs, finishNs
-        case generation, revision, base, id, depth, ok, retry, message, levels, drums, page, changes, padNotes, padChords, take, sound
+        case generation, revision, base, id, depth, ok, retry, message, levels, drums, page, changes, padNotes, padChords, take, sound, clipView
     }
 
     init(from decoder: Decoder) throws {
@@ -195,6 +197,7 @@ struct WireMessage: Decodable {
             padNotesChanged = true
             padChordsChanged = true
             takeChanged = true
+            clipViewChanged = true
             soundChanged = true
         } else if kind == "delta", c.contains(.changes), !(try c.decodeNil(forKey: .changes)) {
             let patch = try c.superDecoder(forKey: .changes)
@@ -205,6 +208,7 @@ struct WireMessage: Decodable {
             padNotesChanged = keys.contains(.padNotes)
             padChordsChanged = keys.contains(.padChords)
             takeChanged = keys.contains(.take)
+            clipViewChanged = keys.contains(.clipView)
             soundChanged = keys.contains(.sound)
         } else {
             fields = nil
@@ -213,6 +217,7 @@ struct WireMessage: Decodable {
             padNotesChanged = false
             padChordsChanged = false
             takeChanged = false
+            clipViewChanged = false
             soundChanged = false
         }
     }

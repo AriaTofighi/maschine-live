@@ -437,7 +437,8 @@ final class PageControls: NSObject {
                 host.bridge?.command("transport.auto_arm", session: host.session, fields: [:])
                 return true
             case .arranger:
-                host.bridge?.command("view.toggle_arranger", session: host.session, fields: [:])
+                if host.shiftHeld { host.bridge?.command("view.toggle_arranger", session: host.session, fields: [:]) }
+                else { masterMode = .nav; select("Arrange") }
                 return true
             case .lock:
                 host.bridge?.command("device.lock", session: host.session, fields: [:])
@@ -557,6 +558,10 @@ final class PageControls: NSObject {
                 host.bridge?.command(action, session: host.session, fields: [:])
             } else if down, i == 4, host.sound != nil {
                 host.bridge?.command("sound.kit", session: host.session, fields: [:])
+            } else if down, i == 5, host.clipView != nil {
+                host.showClipOnDrum.toggle()
+                host.updateLiveFaces()
+                host.updateLEDs()
             } else if down, i == 7, host.canMakePlayable {
                 host.makePlayable()
             }
@@ -734,6 +739,15 @@ final class PageControls: NSObject {
         let hardwareNoteOn = hardware && flags == 0x1 && pressure >= pressLimit
         let hardwareNoteOff = hardware && (flags == 0x2 || flags == 0x3)
 
+        // Keep a performance press and its release on the same input path even when SHIFT changes.
+        if !controlPads.contains(index) && (host.shiftHeld || bank.isDown(index)) {
+            if hardwareNoteOff && bank.isDown(index) {
+                padGate.recordRelease(index, peak: pressLimit, pressure: pressure, releaseLimit: releaseLimit,
+                                      nowNS: nowNS, blockTail: true)
+            }
+            return false
+        }
+
         // Note Repeat intercepts pads while held/latched on performance pages
         if host.noteRepeater.isEnabled && !["Session", "Step"].contains(page?.mode ?? "") {
             let pitches: [UInt8]
@@ -818,21 +832,12 @@ final class PageControls: NSObject {
             controlPadPeaks[index] = max(controlPadPeaks[index] ?? 0, pressure)
             return true
         }
-        if host.shiftHeld && (index == 12 || index == 13) && !bank.isDown(index) {
-            return false   // PadBank owns both edges of the Undo/Redo chord.
-        }
         guard pendingMode != nil || ["Session", "Step"].contains(page?.mode ?? "") else { return false }
         if hardwareNoteOff {
-            if bank.isDown(index) {
-                host.performance.sample(index, pressure: pressure, flags: flags, hardware: hardware)
-            } else {
-                padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
-            }
+            padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
             return true
         }
-        if bank.isDown(index) {
-            if pressure <= releaseLimit { host.performance.sample(index, pressure: 0, hardware: hardware) }
-        } else if acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
+        if acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
                                          hardware: hardware, hardwareNoteOn: hardwareNoteOn, nowNS: nowNS) {
             controlPads.insert(index)
             controlPadPeaks[index] = pressure
@@ -1015,12 +1020,13 @@ final class PageControls: NSObject {
             return true
         }
         let sound = soundPage
-        guard ["Mixer", "Device", "Channel", "Step"].contains(page.mode) || sound else { return page.mode != "Drum" }
+        guard ["Arrange", "Mixer", "Device", "Channel", "Step"].contains(page.mode) || sound else { return page.mode != "Drum" }
         guard remainder.indices.contains(index), span > 0 else { return true }
         remainder[index] += Double(delta) * 127 / Double(span)
-        let steps = Int(remainder[index])
+        let threshold = page.mode == "Arrange" ? 6.0 : 1.0
+        let steps = Int(remainder[index] / threshold)
         if steps != 0 {
-            remainder[index] -= Double(steps)
+            remainder[index] -= Double(steps) * threshold
             knob("nudge", ["index": index, "delta": steps, "gesture": tokens[index] ?? "", "fine": host.shiftHeld])
             if sound {
                 showSoundKnobs()
@@ -1046,5 +1052,43 @@ final class PageControls: NSObject {
         for (i, token) in tokens { knob("release", ["index": i, "gesture": token]) }
         tokens.removeAll()
         remainder = Array(repeating: 0, count: 8)
+    }
+}
+
+extension PadShortcut {
+    var command: (action: String, fields: [String: Any]) {
+        switch self {
+        case .undo: return ("edit.undo", [:])
+        case .redo: return ("edit.redo", [:])
+        case .stepUndo: return ("edit.step_undo", [:])
+        case .stepRedo: return ("edit.step_redo", [:])
+        case .clear: return ("clip.clear", [:])
+        case .clearAuto: return ("clip.clear_auto", [:])
+        case .copy: return ("clip.copy", [:])
+        case .paste: return ("clip.paste", [:])
+        case .quantize: return ("clip.quantize", ["amount": 1.0])
+        case .quantize50: return ("clip.quantize", ["amount": 0.5])
+        case .nudgeLeft: return ("clip.nudge", ["delta": -1])
+        case .nudgeRight: return ("clip.nudge", ["delta": 1])
+        case .semitoneDown: return ("clip.transpose", ["semitones": -1])
+        case .semitoneUp: return ("clip.transpose", ["semitones": 1])
+        case .octaveDown: return ("clip.transpose", ["semitones": -12])
+        case .octaveUp: return ("clip.transpose", ["semitones": 12])
+        }
+    }
+
+    var color: MK3ColorGroup {
+        switch self {
+        case .undo, .redo: return .white
+        case .stepUndo, .stepRedo: return .warmYellow
+        case .quantize, .quantize50: return .cyan
+        case .nudgeLeft, .nudgeRight: return .blue
+        case .clear: return .red
+        case .clearAuto: return .orange
+        case .copy: return .green
+        case .paste: return .mint
+        case .semitoneDown, .semitoneUp: return .purple
+        case .octaveDown, .octaveUp: return .violet
+        }
     }
 }

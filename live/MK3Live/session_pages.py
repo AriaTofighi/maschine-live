@@ -132,7 +132,7 @@ class Launcher:
             self.held[i] = slot
             return True
         track = tracks[i % 4]
-        if (cmd.get("record") is True or cmd.get("fine") is True) and track.can_be_armed and track.arm and not track.is_frozen:
+        if cmd.get("record") is True and track.can_be_armed and track.arm and not track.is_frozen:
             slot.fire()
             return True
         return False

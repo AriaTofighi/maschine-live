@@ -447,7 +447,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
 
     // MARK: Menus
 
-    private func mainMenu() -> NSMenu {
+    func mainMenu() -> NSMenu {
         func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command,
                   target: AnyObject? = nil) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -462,8 +462,10 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
             top.submenu = menu
             return top
         }
+        let pageKeys = Array("1234567890")
         let pages = controls.modes.enumerated().map { index, mode -> NSMenuItem in
-            let page = item(mode, #selector(choosePage(_:)), String(index + 1), target: self)
+            let key = pageKeys.indices.contains(index) ? String(pageKeys[index]) : ""
+            let page = item(mode, #selector(choosePage(_:)), key, target: self)
             page.tag = index
             return page
         }

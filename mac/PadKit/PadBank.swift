@@ -1,7 +1,28 @@
+public enum PadShortcut: Int, CaseIterable, Sendable {
+    case undo, redo, stepUndo, stepRedo, quantize, quantize50, nudgeLeft, nudgeRight
+    case clear, clearAuto, copy, paste, semitoneDown, semitoneUp, octaveDown, octaveUp
+
+    public static func forHIDPad(_ pad: Int) -> PadShortcut? {
+        guard (0..<16).contains(pad) else { return nil }
+        return Self(rawValue: PadBank.printedIndex(pad))
+    }
+
+    public var shortLabel: String {
+        ["UNDO", "REDO", "STEP UNDO", "STEP REDO", "QUANTIZE", "QUANT 50%", "NUDGE <", "NUDGE >",
+         "CLEAR", "CLR AUTO", "COPY", "PASTE", "SEMI −", "SEMI +", "OCT −", "OCT +"][rawValue]
+    }
+
+    public var title: String {
+        ["Undo", "Redo", "Step Undo", "Step Redo", "Quantize", "Quantize 50%", "Nudge Left", "Nudge Right",
+         "Clear", "Clear Auto", "Copy", "Paste", "Semitone −", "Semitone +", "Octave −", "Octave +"][rawValue]
+    }
+}
+
 public enum PadEvent: Equatable {
     case midi([UInt8])
-    case undo
-    case redo
+    case shortcut(PadShortcut)
+    public static let undo = Self.shortcut(.undo)
+    public static let redo = Self.shortcut(.redo)
 }
 
 /// Pressure hysteresis is independent for each pad. Each press owns its original MIDI note(s)
@@ -89,9 +110,9 @@ public struct PadBank {
         }
         let pressLimit = pressThreshold(for: pad)
         guard (onsetOverride || pressure >= pressLimit), sounding[pad] == nil, !consumed.contains(pad) else { return [] }
-        if shift && (pad == 12 || pad == 13) {
+        if shift, let shortcut = PadShortcut.forHIDPad(pad) {
             consumed.insert(pad)
-            return [pad == 12 ? .undo : .redo]
+            return [.shortcut(shortcut)]
         }
         let targetPitches: [UInt8]
         if let chords, !chords[pad].isEmpty {

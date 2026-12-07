@@ -42,6 +42,7 @@ final class PerformancePads {
     /// Fired if a pending touch is rejected (e.g. neighbor crosstalk) so immediate visual feedback can clear.
     var onTouchCancelled: ((Int) -> Void)?
     var onEdge: ((Int, Bool) -> Void)?
+    var onShortcutEdge: (() -> Void)?
     var onShortcut: ((PadEvent, Int?) -> Void)?
     var onSend: (([UInt8], Int?) -> Void)?
     var onError: ((Error) -> Void)?
@@ -156,7 +157,7 @@ final class PerformancePads {
                 }
             }
 
-            if bank.isSounding(pad) {
+            if bank.isDown(pad) {
                 if hardwareNoteOff {
                     commitRelease(pad, pressure: pressure, releaseLimit: releaseLimit,
                                   hardware: hardware, blockTail: true, nowNS: nowNS)
@@ -186,15 +187,6 @@ final class PerformancePads {
                 return
             }
 
-            if bank.isDown(pad) {
-                if hardware {
-                    _ = gate.observeIdle(pad, pressure: pressure, pressLimit: pressLimit,
-                                         releaseLimit: releaseLimit, hardwareNoteOn: false, nowNS: nowNS)
-                }
-                emit(pad, pressure: pressure, shift: shifted, hardware: hardware, nowNS: nowNS)
-                return
-            }
-
             let triggersOnset: Bool
             if hardware {
                 triggersOnset = gate.observeIdle(pad, pressure: pressure, pressLimit: pressLimit,
@@ -204,7 +196,7 @@ final class PerformancePads {
                 triggersOnset = pressure >= pressLimit
             }
 
-            let shortcut = shifted && (pad == 12 || pad == 13)
+            let shortcut = shifted
             if triggersOnset {
                 if velocity.windowMS > 0 && !shortcut {
                     let timer = DispatchSource.makeTimerSource(flags: .strict, queue: timers)
@@ -270,11 +262,11 @@ final class PerformancePads {
     private func commitRelease(_ pad: Int, pressure: Int, releaseLimit: Int,
                                hardware: Bool, blockTail: Bool, nowNS: UInt64) {
         cancelPendingRelease(pad)
-        let peak = activePeaks[pad] ?? 0
-        let wasSounding = bank.isSounding(pad)
+        let peak = activePeaks.removeValue(forKey: pad) ?? 0
+        let wasDown = bank.isDown(pad)
         emit(pad, pressure: 0, shift: shifted, hardware: hardware, nowNS: nowNS)
         if hardware {
-            if wasSounding {
+            if wasDown {
                 gate.recordRelease(pad, peak: peak, pressure: pressure,
                                    releaseLimit: releaseLimit, nowNS: nowNS, blockTail: blockTail)
             } else if blockTail {
@@ -317,6 +309,7 @@ final class PerformancePads {
     private func emit(_ pad: Int, pressure: Int, shift: Bool, hardware: Bool,
                       fromPeak: Bool = false, nowNS: UInt64? = nil) {
         let timestamp = nowNS ?? clock()
+        let wasDown = bank.isDown(pad)
         let before = bank.isSounding(pad)
         if !before && hardware && pressure >= bank.pressThreshold(for: pad) &&
            isCrosstalk(pad, peak: pressure, nowNS: timestamp) {
@@ -327,10 +320,11 @@ final class PerformancePads {
         for event in bank.inputAll(pad, pressure: pressure, shift: shift, velocity: strength) {
             switch event {
             case .midi(let message): send(message, source: hardware ? pad : nil)
-            case .undo, .redo: onShortcut?(event, hardware ? pad : nil)
+            case .shortcut: onShortcut?(event, hardware ? pad : nil)
             }
         }
         let after = bank.isSounding(pad)
+        if !before && !after && wasDown != bank.isDown(pad) { onShortcutEdge?() }
         if before != after {
             if after {
                 noteOnNS[pad] = timestamp

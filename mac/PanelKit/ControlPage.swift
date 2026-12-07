@@ -68,6 +68,8 @@ public struct StatusContext: Equatable {
     public var canMakePlayable: Bool
     /// Drum D5: the knobs edit the focused pad ("Pad") or the whole kit ("Kit"). Nil hides the label.
     public var knobScope: String?
+    /// Drum D6 is available when Live provides a clip view.
+    public var drumClipAvailable: Bool
     /// Replaces the D1–D8 labels while a modifier menu is held.
     public var buttonMenu: ButtonMenu?
     /// Replaces both displays with what each button does on this page while SHIFT is held.
@@ -81,7 +83,7 @@ public struct StatusContext: Equatable {
                 masterMode: String = "", stripMode: String = "Pitch", noteRepeat: NoteRepeatStatus? = nil,
                 touchedKnobs: Set<Int> = [], toast: String? = nil, canMakePlayable: Bool = false,
                 buttonMenu: ButtonMenu? = nil, legend: [LegendLine]? = nil, recordLabel: String? = nil,
-                knobScope: String? = nil) {
+                knobScope: String? = nil, drumClipAvailable: Bool = false) {
         self.trackName = trackName
         self.trackColor = trackColor
         self.padMode = padMode
@@ -101,6 +103,7 @@ public struct StatusContext: Equatable {
         self.legend = legend
         self.recordLabel = recordLabel
         self.knobScope = knobScope
+        self.drumClipAvailable = drumClipAvailable
     }
 }
 
@@ -154,6 +157,8 @@ public struct ControlPage: Decodable, Equatable {
     public let pads: [String]?
     public let clock: BeatAnchor?
     /// What the sound knobs edit on a pad page: "Kit", a drum pad's name, "Instrument" or "Track".
+    public var arrange: ArrangeData?
+    public var arrangementColumn: Int?
     public let scope: String?
     /// Track owning the sound knobs on a pad page, so per-track macro names follow the performance track.
     public let track: String?

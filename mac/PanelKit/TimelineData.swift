@@ -1,0 +1,94 @@
+import Foundation
+
+private func elapsedBeats(now: UInt64, anchor: UInt64, offset: Double?, tempo: Double, playing: Bool) -> Double {
+    guard playing, let offset else { return 0 }
+    return max(0, Double(now) - Double(anchor) - offset) / 1e9 * tempo / 60
+}
+
+public struct ClipViewData: Decodable, Equatable {
+    public struct Lane: Decodable, Equatable {
+        public let pitch, color: Int
+        public let name: String
+    }
+    public let name: String
+    public let color, minPitch, maxPitch: Int
+    public let isDrum, playing, recording, overdub: Bool
+    public let tempo, beat, bar, loopStart, loopEnd: Double
+    public let anchorNs: UInt64
+    public let lanes: [Lane]
+    public let notes: [[Double]]
+
+    public func playheadBeat(at now: UInt64, clockOffset: Double?) -> Double? {
+        let length = loopEnd - loopStart
+        let position = beat + elapsedBeats(now: now, anchor: anchorNs, offset: clockOffset, tempo: tempo, playing: playing)
+        guard length > 0, length.isFinite, position.isFinite else { return nil }
+        let wrapped = position.truncatingRemainder(dividingBy: length)
+        return wrapped < 0 ? wrapped + length : wrapped
+    }
+
+    public func column(at beat: Double?) -> Int? {
+        guard let beat, beat.isFinite, loopEnd > loopStart, bar > 0 else { return nil }
+        return 54 + Int(420 * max(0, min(0.999999, beat / (loopEnd - loopStart))))
+    }
+
+    var showsRecording: Bool { recording || overdub }
+
+    func rendersContent(as other: ClipViewData?) -> Bool {
+        guard let other else { return false }
+        return name == other.name && color == other.color && minPitch == other.minPitch && maxPitch == other.maxPitch &&
+            isDrum == other.isDrum && playing == other.playing && showsRecording == other.showsRecording &&
+            bar == other.bar && loopEnd - loopStart == other.loopEnd - other.loopStart &&
+            lanes == other.lanes && notes == other.notes
+    }
+}
+
+public struct ArrangeData: Decodable, Equatable {
+    public struct Clip: Decodable, Equatable {
+        public let start, end: Double
+        public let name: String
+        public let color, midi: Int
+        public init(from decoder: Decoder) throws {
+            var values = try decoder.unkeyedContainer()
+            start = try values.decode(Double.self)
+            end = try values.decode(Double.self)
+            name = try values.decode(String.self)
+            color = try values.decode(Int.self)
+            midi = try values.decode(Int.self)
+        }
+    }
+    public struct Track: Decodable, Equatable {
+        public let name: String
+        public let color: Int
+        public let selected, mute, solo, arm: Bool
+        public let clips: [Clip]
+    }
+    public let viewStart, bar, loopStart, loopLength, beat, tempo: Double
+    public let viewBars, trackOffset, totalTracks: Int
+    public let dense, wide, loopOn, playing, recording: Bool
+    public let anchorNs: UInt64
+    public let tracks: [Track]
+
+    // Treat both screens as a single canvas with one track header at its left edge.
+    var width: Double { wide ? 872 : 392 }
+    func x(_ beat: Double) -> Double {
+        84 + (beat - viewStart) / (Double(viewBars) * bar * (wide ? 2 : 1)) * width
+    }
+
+    public func column(at now: UInt64, offset: Double?) -> Int? {
+        guard (1...32).contains(viewBars), bar > 0 else { return nil }
+        var position = beat + elapsedBeats(now: now, anchor: anchorNs, offset: offset, tempo: tempo, playing: playing)
+        if playing && loopOn && loopLength > 0 && beat < loopStart + loopLength && position >= loopStart + loopLength {
+            position = loopStart + (position-loopStart).truncatingRemainder(dividingBy: loopLength)
+        }
+        let col = x(position)
+        return col >= 84 && col < 84 + width ? Int(col) : nil
+    }
+
+    func rendersContent(as other: ArrangeData?) -> Bool {
+        guard let other else { return false }
+        return viewStart == other.viewStart && viewBars == other.viewBars && bar == other.bar &&
+            loopOn == other.loopOn && loopStart == other.loopStart && loopLength == other.loopLength &&
+            dense == other.dense && wide == other.wide && playing == other.playing &&
+            recording == other.recording && tracks == other.tracks
+    }
+}

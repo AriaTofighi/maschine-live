@@ -430,6 +430,12 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         }
     }
 
+    func setShiftHighlight(_ active: Bool) {
+        for (control, key) in buttons {
+            if case .pad = control { key.shiftHighlighted = active }
+        }
+    }
+
     func refresh() {
         guard checking else {
             for button in buttons.values { button.selected = false }
@@ -724,6 +730,7 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
             let hid = PadBank.printedIndex(printed - 1)
             add(.pad(hid), .pad, legend: "\(printed)", name: "Pad \(printed)",
                 r(562 + CGFloat(hid % 4) * 84, 382 + CGFloat(hid / 4) * 84, 76, 76))
+            buttons[.pad(hid)]?.shiftLegend = PadShortcut.forHIDPad(hid)?.shortLabel ?? ""
         }
     }
 }

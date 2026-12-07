@@ -1,4 +1,5 @@
 import AppKit
+import PadKit
 
 enum PageGuide {
     struct Page {
@@ -9,13 +10,15 @@ enum PageGuide {
 
     static let pages = [
         Page(name: "Drum", button: "PAD MODE",
-             summary: "Play the Drum Rack the pads play. D1–D4 undo, redo, capture and quantize, D5 switches the knobs between kit and pad, D8 makes the selected track playable. Knobs edit the hit pad’s sound."),
+             summary: "Play the Drum Rack the pads play. D1–D4 undo, redo, capture and quantize, D5 switches the knobs between kit and pad, D6 switches between the MIDI clip and pad details, D8 makes the selected track playable. Knobs edit the hit pad’s sound."),
         Page(name: "Mixer", button: "MIXER",
              summary: "Eight channel strips with meters and faders. D1–D4 switch between Volume, Pan, Sends and Returns. Group A–H select tracks."),
         Page(name: "Device", button: "PLUG-IN",
              summary: "Curated Ableton Push banks and 8-bank Pigments mapping. D1–D8 jump directly to parameter banks; push the encoder to enter Racks. PLUG-IN again turns the device on or off."),
         Page(name: "Channel", button: "CHANNEL",
              summary: "Dedicated selected-track strip: Volume, Pan, Sends A–D, Cue and Master on Knobs 1–8 with quick Mute/Solo/Arm."),
+        Page(name: "Arrange", button: "ARRANGER",
+             summary: "View the timeline alongside the MIDI clip. D5 widens the timeline and D6 switches between four and six tracks."),
         Page(name: "Session", button: "SCENE",
              summary: "Launch clips from a 4 × 4 block of the Session view. D1–D4 launch scenes, D5–D8 stop tracks, ERASE + pad deletes clips."),
         Page(name: "Keys", button: "KEYBOARD",
@@ -109,7 +112,16 @@ extension Host {
         buttonGrid.column(at: 0).width = 160
         let buttons = Card("Buttons · hold SHIFT on the MK3 to see them per page", rows: [buttonGrid])
 
-        var views: [NSView] = [start, pages, buttons]
+        let padRows = (0..<4).map { row in
+            (0..<4).map { column -> NSView in
+                let shortcut = PadShortcut.allCases[(3-row)*4+column]
+                return Text.caption("\(shortcut.rawValue + 1)  " + shortcut.title)
+            }
+        }
+        let shortcutGrid = NSGridView(views: padRows)
+        shortcutGrid.rowSpacing = 8
+        shortcutGrid.columnSpacing = 14
+        var views: [NSView] = [start, pages, buttons, Card("Pad SHIFT Shortcuts", rows: [shortcutGrid])]
         if fullGuideURL != nil {
             views.append(Controls.row(NSView(), [Controls.push("Open Full Guide", target: self, action: #selector(openFullGuide))]))
         }

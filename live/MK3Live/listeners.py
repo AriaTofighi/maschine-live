@@ -1,5 +1,7 @@
 """Subscriptions owned by one control-surface session. All callbacks run on Live's thread."""
 from .banks import find_pigments_in_rack
+from .clip_view import can_show_clip_view, clip_view_target, performance_slot
+from .drums import visible_rack
 
 
 class StateListeners:
@@ -47,13 +49,46 @@ class StateListeners:
         self.rebind = False
         watch = self.watch
         track = song.view.selected_track
-        watch(song, "is_playing tempo metronome session_automation_record session_record loop loop_start loop_length record_mode")
+        watch(song, "is_playing tempo metronome session_automation_record session_record arrangement_overdub "
+                    "loop loop_start loop_length record_mode signature_numerator signature_denominator")
         watch(song, "tracks visible_tracks return_tracks scenes", True)
         watch(song.view, "selected_track selected_scene highlighted_clip_slot detail_clip", True)
         watch(song.view, "follow_song")
         watch(track, "name color mute solo arm", drum=pages.mode in ("Drum", "Keys", "Chords", "Step"))
         watch(track.mixer_device.volume, "value")
         mode = pages.mode
+        if can_show_clip_view(pages):
+            slot, clip, owner = clip_view_target(song, pages)
+            watch(slot, "has_clip", True)
+            highlighted = getattr(song.view, "highlighted_clip_slot", None)
+            if highlighted != slot:
+                watch(highlighted, "has_clip", True)
+            watch(clip, "notes looping loop_start loop_end length playing_status is_recording is_overdubbing name color")
+            route = pages.route_track or track
+            if not pages.arranger and getattr(route, "has_midi_input", False):
+                watch(route, "playing_slot_index", True)
+                playing_slot = performance_slot(song, route)
+                if playing_slot != slot and playing_slot != highlighted:
+                    watch(playing_slot, "has_clip", True)
+                if getattr(playing_slot, "has_clip", False) and playing_slot.clip != clip:
+                    watch(playing_slot.clip, "is_recording is_overdubbing", True)
+            drum_target, drum_rack = drums.binding[:2] if drums.binding else (None, None)
+            if owner != drum_target or pages.pad_mode != "Drum":
+                watch(owner, "devices", True)
+                rack = visible_rack(getattr(owner, "devices", ()))
+                if rack is not None and rack != drum_rack:
+                    watch(rack, "visible_drum_pads", True)
+                    watch(getattr(rack, "view", None), "selected_drum_pad")
+                    for pad in rack.visible_drum_pads:
+                        watch(pad, "name")
+                        watch(pad, "chains", True)
+                        for chain in pad.chains[:1]:
+                            watch(chain, "color")
+        if mode == "Arrange":
+            for item in pages.arrange.visible_tracks(song):
+                if item != track:
+                    watch(item, "name color mute solo arm")
+                watch(item, "arrangement_clips", True)
         if mode == "Mixer":
             for strip in pages.strips(song):
                 watch(strip, "mute solo arm color")

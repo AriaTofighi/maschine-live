@@ -12,6 +12,19 @@ NOT_INDEXED = "Waiting for Live to index the preset"
 CATEGORIES = ("sounds", "drums", "instruments", "audio_effects", "midi_effects")
 
 
+def has_children(item):
+    """Live's category roots and devices such as Operator report is_folder False but still hold presets."""
+    if item is None:
+        return False
+    if getattr(item, "is_folder", False):
+        return True
+    try:
+        children = getattr(item, "iter_children", None)
+        return children is not None and next(iter(children), None) is not None
+    except (AttributeError, RuntimeError, TypeError):
+        return False
+
+
 def places_roots(config):
     # Read the running Live version's small local library preferences on Browser entry.
     try:
@@ -44,6 +57,17 @@ class Places:
         self.due = None
         self.previewing = False
         self.status = ""
+        self.openable = {}
+
+    def can_open(self, item):
+        """Cached per browser item so the visible rows peek Live's children only once."""
+        if item is None:
+            return False
+        key = id(item)
+        cached = self.openable.get(key)
+        if cached is None or cached[0] is not item:
+            cached = self.openable[key] = (item, has_children(item))
+        return cached[1]
 
     def stop(self):
         self.due = None
@@ -64,6 +88,7 @@ class Places:
             self.iterator = None
             self.index = 0
             self.status = ""
+            self.openable.clear()
 
     def load_user_library_path(self, rel_parts, song):
         """Walk browser.user_library by relative path segments and load the target .adg/.adv preset."""
@@ -200,19 +225,20 @@ class Places:
         item = self.browse()
         track, slot = song.view.selected_track, song.view.highlighted_clip_slot
         device = track.view.selected_device
+        container = self.can_open(item)
         path = self.local_file(item) if item and not item.is_folder else None
         sample = path and path.suffix.lower() in (".wav", ".wave", ".aiff", ".aif")
         audio_target = bool(sample and slot is not None and track.has_audio_input and slot in track.clip_slots and
                             not slot.has_clip and not track.is_frozen)
-        preset = bool(item and not item.is_folder and item.is_loadable and any(text.lower().endswith((".adg", ".adv")) for text in (str(item.name), unquote(str(item.uri)))))
-        loadable = bool(item and not item.is_folder and item.is_loadable and not sample)
-        preset_target = bool((preset or loadable) and not track.is_frozen and
-                             getattr(self.provider(), "hotswap_target", None) is None)
+        loadable = bool(item and not item.is_folder and getattr(item, "is_loadable", False) and not sample)
+        hotswap = getattr(self.provider(), "hotswap_target", None) is not None
+        preset_target = bool(loadable and not track.is_frozen and not hotswap)
         self.target = "audio" if audio_target else "preset" if preset_target else None
         pages.bind(("Browser", str(item.uri) if item else "", track, slot, device, self.target))
         if audition and self.due is not None and time.monotonic() >= self.due:
             self.due = None
-            if item and not item.is_folder:
+            # Devices and category roots have nothing to audition; presets and samples do.
+            if item and not item.is_folder and getattr(item, "is_loadable", False) and not getattr(item, "is_device", False):
                 try:
                     self.provider().preview_item(item)
                     self.previewing = True
@@ -220,16 +246,26 @@ class Places:
                 except (RuntimeError, AttributeError, TypeError):
                     self.status = "Preview unavailable"
         bank = self.index // 8 * 8
-        rows = [dict(label=str(e.name)[:40], value="Folder" if e.is_folder else "", selected=i+bank == self.index)
+        rows = [dict(label=str(e.name)[:40], value="Folder" if self.can_open(e) else "", selected=i+bank == self.index)
                 for i,e in enumerate(self.entries[bank:bank+8])]
         if audio_target:
             number = list(track.clip_slots).index(slot) + 1
             load = "Loads into an empty audio slot on %s, scene %d" % (str(track.name)[:24], number)
         elif preset_target:
             load = "Loads onto " + str(track.name)[:24]
+            if container:
+                load += " · push to see presets"
+        elif container:
+            load = "Push the 4-D encoder or press Open to browse"
+        elif loadable and track.is_frozen:
+            load = "Unfreeze %s to load" % str(track.name)[:24]
+        elif loadable and hotswap:
+            load = "Exit Hot-Swap in Live (Esc) to load"
+        elif item is None:
+            load = ""
         else:
             load = "Can’t load this onto the selected track"
-        soft_labels = ["Places", "Pigments", "Back" if self.stack else "", "Open" if item and item.is_folder else "",
+        soft_labels = ["Places", "Pigments", "Back" if self.stack else "", "Open" if container else "",
                        "", "", "Stop", "Load" if self.target else ""]
         location = " › ".join(str(entry.name) for entry, *_ in self.stack[-2:]) if self.stack else "Places"
         return dict(mode="Browser", generation=pages.generation, title=str(item.name)[:48] if item else "Empty folder",
@@ -259,7 +295,7 @@ class Places:
             _, self.index, self.entries, self.iterator = self.stack.pop()
             self.selection_changed()
             return True
-        elif (action in ("page.bank", "page.push") or (action == "page.soft" and i == 3)) and item and item.is_folder:
+        elif (action in ("page.bank", "page.push") or (action == "page.soft" and i == 3)) and self.can_open(item):
             self.stack.append((item, self.index, self.entries, self.iterator))
             self.index = 0
         elif action == "page.soft" and i == 6:

@@ -1,5 +1,6 @@
 import MK3Kit
 import PanelKit
+import PadKit
 
 /// What every fixed hardware control does in Ableton, per page. One table feeds the hold-SHIFT legend on
 /// the MK3 screens, the faceplate tooltips and the in-app guide, so they can't drift apart.
@@ -32,29 +33,29 @@ enum ButtonGuide {
         // Page-specific controls first: they lead the legend.
         Entry("Knobs", (0..<8).map { .knob($0) },
               on(padPages, "Edit the sound the pads play. Touch to see them")
-                  .merging(["Mixer": "Track volume, pan or send", "Device": "Edit the device",
+                  .merging(["Arrange": "Loop position, start, end, playhead, zoom and scroll", "Mixer": "Track volume, pan or send", "Device": "Edit the device",
                             "Channel": "Edit the selected track",
                             "Step": "Velocity, length, chance and swing of the step",
                             "Browser": "Pigments: type, character, bank, preset"]) { $1 },
               shift: "Fine adjustment"),
         Entry("◀ ▶", [.button(.arrowLeft), .button(.arrowRight)],
-              ["Drum": "Drum Rack bank", "Keys": "Octave", "Chords": "Octave", "Mixer": "Previous or next 8 tracks",
+              ["Arrange": "Scroll half a screen", "Drum": "Drum Rack bank", "Keys": "Octave", "Chords": "Octave", "Mixer": "Previous or next 8 tracks",
                "Device": "Parameter bank", "Channel": "Previous or next track", "Session": "Move 4 tracks",
                "Step": "Step page", "Browser": "Up a folder or open it · Pigments: 8 presets"],
               shift: "Drum, Keys, Chords: previous or next knob bank"),
         Entry("Encoder", [.encoder, .button(.navLeft), .button(.navRight), .button(.navUp), .button(.navDown)],
-              ["Keys": "Turn: root note · Up/down: scale", "Chords": "Turn: root note · Up/down: scale",
+              ["Arrange": "Scroll bars or select track", "Keys": "Turn: root note · Up/down: scale", "Chords": "Turn: root note · Up/down: scale",
                "Mixer": "Turn: Volume, Pan, Send · Up/down: send", "Device": "Turn: device · Up/down: bank",
                "Channel": "Select track", "Session": "Move the 4 × 4 block", "Step": "Step page",
                "Browser": "Scroll the list", "Drum": "Volume, swing or tempo when latched",
                "*": "Volume, swing or tempo when latched"]),
         Entry("Encoder push", [.button(.navPush)],
-              ["Device": "Enter the Rack", "Mixer": "Show returns", "Browser": "Open the folder or load",
+              ["Arrange": "Toggle follow", "Device": "Enter the Rack", "Mixer": "Show returns", "Browser": "Open the folder or load",
                "*": "—"], shift: "Device: leave the Rack"),
         Entry("Pads", (0..<16).map { .pad($0) },
               ["Drum": "Play the Drum Rack", "Keys": "Play notes in Live’s scale", "Chords": "Play chords",
                "Session": "Launch clips", "Step": "Add or select steps", "*": "Keep playing the last pad mode"],
-              shift: "Pads 13 / 14 (bottom left): undo / redo"),
+              shift: "1–4 Undo/Redo · 5–8 Quant/Nudge · 9–12 Clear/Copy/Paste · 13–16 Semi/Oct"),
 
         Entry("Buttons 5 · 6", [], ["Browser": "Pigments: preview, auto-preview"],
               shift: "Star the preset · show favorites, recent, all"),
@@ -88,7 +89,7 @@ enum ButtonGuide {
         Entry("VARIATION", [.button(.variation)], ["*": "Randomize the Rack’s macros"]),
         Entry("LOCK", [.button(.lock)], ["*": "Keep the Device page on this device"]),
         Entry("AUTO", [.button(.auto)], ["*": "Automation arm"]),
-        Entry("ARRANGER", [.button(.arranger)], ["*": "Switch Session and Arrangement"]),
+        Entry("ARRANGER", [.button(.arranger)], ["*": "Open Arrangement"], shift: "Switch Live’s desktop view"),
         Entry("PITCH · MOD · PERFORM · NOTES", [.button(.pitch), .button(.mod), .button(.performFX), .button(.notes)],
               ["*": "Touch strip: pitch bend, mod wheel, last touched knob, notes"]),
         Entry("FIXED VEL", [.button(.fixedVel)], ["*": "Constant velocity 100"]),
@@ -125,6 +126,9 @@ enum ButtonGuide {
         guard let entry = entries.first(where: { $0.controls.contains(control) }),
               let base = entry.text(on: page), base != "—" else { return nil }
         let text = arranger && page != "Session" ? arrangement[entry.name] ?? base : base
+        if case let .pad(hid) = control, let shortcut = PadShortcut.forHIDPad(hid) {
+            return text + "\nSHIFT: " + shortcut.title
+        }
         return entry.shift.map { text + "\nSHIFT: " + $0 } ?? text
     }
 }

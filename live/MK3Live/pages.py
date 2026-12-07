@@ -1,6 +1,7 @@
 """Live-thread controller pages. Bind every relative edit to its published target."""
 import time
 from .banks import device_banks, is_unconfigured_pigments, param_bipolar, param_norm
+from .arrange_page import ArrangePage
 from .step import Steps
 from .browser import Places
 from .session_pages import Chords, Keys, Launcher
@@ -34,11 +35,14 @@ def _row_from_param(param, format_fn):
 
 
 class Pages:
-    modes = ("Drum", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser")
+    modes = ("Drum", "Arrange", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser")
     layers = ("Volume", "Pan", "Send", "Mute", "Solo", "Arm")
 
     def __init__(self, highlight=None, browser=None, library_config=None, application=None):
         self.places = Places(browser, library_config, application)
+        self.arrange = ArrangePage()
+        self.performance_mode = "Drum"
+        self.looper_bars = 2
         self.steps = Steps()
         self.launcher = Launcher()
         self.keys = Keys()
@@ -46,7 +50,7 @@ class Pages:
         self.highlight = highlight
         self.ring = None
         self.mode = "Drum"
-        self.pad_mode = "Drum"
+        self._pad_mode = "Drum"
         self.offset = 0
         self.returns = False
         self.layer = 0
@@ -63,6 +67,16 @@ class Pages:
         self.last_param = None  # (param, monotonic time) of the last Device/Mixer/Channel knob used
         self.arranger = False
         self.route_track = None
+
+    @property
+    def pad_mode(self):
+        return self._pad_mode
+
+    @pad_mode.setter
+    def pad_mode(self, mode):
+        self._pad_mode = mode
+        if mode in ("Drum", "Keys", "Chords"):
+            self.performance_mode = mode
 
     def set_ring(self, rect):
         if self.ring != rect:
@@ -268,6 +282,8 @@ class Pages:
 
     def snapshot(self, song):
         mode = self.mode
+        if mode == "Arrange":
+            return self.arrange.snapshot(self, song)
         if mode == "Browser":
             return self.places.snapshot(self, song)
         if mode == "Step":
@@ -402,6 +418,8 @@ class Pages:
                 self.close()
                 self.mode = mode
                 self.generation += 1
+            if mode == "Arrange" and self.pad_mode in ("Session", "Step"):
+                self.pad_mode = self.performance_mode
             if mode in ("Drum", "Keys", "Chords", "Step", "Session"):
                 self.pad_mode = mode
             return True
@@ -416,6 +434,8 @@ class Pages:
                     self.mode = pmode
                     self.generation += 1
             return True
+        if self.mode == "Arrange":
+            return self.arrange.apply(self, song, cmd)
         if self.mode == "Browser":
             return self.places.apply(self, song, cmd)
         if self.mode == "Step":

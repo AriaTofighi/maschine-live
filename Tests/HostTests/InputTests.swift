@@ -1,6 +1,7 @@
 import XCTest
 import MK3Kit
 import PadKit
+import PanelKit
 @testable import MK3LiveHost
 
 final class InputTests: XCTestCase {
@@ -52,6 +53,40 @@ final class InputTests: XCTestCase {
         pads.setVelocity(.fixed)
         pads.sample(13, pressure: 500)
         XCTAssertTrue(pads.snapshot.isSounding(13))
+    }
+
+    func testPrintedShortcutsFireImmediatelyAndKeepBothEdgesOnEveryPage() throws {
+        let actions = ["edit.undo", "edit.redo", "edit.step_undo", "edit.step_redo",
+                       "clip.quantize", "clip.quantize", "clip.nudge", "clip.nudge",
+                       "clip.clear", "clip.clear_auto", "clip.copy", "clip.paste",
+                       "clip.transpose", "clip.transpose", "clip.transpose", "clip.transpose"]
+        let hidOrder = [12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3]
+        for mode in ShortcutProfile.modes {
+            let host = MK3LiveHost.Host()
+            let data = try JSONSerialization.data(withJSONObject: ["mode": mode, "generation": 1])
+            host.controls.receive(try JSONDecoder().decode(ControlPage.self, from: data))
+            host.performance.setVelocity(.peak8ms)
+            host.noteRepeater.setHeld(true, shift: false)
+            var shortcuts = [PadEvent]()
+            host.performance.onShortcut = { event, _ in shortcuts.append(event) }
+            for (printed, pad) in hidOrder.enumerated() {
+                host.shiftHeld = true
+                host.samplePad(pad, pressure: 1000, flags: 1, hardware: true)
+                let shortcut = try XCTUnwrap(PadShortcut(rawValue: printed))
+                XCTAssertEqual(shortcuts.last, .shortcut(shortcut), mode)
+                XCTAssertEqual(shortcut.command.action, actions[printed])
+                XCTAssertTrue(host.bank.isDown(pad))
+                XCTAssertFalse(host.bank.isSounding(pad))
+                host.shiftHeld = false
+                host.samplePad(pad, pressure: 700, flags: 4, hardware: true)
+                host.samplePad(pad, pressure: 450, flags: 2, hardware: true)
+                host.samplePad(pad, pressure: 350, flags: 4, hardware: true)
+                XCTAssertFalse(host.bank.isDown(pad))
+                XCTAssertTrue(host.controls.controlPads.isEmpty, mode)
+                host.samplePad(pad, pressure: 0, hardware: true)
+            }
+            XCTAssertEqual(shortcuts, PadShortcut.allCases.map(PadEvent.shortcut))
+        }
     }
 
     func testShortcutConsumptionAndSharedNoteOwnership() {

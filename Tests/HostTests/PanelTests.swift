@@ -28,6 +28,134 @@ final class PanelTests: XCTestCase {
         XCTAssertTrue(MK3DisplayProtocol.rgb565(from: canvas) == MK3DisplayProtocol.rgb565(from: after.render()))
     }
 
+    func testClipPlayheadDirtyRegionsMatchFullRedraw() throws {
+        for drum in [false, true] {
+            let view = try clipView(drum: drum)
+            let interpolated = try XCTUnwrap(view.playheadBeat(at: 1_250_000_000, clockOffset: 0))
+            XCTAssertEqual(interpolated, 0.25, accuracy: 0.000001)
+            func face(_ beat: Double?, snapshot: ClipViewData? = nil) -> PanelFace {
+                .clipView(snapshot ?? view, playhead: beat, heldPitches: [36, 48], softLabels: ["Clip"], softActive: [0], status: nil)
+            }
+            let initial = face(15.9)
+            let image = try XCTUnwrap(initial.render().makeImage())
+            XCTAssertEqual(image.width, 480)
+            XCTAssertEqual(image.height, 272)
+            let refreshed = try clipView(drum: drum, anchor: 1_250_000_000)
+            let current = face(interpolated, snapshot: refreshed)
+            let sameColumn = face(interpolated + 0.001)
+            XCTAssertTrue(current.rendersSame(as: sameColumn))
+            assertRetainedFrames([initial, current, sameColumn, face(nil)])
+        }
+        let drum = PanelFace.clipView(try clipView(drum: true), playhead: nil, heldPitches: [], softLabels: [], softActive: [], status: nil)
+        let melodic = PanelFace.clipView(try clipView(drum: false), playhead: nil, heldPitches: [], softLabels: [], softActive: [], status: nil)
+        XCTAssertFalse(MK3DisplayProtocol.rgb565(from: drum.render()) == MK3DisplayProtocol.rgb565(from: melodic.render()))
+    }
+
+    func testDrumLaneLabelsAreCenteredInTallRows() throws {
+        func pixels(_ laneNames: [String]) throws -> [UInt8] {
+            let view = try clipView(drum: true, laneNames: laneNames)
+            let face = PanelFace.clipView(view, playhead: nil, heldPitches: [], softLabels: [], softActive: [], status: nil)
+            return MK3DisplayProtocol.rgb565(from: face.render())
+        }
+        let labeled = try pixels(["Kick", "Snare"])
+        let unlabeled = try pixels(["", ""])
+        let changedRows = (68..<242).filter { row in
+            let offset = row * MK3DisplayProtocol.width * 2
+            let gutter = (offset + 20)..<(offset + 104)
+            return labeled[gutter] != unlabeled[gutter]
+        }
+        // Two 87 px lanes start at y=68 and y=155.
+        XCTAssertTrue(changedRows.contains(where: (100..<122).contains))
+        XCTAssertTrue(changedRows.contains(where: (187..<209).contains))
+        XCTAssertTrue(changedRows.allSatisfy { (100..<122).contains($0) || (187..<209).contains($0) })
+    }
+
+    func testArrangementSplitDenseAndWidePlayheads() throws {
+        let splitPage = try arrangePage(dense: false, wide: false, tracks: 4)
+        let emptyPage = try arrangePage(dense: false, wide: false, tracks: 0)
+        let densePage = try arrangePage(dense: true, wide: false, tracks: 24)
+        func pixels(_ page: ControlPage) -> [UInt8] {
+            MK3DisplayProtocol.rgb565(from: PanelFace.controls(page, panel: 0).render())
+        }
+        XCTAssertFalse(pixels(splitPage) == pixels(emptyPage))
+        XCTAssertFalse(pixels(splitPage) == pixels(densePage))
+        XCTAssertTrue(pixels(densePage) == pixels(try arrangePage(dense: true, wide: false, tracks: 6)))
+        let splitRight = PanelFace.clipView(try clipView(drum: false), playhead: nil, heldPitches: [],
+                                          softLabels: ["Wide", "4 Trk", "Loop", "Playhead"], softActive: [], status: nil)
+        XCTAssertEqual(splitRight.render().height, PanelFace.controls(splitPage, panel: 0).render().height)
+
+        let widePage = try arrangePage(dense: true, wide: true, tracks: 6)
+        XCTAssertEqual(widePage.arrange?.column(at: 1_000_000_000, offset: nil), 479)
+        for panel in [0, 1] {
+            func face(_ column: Int?, snapshot: ControlPage? = nil) -> PanelFace {
+                var page = snapshot ?? widePage
+                page.arrangementColumn = column
+                return .controls(page, panel: panel)
+            }
+            let refreshed = try arrangePage(dense: true, wide: true, tracks: 6, anchor: 1_250_000_000)
+            XCTAssertTrue(face(479, snapshot: refreshed).rendersSame(as: face(479)))
+            assertRetainedFrames([face(476), face(479, snapshot: refreshed), face(480), face(483), face(nil)])
+        }
+    }
+
+    func testCompactPerformanceGridDrawsAllPadsOnLeft() throws {
+        for mode in ["Keys", "Chords"] {
+            func face(labels: [String], panel: Int) throws -> PanelFace {
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "mode": mode, "generation": 1, "pads": labels
+                ])
+                return .controls(try JSONDecoder().decode(ControlPage.self, from: data), panel: panel)
+            }
+            let labels = (0..<16).map { "Pad \($0 + 1)" }
+            let left = MK3DisplayProtocol.rgb565(from: try face(labels: labels, panel: 0).render())
+            let right = MK3DisplayProtocol.rgb565(from: try face(labels: labels, panel: 1).render())
+            for index in labels.indices {
+                var changed = labels
+                changed[index] = "C#m7"
+                XCTAssertFalse(left == MK3DisplayProtocol.rgb565(from: try face(labels: changed, panel: 0).render()), "\(mode) pad \(index)")
+                XCTAssertTrue(right == MK3DisplayProtocol.rgb565(from: try face(labels: changed, panel: 1).render()))
+            }
+        }
+    }
+
+    private func clipView(drum: Bool, anchor: UInt64 = 1_000_000_000, laneNames: [String] = ["Kick", "Snare"]) throws -> ClipViewData {
+        let payload: [String: Any] = [
+            "name": "Example", "color": 0x65A4FF, "minPitch": 34, "maxPitch": 47,
+            "isDrum": drum, "playing": true, "recording": true, "overdub": false,
+            "tempo": 120, "beat": 15.75, "bar": 4, "loopStart": 8, "loopEnd": 24, "anchorNs": anchor,
+            "lanes": drum ? [["pitch": 36, "color": 0xFF5533, "name": laneNames[0]],
+                             ["pitch": 38, "color": 0x65A4FF, "name": laneNames[1]]] : [],
+            "notes": [[36, 0.25, 1.5, 100, 0], [38, 9.5, 3, 70, 1]]
+        ]
+        return try JSONDecoder().decode(ClipViewData.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    private func arrangePage(dense: Bool, wide: Bool, tracks: Int, anchor: UInt64 = 1_000_000_000) throws -> ControlPage {
+        let entries: [[String: Any]] = (0..<tracks).map { index in
+            ["name": "Track \(index + 1)", "color": 0xFF5522, "selected": index == 0, "mute": index == 1,
+             "solo": index == 2, "arm": index == 0, "clips": [[24, 36, "Crossing", 0xFF5522, 1]]]
+        }
+        let payload: [String: Any] = [
+            "mode": "Arrange", "generation": 1,
+            "arrange": ["viewStart": 0, "viewBars": 8, "bar": 4, "trackOffset": 0, "totalTracks": tracks,
+                        "dense": dense, "wide": wide, "loopOn": true, "loopStart": 4, "loopLength": 40,
+                        "playing": true, "recording": false, "beat": 29, "anchorNs": anchor,
+                        "tempo": 120, "tracks": entries]
+        ]
+        return try JSONDecoder().decode(ControlPage.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    private func assertRetainedFrames(_ frames: [PanelFace], file: StaticString = #filePath, line: UInt = #line) {
+        guard let first = frames.first else { return }
+        let canvas = first.render()
+        for (before, after) in zip(frames, frames.dropFirst()) {
+            let regions = after.renderDirtyRegions(into: canvas, replacing: before)
+            XCTAssertLessThan(regions.reduce(0) { $0 + $1.pixelCount }, MK3DisplayProtocol.pixelCount / 20, file: file, line: line)
+            let expected = MK3DisplayProtocol.rgb565(from: after.render())
+            XCTAssertTrue(MK3DisplayProtocol.rgb565(from: canvas) == expected, file: file, line: line)
+        }
+    }
+
     func testUnclaimedDisplayCompletesBatchWithoutReportingUSBWrite() {
         let display = MK3DisplayEngine()
         let drained = expectation(description: "unclaimed batch drained")

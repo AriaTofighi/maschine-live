@@ -17,6 +17,8 @@ final class HardwareKey: NSButton {
     enum Light { case off, partial, on }
 
     let shape: Shape
+    var shiftLegend = ""
+    var shiftHighlighted = false { didSet { if oldValue != shiftHighlighted { needsDisplay = true } } }
     var legend: String
     var light = Light.off { didSet { if light != oldValue { needsDisplay = true } } }
     var selected = false { didSet { if selected != oldValue { needsDisplay = true } } }
@@ -219,6 +221,12 @@ final class HardwareKey: NSButton {
             .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
             .foregroundColor: light == .off ? NSColor(white: 1, alpha: 0.28) : NSColor(white: 0, alpha: 0.55)
         ])
+        let shortcut = NSAttributedString(string: shiftLegend, attributes: [
+            .font: NSFont.systemFont(ofSize: 7.5, weight: .semibold),
+            .foregroundColor: NSColor(white: light == .off ? 1 : 0,
+                                      alpha: shiftHighlighted ? 0.92 : light == .off ? 0.32 : 0.58)
+        ])
+        shortcut.draw(at: NSPoint(x: rect.midX - shortcut.size().width / 2, y: rect.maxY - 16))
         number.draw(at: NSPoint(x: rect.minX + 6, y: rect.minY + 4))
         selectionRing(NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5))
     }

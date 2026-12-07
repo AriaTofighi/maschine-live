@@ -12,9 +12,9 @@ public struct ShortcutProfile: Codable {
     public let bindings: [Binding]
 
     // These inputs are interpreted by the performance and page engines, including release handling.
-    private static let protected = ["shift.pad1", "shift.pad2", "none.tap", "swing.encoder", "none.noteRepeat"]
+    private static let protected = (1...16).map { "shift.pad" + String($0) } + ["none.tap", "swing.encoder", "none.noteRepeat"]
     private static let controls = Set((1...8).map { "g" + String($0) } + ["notes", "restart", "fileSave"])
-    public static let modes = ["Drum", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser"]
+    public static let modes = ["Drum", "Arrange", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser"]
     /// Group A–H select tracks 1–8 by default; add bindings to override them.
     public static let factory = ShortcutProfile(version: 1, bindings: [])
 

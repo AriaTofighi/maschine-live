@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import MK3Kit
 import PadKit
 import PanelKit
@@ -7,6 +7,24 @@ import XCTest
 @testable import MK3LiveHost
 
 final class ButtonGuideTests: XCTestCase {
+    func testControllerMenuUsesSingleDigitPageShortcuts() throws {
+        let app = NSApplication.shared
+        let windowsMenu = app.windowsMenu, helpMenu = app.helpMenu
+        defer {
+            app.windowsMenu = windowsMenu
+            app.helpMenu = helpMenu
+        }
+        let host = MK3LiveHost.Host()
+        let menu = try XCTUnwrap(host.mainMenu().item(withTitle: "Controller")?.submenu)
+        let keys = Array("1234567890")
+        for (i, mode) in ShortcutProfile.modes.enumerated() {
+            let item = try XCTUnwrap(menu.item(withTitle: mode))
+            XCTAssertEqual(item.tag, i)
+            XCTAssertEqual(item.keyEquivalent, keys.indices.contains(i) ? String(keys[i]) : "")
+            XCTAssertEqual(item.keyEquivalentModifierMask, .command)
+        }
+    }
+
     func testEveryPageHasAFullLegendThatFitsBothDisplays() {
         for page in ShortcutProfile.modes {
             let legend = ButtonGuide.legend(page: page)

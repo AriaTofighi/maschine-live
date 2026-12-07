@@ -1,0 +1,113 @@
+"""Windowed Arrangement overview. Positions are quarter-note beats."""
+import json
+from . import arrangement
+from .clip_view import PlayheadAnchor, is_armed
+from .looping import bar_length, LENGTHS
+
+
+class ArrangePage:
+    zooms = (4, 8, 16, 32)
+
+    def __init__(self):
+        self.track_offset = 0
+        self.view_start = 0.
+        self.view_bars = 8
+        self.wide = self.dense = False
+        self.anchor = PlayheadAnchor()
+
+    def visible_tracks(self, song):
+        tracks = list(song.visible_tracks)
+        count = 6 if self.dense else 4
+        selected = song.view.selected_track
+        if selected in tracks:
+            index = tracks.index(selected)
+            self.track_offset = min(index, max(self.track_offset, index-count+1))
+        self.track_offset = max(0, min(self.track_offset, len(tracks)-count))
+        return tracks[self.track_offset:self.track_offset+count]
+
+    def visible_clips(self, track, bar):
+        end = self.view_start + self.view_bars * (2 if self.wide else 1) * bar
+        return (clip for clip in getattr(track, "arrangement_clips", ())
+                if clip.end_time > self.view_start and clip.start_time < end)
+
+    def snapshot(self, pages, song):
+        bar = bar_length(song)
+        beat = float(song.current_song_time)
+        span = self.view_bars * (2 if self.wide else 1) * bar
+        if song.is_playing and song.view.follow_song and not self.view_start <= beat < self.view_start+span:
+            self.view_start = max(0., beat // span * span)
+        tracks = self.visible_tracks(song)
+        pages.bind(("Arrange", tuple(tracks), self.view_bars, self.wide, self.dense))
+        rows = []
+        for track in tracks:
+            clips = []
+            for c in self.visible_clips(track, bar):
+                # Limit escaped wire bytes as well as characters (emoji can cost 12 bytes).
+                label = str(c.name)[:16]
+                while len(json.dumps(label)) > 50:
+                    label = label[:-1]
+                clips.append([round(c.start_time, 3), round(c.end_time, 3), label, int(c.color), int(c.is_midi_clip)])
+                if len(clips) == 32:
+                    break
+            rows.append(dict(name=str(track.name)[:24], color=int(track.color), selected=track == song.view.selected_track,
+                             mute=bool(track.mute), solo=bool(track.solo), arm=is_armed(track), clips=clips))
+        loop = (bool(song.loop), float(song.loop_start), float(song.loop_length))
+        data = dict(self.anchor.read(loop, beat, bool(song.is_playing), float(song.tempo)),
+                    viewStart=self.view_start, viewBars=self.view_bars, bar=bar, wide=self.wide, dense=self.dense,
+                    totalTracks=len(song.visible_tracks), trackOffset=self.track_offset, loopOn=loop[0],
+                    loopStart=loop[1], loopLength=loop[2], recording=bool(song.is_playing and song.record_mode),
+                    tracks=rows)
+        active = [i for i, n in enumerate(LENGTHS) if song.loop and song.loop_length == n*bar]
+        active.extend(i for i, flag in ((4, self.wide), (5, self.dense), (6, song.loop)) if flag)
+        subtitle = "Bars %d–%d" % (1+self.view_start//bar, (self.view_start+span)//bar)
+        if song.loop:
+            subtitle += " · Loop " + arrangement.span(song)
+        return dict(mode="Arrange", generation=pages.generation, title="Arrangement",
+                    subtitle=subtitle,
+                    arrange=data, softLabels=["1 bar", "2 bars", "4 bars", "8 bars", "Split" if self.wide else "Wide",
+                                              "6 Trk" if self.dense else "4 Trk", "Loop", "Playhead"],
+                    softActive=active, softKeys=list(range(8)))
+
+    def apply(self, pages, song, cmd):
+        if cmd.get("generation") != pages.generation:
+            return False
+        action, index, delta = cmd["action"], cmd.get("index"), cmd.get("delta", 0)
+        if type(delta) is not int or abs(delta) > 1024:
+            return False
+        if action == "page.nudge" and type(index) is not int:
+            return False
+        if action == "page.soft" and type(index) is int and 0 <= index < 8:
+            if index < 4:
+                arrangement.length(song, LENGTHS[index])
+                pages.looper_bars = LENGTHS[index]
+            elif index == 4:
+                self.wide = not self.wide
+            elif index == 5:
+                self.dense = not self.dense
+            elif index == 6:
+                arrangement.toggle_loop(song)
+            else:
+                arrangement.at_playhead(song, pages.looper_bars)
+        elif action == "page.push":
+            song.view.follow_song = not song.view.follow_song
+        elif action == "page.axis" and cmd.get("axis") == "vertical":
+            tracks = list(song.visible_tracks)
+            if tracks:
+                current = tracks.index(song.view.selected_track) if song.view.selected_track in tracks else 0
+                song.view.selected_track = tracks[max(0, min(len(tracks)-1, current+delta))]
+        elif (action == "page.bank" or action == "page.axis" and cmd.get("axis") == "horizontal"
+              or action == "page.nudge" and index == 5):
+            if delta and song.view.follow_song:
+                song.view.follow_song = False
+            bars = self.view_bars//2 if action == "page.bank" else 1
+            self.view_start = max(0., self.view_start + delta*bar_length(song)*bars)
+        elif action == "page.nudge" and index == 4:
+            self.view_bars = self.zooms[max(0, min(len(self.zooms)-1, self.zooms.index(self.view_bars)+delta))]
+        elif action == "page.nudge" and 0 <= index < 4:
+            handlers = (arrangement.move_brace, arrangement.move_start, arrangement.move_end, arrangement.scrub_playhead)
+            handlers[index](song, delta, cmd.get("fine") is True)
+            if index == 3:
+                self.anchor = PlayheadAnchor()
+        else:
+            return False
+        return True

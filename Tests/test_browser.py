@@ -91,6 +91,49 @@ class BrowserTests(TestCase):
         (self.folder / "00.wav").unlink()
         self.assertFalse(self.command("soft", index=7))
 
+    def test_live_categories_and_devices_open_like_folders(self):
+        # Live reports is_folder False for category roots and devices, yet both hold presets.
+        preset = Obj(name="Bass.adv", uri="query:Synths#Operator:Bass.adv", is_folder=False, is_loadable=True,
+                     is_device=False, iter_children=[])
+        operator = Obj(name="Operator", uri="query:Synths#Operator", is_folder=False, is_loadable=True,
+                       is_device=True, iter_children=[preset])
+        instruments = Obj(name="Instruments", uri="query:Synths", is_folder=False, is_loadable=False,
+                          is_device=False, iter_children=[operator])
+        self.pages.places.close()
+        self.browser.instruments = instruments
+        self.browser.preview_item.reset_mock()
+        self.track.has_midi_input, self.track.has_audio_input, self.track.devices = True, False, []
+        self.browser.load_item = lambda item: self.track.devices.append(item)
+        with patch("MK3Live.browser.time.monotonic", return_value=5):
+            state = self.pages.snapshot(self.song)
+        self.assertEqual(state["title"], "Instruments")
+        self.assertEqual(state["rows"][0]["value"], "Folder")
+        self.assertEqual(state["softLabels"][3], "Open")
+        self.assertEqual(state["softLabels"][7], "")
+        self.assertNotIn("Can’t load", state["footer"])
+        self.browser.preview_item.assert_not_called()
+
+        with patch("MK3Live.browser.time.monotonic", return_value=6):
+            self.assertTrue(self.command("push"))
+        with patch("MK3Live.browser.time.monotonic", return_value=7):
+            state = self.pages.snapshot(self.song)
+        self.assertEqual(state["title"], "Operator")
+        self.assertEqual(state["rows"][0]["value"], "Folder")
+        self.assertEqual((state["softLabels"][3], state["softLabels"][7]), ("Open", "Load"))
+        self.browser.preview_item.assert_not_called()
+        self.assertTrue(self.command("soft", index=7))
+        self.assertEqual(self.track.devices, [operator])
+
+        with patch("MK3Live.browser.time.monotonic", return_value=8):
+            self.assertTrue(self.command("soft", index=3))
+        with patch("MK3Live.browser.time.monotonic", return_value=9):
+            state = self.pages.snapshot(self.song)
+        self.assertEqual(state["title"], "Bass.adv")
+        self.assertEqual(state["softLabels"][3], "")
+        self.browser.preview_item.assert_called_once_with(preset)
+        self.assertTrue(self.command("soft", index=7))
+        self.assertEqual(self.track.devices, [operator, preset])
+
     def test_preset_and_track_shortcut(self):
         item = self.items[0]
         item.name = "Pigments.adg"

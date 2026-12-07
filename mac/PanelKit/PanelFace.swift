@@ -14,6 +14,7 @@ public enum PanelFace: Equatable {
     case waiting(String)
     case track(name: String, tempo: Double, status: StatusContext? = nil)
     case transport(playing: Bool, volume: String, status: StatusContext? = nil)
+    case clipView(ClipViewData?, playhead: Double?, heldPitches: [UInt8], softLabels: [String], softActive: Set<Int>, status: StatusContext?)
     case controls(ControlPage, panel: Int, status: StatusContext? = nil)
     case browser(ControlPage, detail: Bool, waveform: Waveform?, status: StatusContext? = nil)
     case pigmentsBrowser(PigmentsBrowserView, detail: Bool, waveform: Waveform?, status: StatusContext? = nil)
@@ -130,7 +131,7 @@ public enum PanelFace: Equatable {
         case .waiting, .marker: return nil
         case let .track(_, _, s), let .transport(_, _, s), let .controls(_, _, s), let .browser(_, _, _, s),
              let .pigmentsBrowser(_, _, _, s), let .drums(_, _, s): return s
-        case let .drumDetail(_, _, _, _, _, _, s): return s
+        case let .clipView(_, _, _, _, _, s), let .drumDetail(_, _, _, _, _, _, s): return s
         }
     }
 
@@ -138,7 +139,7 @@ public enum PanelFace: Equatable {
     private var panel: Int {
         switch self {
         case .track, .drums, .waiting: return 0
-        case .transport, .drumDetail: return 1
+        case .transport, .drumDetail, .clipView: return 1
         case let .controls(_, panel, _): return panel
         case let .browser(_, detail, _, _), let .pigmentsBrowser(_, detail, _, _): return detail ? 1 : 0
         case let .marker(panel, _): return panel
@@ -158,7 +159,7 @@ public enum PanelFace: Equatable {
             a.metronome == b.metronome && a.autoArm == b.autoArm &&
             a.deviceLocked == b.deviceLocked && a.stripMode == b.stripMode &&
             a.toast == b.toast && a.canMakePlayable == b.canMakePlayable && a.recordLabel == b.recordLabel &&
-            a.knobScope == b.knobScope
+            a.knobScope == b.knobScope && a.drumClipAvailable == b.drumClipAvailable
     }
 
     private static func effectiveSelection(_ layout: DrumLayout, override: Int?) -> Int? {
@@ -186,6 +187,11 @@ public enum PanelFace: Equatable {
                 Self.panelSliceEqual(a.softLabels, b.softLabels, start: start, count: 4) &&
                 Self.activeEqual(a.softActive, b.softActive, panel: panel)
             guard shared else { return false }
+            if a.mode == "Arrange" {
+                return (a.arrange?.rendersContent(as: b.arrange) ?? (b.arrange == nil)) &&
+                    Self.arrangementPlayhead(a.arrangementColumn, panel: panel) == Self.arrangementPlayhead(b.arrangementColumn, panel: panel)
+            }
+            if ["Keys", "Chords"].contains(a.mode) { return panel == 1 || a.pads == b.pads && a.lights == b.lights }
             if a.mode == "Step" {
                 if panel == 0 {
                     return a.pads == b.pads && a.lights == b.lights && a.velocities == b.velocities
@@ -205,6 +211,12 @@ public enum PanelFace: Equatable {
         if case let .drums(a, selA, stA) = self, case let .drums(b, selB, stB) = previous {
             return Self.effectiveSelection(a, override: selA) == Self.effectiveSelection(b, override: selB) &&
                 Self.drumsContentEqual(a, b) && stA?.noteRepeat == stB?.noteRepeat && Self.chromeEqual(stA, stB)
+        }
+        if case let .clipView(a, beat, held, labels, active, st) = self,
+           case let .clipView(b, oldBeat, oldHeld, l, ac, s) = previous {
+            return (a?.rendersContent(as: b) ?? (b == nil)) && a?.column(at: beat) == b?.column(at: oldBeat) &&
+                (a?.showsRecording != true || held == oldHeld) && labels == l && active == ac &&
+                Self.statusEqualForPanel(st, s, panel: 1)
         }
         return self == previous
     }
@@ -517,6 +529,7 @@ public enum PanelFace: Equatable {
     public func renderDirtyRegions(into canvas: CGContext, replacing previous: PanelFace? = nil) -> [MK3DisplayProtocol.DirtyRect] {
         canvas.saveGState()
         defer { canvas.restoreGState() }
+        if let regions = renderPlayheadChange(after: previous, into: canvas) { return regions }
         if let regions = renderMeterChanges(after: previous, into: canvas) { return regions }
         if let rows = renderDrumDetailChanges(after: previous, into: canvas) {
             return rows.isEmpty ? [] : [MK3DisplayProtocol.DirtyRect(x: 0..<canvas.width, y: rows)]
@@ -561,6 +574,16 @@ public enum PanelFace: Equatable {
                       color: .secondary, width: 440, into: c)
             Self.drawStatus(status, panel: 1, into: c)
 
+        case let .clipView(view, beat, held, labels, active, status):
+            if let repeatState = status?.noteRepeat {
+                let buttons = Self.repeatButtons(repeatState, panel: 1)
+                Self.drawButtons(buttons.0, active: buttons.1, into: c)
+            } else {
+                Self.drawButtons(labels, active: active, into: c)
+            }
+            if let view { Self.drawClip(view, beat: beat, held: held, into: c) }
+            else { Self.drawTitle("Select a MIDI clip", into: c) }
+            Self.drawStatus(status, panel: 1, into: c)
         case let .controls(page, panel, status):
             renderControls(page: page, panel: panel, status: status, into: c)
 
@@ -611,8 +634,8 @@ public enum PanelFace: Equatable {
             drawButtons(drumButtons, active: [], into: c)
         } else {
             let scope = status?.knobScope ?? ""
-            drawButtons([scope.isEmpty ? "" : "Knobs: " + scope, "", "", status?.canMakePlayable == true ? "Make playable" : ""],
-                        active: [], into: c)
+            drawButtons([scope.isEmpty ? "" : "Knobs: " + scope, status?.drumClipAvailable == true ? "Clip" : "", "",
+                         status?.canMakePlayable == true ? "Make playable" : ""], active: [], into: c)
         }
     }
 
@@ -637,6 +660,8 @@ public enum PanelFace: Equatable {
         Self.drawPageButtons(page, panel: panel, status: status, into: c)
 
         switch page.mode {
+        case "Arrange":
+            if let data = page.arrange { Self.drawArrangement(data, panel: panel, column: page.arrangementColumn, into: c) }
         case "Device", "Channel":
             if panel == 0 {
                 var detail = page.subtitle ?? ""
@@ -818,19 +843,18 @@ public enum PanelFace: Equatable {
     }
 
     private func renderNotePads(page: ControlPage, panel: Int, into c: CGContext) {
-        guard let pads = page.pads, pads.count == 16 else { return }
+        guard panel == 0, let pads = page.pads, pads.count == 16 else { return }
         let lights = page.lights ?? []
-        for row in 0..<4 {
-            for col in 0..<2 {
-                let index = row * 4 + panel * 2 + col
-                let x = CGFloat(col * 240 + 4), top = CGFloat(64 + row * 45)
-                let state = index < lights.count ? lights[index] : ""
-                let root = state == "root"
-                let off = state == "off" || state == "empty"
-                Self.fill(Self.box(x, top, 232, 40), root ? .high : .surface, radius: 6, into: c)
-                Self.text(pads[index], x + 14, top + 26, size: 16, weight: root ? .bold : .medium,
-                          color: off ? .tertiary : root ? .text : .secondary, width: 204, into: c)
-            }
+        for index in pads.indices {
+            let col = index % 4, row = index / 4
+            let x = CGFloat(col * 120 + 4), top = CGFloat(62 + row * 46)
+            let state = lights.indices.contains(index) ? lights[index] : ""
+            let root = state == "root"
+            Self.fill(Self.box(x, top, 112, 42), root ? .high : .surface, radius: 5, into: c)
+            let off = state == "off" || state == "empty"
+            Self.text(pads[index], x + 56, top + 26, size: 15, weight: root ? .bold : .medium,
+                      color: off ? .tertiary : root ? .text : .secondary,
+                      width: 104, align: .center, into: c)
         }
     }
 
@@ -916,5 +940,183 @@ public enum PanelFace: Equatable {
         }
         Self.text(view.status, 12, 238, size: 13, weight: .medium, color: .tertiary, into: c)
         Self.drawStatus(status, panel: 1, into: c)
+    }
+}
+
+extension PanelFace {
+    private static func drawClip(_ view: ClipViewData, beat: Double?, held: [UInt8], into c: CGContext) {
+        let length = view.loopEnd - view.loopStart
+        guard length > 0, view.bar > 0 else { return }
+        let accent = RGB.live(view.color)
+        let recording = view.showsRecording
+        fill(box(6, 38, 8, 8), accent, radius: 2, into: c)
+        text(view.name, 20, 48, size: 15, weight: .semibold, width: 302, into: c)
+        let bars = max(1, ceil(length/view.bar))
+        text((recording ? "● REC · " : "") + String(format: "%.0f bars", bars), 474, 48,
+             color: recording ? .rec : .secondary, width: 148, align: .right, into: c)
+
+        let heldNotes = recording ? held.map(Int.init) : []
+        let pitches: [Int]
+        if view.isDrum {
+            pitches = Set(view.lanes.map(\.pitch) + heldNotes).sorted(by: >)
+        } else {
+            let low = max(0, min(127, min(view.minPitch, heldNotes.min() ?? 127)))
+            let high = max(low, min(127, max(view.maxPitch, heldNotes.max() ?? 0)))
+            pitches = Array((low...high).reversed())
+        }
+        let height = 174.0 / Double(max(1, pitches.count))
+        for (i, pitch) in pitches.enumerated() {
+            let y = 68 + Double(i)*height
+            fill(box(4, y, 470, height), i.isMultiple(of: 2) ? .surface : .bg, into: c)
+            if view.isDrum {
+                let lane = view.lanes.first { $0.pitch == pitch }
+                fill(box(5, y, 3, height), .live(lane?.color ?? view.color), into: c)
+                let size = min(11, height - 1)
+                text(lane?.name ?? "\(pitch)", 10, y + height / 2 + size * 0.35, size: size, width: 41, into: c)
+            } else if pitch.isMultiple(of: 12) {
+                fill(box(54, y+height-1, 420, 1), .high, into: c)
+                text(noteName(UInt8(pitch)), 7, y+height, size: 10, color: .secondary, width: 43, into: c)
+            }
+        }
+        fill(box(54, 54, 420, 14), .surface, into: c)
+        let barStride = max(1, ceil(bars/16))
+        for bar in stride(from: 0.0, to: bars, by: barStride) {
+            let x = 54 + bar*view.bar/length*420
+            fill(box(x, 54, 1, 188), .high, into: c)
+            text(String(format: "%.0f", bar+1), x+2, 65, size: 9, color: .secondary, width: 23, into: c)
+        }
+        if length <= 96 {
+            for beat in stride(from: 1.0, to: length, by: 1) where beat.truncatingRemainder(dividingBy: view.bar) != 0 {
+                fill(box(54+beat/length*420, 68, 1, 174), .raised, into: c)
+            }
+        }
+        c.saveGState()
+        c.clip(to: box(54, 68, 420, 174))
+        for n in view.notes where n.count == 5 && n[0] >= 0 && n[0] < 128 {
+            guard let row = pitches.firstIndex(of: Int(n[0])) else { continue }
+            let x = 54+max(0, n[1])/length*420
+            let w = min(474-x, max(3, n[2]/length*420))
+            guard w > 0 else { continue }
+            let rect = box(x, 69+Double(row)*height, w, max(1, height-2))
+            let lane = view.lanes.first { $0.pitch == Int(n[0]) }
+            let color = (lane.map { RGB.live($0.color) } ?? accent).mixed(into: .bg, 0.45+0.55*n[3]/127)
+            if n[4] == 0 { fill(rect, color, radius: 2, into: c) }
+            else { stroke(rect, color, radius: 2, width: 1, into: c) }
+        }
+        c.restoreGState()
+        if let column = view.column(at: beat) {
+            let x = Double(column)
+            fill(box(x, 54, 2, 188), recording ? .rec : view.playing ? .play : .secondary, into: c)
+            for pitch in heldNotes {
+                if let row = pitches.firstIndex(of: pitch) {
+                    let top = 69 + Double(row) * height
+                    fill(box(x, top, min(6, 476 - x), min(242 - top, max(1, height - 2))), .text, radius: 1, into: c)
+                }
+            }
+        }
+    }
+
+    private static func arrangementPlayhead(_ column: Int?, panel: Int) -> Range<Int> {
+        guard let column else { return 0..<0 }
+        let local = column - panel * 480
+        let start = max(0, local)
+        let end = min(480, local + 2)
+        return start < end ? start..<end : 0..<0
+    }
+
+    private static func drawArrangement(_ data: ArrangeData, panel: Int, column: Int?, into c: CGContext) {
+        guard panel == 0 || data.wide else { return }
+        let origin = Double(panel*480)
+        let left = panel == 0 ? 84.0 : 0.0
+        let right = data.wide && panel == 0 ? 480.0 : 476.0
+        let height = data.dense ? 32.0 : 48.0
+        guard (1...32).contains(data.viewBars), data.bar > 0 else { return }
+        let count = data.viewBars * (data.wide ? 2 : 1)
+        func x(_ beat: Double) -> Double { data.x(beat) - origin }
+        for (i, track) in data.tracks.prefix(data.dense ? 6 : 4).enumerated() {
+            let top = 52+Double(i)*height
+            fill(box(left, top, right-left, height-2), i.isMultiple(of: 2) ? .surface : .raised, into: c)
+            if panel == 0 {
+                fill(box(4, top, 78, height-2), track.selected ? .high : .surface, radius: 4, into: c)
+                fill(box(4, top, 4, height-2), .live(track.color), into: c)
+                text(track.name, 11, top+16, size: data.dense ? 10.5 : 12, width: 68, into: c)
+                var badgeX = 12.0
+                for (active, label, color) in [(track.mute, "M", RGB.mute), (track.solo, "S", .solo), (track.arm, "R", .rec)] where active {
+                    if data.dense { fill(box(badgeX, top+21, 5, 5), color, radius: 2, into: c) }
+                    else { text(label, badgeX, top+35, size: 11, color: color, into: c) }
+                    badgeX += 14
+                }
+            }
+        }
+        for n in 0..<count {
+            let beat = data.viewStart + Double(n)*data.bar
+            let pos = x(beat)
+            guard pos >= left && pos < right else { continue }
+            fill(box(pos, 39, 1, 205), .high, into: c)
+            if n.isMultiple(of: max(1, data.viewBars/8)) {
+                text(String(format: "%.0f", floor(beat/data.bar)+1), pos+2, 49, size: 10, width: 30, into: c)
+            }
+        }
+        c.saveGState()
+        c.clip(to: box(left, 52, right - left, 192))
+        for (i, track) in data.tracks.prefix(data.dense ? 6 : 4).enumerated() {
+            let top = 54+Double(i)*height
+            for clip in track.clips {
+                let clipStart = x(clip.start), clipEnd = x(clip.end)
+                let start = max(left, clipStart), end = min(right, clipEnd)
+                guard end > start else { continue }
+                let color = RGB.live(clip.color).mixed(into: .bg, track.mute ? 0.42 : 1)
+                fill(box(max(left - 4, clipStart), top, end - max(left - 4, clipStart) + min(4, clipEnd - end), height - 6),
+                     color, radius: 4, into: c)
+                if end-start >= 26, panel == 0 || clipStart >= left {
+                    text(clip.name, start+4, top+height/2, size: 11, color: color.foreground, width: end-start-8, into: c)
+                }
+            }
+        }
+        c.restoreGState()
+        let start = x(data.loopStart), end = x(data.loopStart+data.loopLength)
+        if min(right,end) > max(left,start) {
+            fill(box(max(left,start), 32, min(right,end)-max(left,start), 6), data.loopOn ? .text : .tertiary, into: c)
+        }
+        for edge in [start, end] where edge >= left && edge < right {
+            fill(box(edge, 38, 1, 206), .tertiary, into: c)
+        }
+        let playhead = arrangementPlayhead(column, panel: panel)
+        if !playhead.isEmpty {
+            fill(box(Double(playhead.lowerBound), 32, Double(playhead.count), 212),
+                 data.recording ? .rec : data.playing ? .play : .text, into: c)
+        }
+    }
+
+    private func renderPlayheadChange(after previous: PanelFace?, into c: CGContext) -> [MK3DisplayProtocol.DirtyRect]? {
+        let regions: [Range<Int>]
+        let top: Double, bottom: Double
+        switch (self, previous) {
+        case let (.clipView(a, beat, held, labels, active, st), .clipView(b, oldBeat, oldHeld, l, ac, s)):
+            guard a?.rendersContent(as: b) ?? (b == nil), a?.showsRecording != true || held == oldHeld,
+                  labels == l, active == ac, Self.statusEqualForPanel(st, s, panel: 1) else { return nil }
+            let width = a?.showsRecording == true && !held.isEmpty ? 6 : 2
+            regions = [beat, oldBeat].map {
+                guard let column = a?.column(at: $0) else { return 0..<0 }
+                return column..<min(width == 6 ? 476 : 475, column + width)
+            }
+            (top, bottom) = (54, 242)
+        case let (.controls(a, p, st), .controls(b, q, s)) where a.mode == "Arrange" && b.mode == a.mode && p == q:
+            guard a.arrange?.rendersContent(as: b.arrange) ?? (b.arrange == nil),
+                  Self.panelSliceEqual(a.softLabels, b.softLabels, start: p * 4, count: 4),
+                  Self.activeEqual(a.softActive, b.softActive, panel: p),
+                  Self.statusEqualForPanel(st, s, panel: p) else { return nil }
+            regions = [a.arrangementColumn, b.arrangementColumn].map { Self.arrangementPlayhead($0, panel: p) }
+            (top, bottom) = (32, 244)
+        default: return nil
+        }
+        guard regions.first != regions.last, status?.legend == nil else { return [] }
+        let strips = regions.filter { !$0.isEmpty }.map {
+            Self.box(Double($0.lowerBound), top, Double($0.count), bottom - top)
+        }
+        guard !strips.isEmpty else { return [] }
+        c.clip(to: strips)
+        _ = render(into: c)
+        return strips.map(Self.dirty)
     }
 }

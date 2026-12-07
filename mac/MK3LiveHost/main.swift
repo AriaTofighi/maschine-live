@@ -98,6 +98,9 @@ final class Host: NSObject, NSApplicationDelegate {
     var looping = false
     var deviceLocked = false
     var follow = false
+    var showClipOnDrum = true
+    private var timelineTimer: Timer?
+    var clipView: ClipViewData?
     var arranger = false
     /// Macro names of the Pigments preset last loaded from the MK3, keyed by track name, for the knob labels.
     var pigmentsMacros = [String: [String]]()
@@ -274,6 +277,9 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.looping = false
                 self.deviceLocked = false
                 self.follow = false
+                self.timelineTimer?.invalidate()
+                self.timelineTimer = nil
+                self.clipView = nil
                 self.arranger = false
                 self.canMakePlayable = false
                 self.looper = LoopSettings()
@@ -368,12 +374,16 @@ final class Host: NSObject, NSApplicationDelegate {
             inputTrace.record(.midiSent, Int(message[1]), Int(message[2]), Int(message[0]), captureOnly: true)
             if let pad { inputTrace.record(.padMidiSent, pad, Int(message[1]), Int(message[0]), captureOnly: true) }
         }
+        performance.onShortcutEdge = { [weak self] in
+            DispatchQueue.main.async { self?.updateLEDs() }
+        }
         performance.onShortcut = { [weak self] event, pad in
             DispatchQueue.main.async {
                 guard let self else { return }
-                let action = event == .undo ? "edit.undo" : "edit.redo"
-                if let pad { self.fromHardware(.pad(pad)) { self.liveAction(action) } }
-                else { self.liveAction(action) }
+                guard case let .shortcut(shortcut) = event else { return }
+                let (action, fields) = shortcut.command
+                if let pad { self.fromHardware(.pad(pad)) { self.liveAction(action, fields: fields) } }
+                else { self.noteShiftUse(); self.liveAction(action, fields: fields) }
             }
         }
         performance.onError = { [weak self] error in
@@ -486,6 +496,7 @@ final class Host: NSObject, NSApplicationDelegate {
     /// Holding SHIFT alone for a moment shows what every button does on this page. Using any
     /// other control while SHIFT is down means a SHIFT combination, so the legend gets out of the way.
     private func shiftChanged() {
+        device.setShiftHighlight(shiftHeld)
         shiftLegendTimer?.invalidate()
         shiftLegendTimer = nil
         if shiftHeld {
@@ -643,6 +654,7 @@ final class Host: NSObject, NSApplicationDelegate {
         if let a = state.arranger { self.arranger = a }
         if let p = state.canMakePlayable { self.canMakePlayable = p }
         if let l = state.looper { self.looper = l }
+        self.clipView = state.clipView
         self.take = state.take
         self.sound = state.sound
         controls.receiveSound(state.sound)
@@ -738,7 +750,8 @@ final class Host: NSObject, NSApplicationDelegate {
             buttonMenu: controls.buttonMenu(looper: looper, arranger: arranger, looping: looping),
             legend: controls.legend,
             recordLabel: take?.label,
-            knobScope: controls.page?.mode == "Drum" ? sound.flatMap { $0.scope == "Kit" ? "Kit" : $0.scope == "Track" ? nil : "Pad" } : nil
+            knobScope: controls.page?.mode == "Drum" ? sound.flatMap { $0.scope == "Kit" ? "Kit" : $0.scope == "Track" ? nil : "Pad" } : nil,
+            drumClipAvailable: clipView != nil
         )
     }
 
@@ -752,13 +765,13 @@ final class Host: NSObject, NSApplicationDelegate {
         guard session != nil, !selectedTrack.isEmpty else { return }
         var notes = [String]()
         let status = statusContext()
+        let mode = controls.page?.mode ?? "Drum"
+        let drumLabels = [
+            "Undo", "Redo", "Capture MIDI", "Quantize",
+            status.knobScope.map { "Knobs: \($0)" } ?? "", status.drumClipAvailable ? "Clip" : "", "",
+            status.canMakePlayable ? "Make playable" : ""
+        ]
         if !continuous {
-            let mode = controls.page?.mode ?? "Drum"
-            let drumLabels = [
-                "Undo", "Redo", "Capture MIDI", "Quantize",
-                status.knobScope.map { "Knobs: \($0)" } ?? "", "", "",
-                status.canMakePlayable ? "Make playable" : ""
-            ]
             device.updateTooltips(page: mode, softLabels: mode == "Drum" ? drumLabels : controls.page?.softLabels ?? [],
                                   arranger: arranger)
         }
@@ -802,9 +815,30 @@ final class Host: NSObject, NSApplicationDelegate {
                                  .browser(page, detail: true, waveform: controls.waveform, status: status)]
                 }
             } else {
-                let page = pigmentsLabels(page)
+                var page = pigmentsLabels(page)
+                page.arrangementColumn = page.arrange?.column(at: DispatchTime.now().uptimeNanoseconds, offset: controls.clockOffset)
                 liveFaces = [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)]
             }
+        }
+        let showClip = mode == "Drum" ? showClipOnDrum && status.drumClipAvailable :
+            ["Keys", "Chords"].contains(mode) || mode == "Arrange" && controls.page?.arrange?.wide == false
+        if showClip {
+            let labels = mode == "Drum" ? drumLabels : controls.page?.softLabels ?? []
+            let active = mode == "Drum" ? (sound?.scope == "Kit" ? [4, 5] : [5]) : controls.page?.softActive ?? []
+            let beat = clipView?.playheadBeat(at: DispatchTime.now().uptimeNanoseconds, clockOffset: controls.clockOffset)
+            let recording = clipView?.recording == true || clipView?.overdub == true
+            liveFaces[1] = .clipView(clipView, playhead: beat, heldPitches: recording ? bank.activePitches : [],
+                                     softLabels: Array(labels.dropFirst(4)),
+                                     softActive: Set(active.filter { $0 >= 4 }.map { $0 - 4 }), status: status)
+        }
+        let animate = livePlaying && (mode == "Arrange" || showClip && clipView?.playing == true)
+        if animate && timelineTimer == nil {
+            let timer = Timer(timeInterval: 1/30, repeats: true) { [weak self] _ in self?.advanceTimeline() }
+            RunLoop.main.add(timer, forMode: .common)
+            timelineTimer = timer
+        } else if !animate {
+            timelineTimer?.invalidate()
+            timelineTimer = nil
         }
         if controls.patternHeld && arranger {
             let start = looper.startBar
@@ -840,6 +874,28 @@ final class Host: NSObject, NSApplicationDelegate {
         liveStatus.stringValue = notes.joined(separator: "  ·  ")
         setVisible(liveStatus, !notes.isEmpty)
         refreshPanels(continuous: continuous)
+    }
+
+    private func advanceTimeline() {
+        let now = DispatchTime.now().uptimeNanoseconds
+        var changed = false
+        for i in liveFaces.indices {
+            switch liveFaces[i] {
+            case let .clipView(view?, old, held, labels, active, status):
+                let beat = view.playheadBeat(at: now, clockOffset: controls.clockOffset)
+                guard view.column(at: old) != view.column(at: beat) else { continue }
+                liveFaces[i] = .clipView(view, playhead: beat, heldPitches: held, softLabels: labels, softActive: active, status: status)
+            case let .controls(current, panel, status) where current.mode == "Arrange":
+                var page = current
+                let column = page.arrange?.column(at: now, offset: controls.clockOffset)
+                guard page.arrangementColumn != column else { continue }
+                page.arrangementColumn = column
+                liveFaces[i] = .controls(page, panel: panel, status: status)
+            default: continue
+            }
+            changed = true
+        }
+        if changed { refreshPanels(continuous: true) }
     }
 
     @objc func changeVelocity() {
@@ -901,8 +957,8 @@ final class Host: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func liveAction(_ action: String) {
-        bridge?.command(action, session: session, fields: [:])
+    private func liveAction(_ action: String, fields: [String: Any] = [:]) {
+        bridge?.command(action, session: session, fields: fields)
     }
 
     @objc private func willSleep() {
@@ -1120,7 +1176,10 @@ final class Host: NSObject, NSApplicationDelegate {
         let activeBank = currentBank ?? bank
         let held = activeBank.held.union(peaking ?? peakingPads).union(controls.controlPads)
         for i in 0..<16 {
-            if controls.playhead == i || held.contains(i) {
+            if shiftHeld, let shortcut = PadShortcut.forHIDPad(i) {
+                let pressed = activeBank.isDown(i) || held.contains(i)
+                lights.setPad(i, color: pressed ? .white : shortcut.color, brightness: pressed ? .flash : .bright)
+            } else if controls.playhead == i || held.contains(i) {
                 lights.setPad(i, color: .white, brightness: .flash)
             } else if let palette = controls.page?.lights, palette.count == 16 {
                 lights.setPad(i, color: colors[palette[i]] ?? .off, brightness: palette[i] == "off" ? .dim : palette[i] == "empty" ? .dimFlash : .bright)
@@ -1158,7 +1217,7 @@ final class Host: NSObject, NSApplicationDelegate {
             lights.setWhiteButton(.lock, brightness: deviceLocked ? 63 : 12)
             lights.setWhiteButton(.follow, brightness: follow ? 63 : 12)
             lights.setWhiteButton(.restart, brightness: looping ? 42 : 12)
-            lights.setWhiteButton(.arranger, brightness: arranger ? 42 : 14)
+            lights.setWhiteButton(.arranger, brightness: mode == "Arrange" ? 63 : arranger ? 36 : 12)
             lights.setWhiteButton(.duplicate, brightness: 14)
             lights.setWhiteButton(.macroSet, brightness: 14)
             lights.setWhiteButton(.variation, brightness: 14)
@@ -1217,7 +1276,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 let enabled: Bool
                 let highlighted: Bool
                 switch mode {
-                case "Mixer", "Channel":
+                case "Mixer", "Channel", "Arrange":
                     enabled = page?.softLabels?.indices.contains(i) == true && page?.softLabels?[i].isEmpty == false
                     highlighted = page?.softActive?.contains(i) == true
                 case "Device":
@@ -1232,10 +1291,10 @@ final class Host: NSObject, NSApplicationDelegate {
                 case "Browser":
                     enabled = page?.softKeys?.contains(i) == true || (i == 1 && pigments.isAvailable)
                     highlighted = false
-                default: // Drum: D1–D4 Undo/Redo/Capture/Quantize, D5 Knobs Pad/Kit, D8 Make playable
+                default: // Drum: D1–D4 Undo/Redo/Capture/Quantize, D5 Knobs Pad/Kit, D6 Clip, D8 Make playable
                     let hasScope = sound.map { $0.scope != "Track" } ?? false
-                    enabled = i < 4 || (i == 4 && hasScope) || (i == 7 && canMakePlayable)
-                    highlighted = i == 4 && sound?.scope == "Kit"
+                    enabled = i < 4 || (i == 4 && hasScope) || (i == 5 && clipView != nil) || (i == 7 && canMakePlayable)
+                    highlighted = (i == 5 && showClipOnDrum && clipView != nil) || (i == 4 && sound?.scope == "Kit")
                 }
                 lights.setWhiteButton(button, brightness: highlighted ? 63 : enabled ? 28 : 0)
             }

@@ -1,0 +1,173 @@
+"""Compact note snapshots and monotonic playhead anchors."""
+from itertools import islice
+import time
+
+from . import arrangement
+from .clip_ops import bounds, resolve_edit_clip
+from .drums import visible_rack
+from .looping import bar_length, clip_name
+
+
+PLAYHEAD_REFRESH_INTERVAL = 0.25
+
+
+class PlayheadAnchor:
+    def __init__(self):
+        self.key = self.data = None
+        self.next_refresh = 0.
+
+    def read(self, key, beat, playing, tempo):
+        now = time.monotonic_ns()
+        signature = (key, playing, tempo, None if playing else beat)
+        try:
+            unchanged = signature == self.key
+        except (RuntimeError, TypeError, ValueError):
+            unchanged = False  # Live can invalidate a clip handle between snapshots.
+        if not unchanged or playing and now >= self.next_refresh:
+            self.key = signature
+            self.data = dict(beat=beat, playing=playing, tempo=tempo, anchorNs=now)
+            self.next_refresh = now + int(PLAYHEAD_REFRESH_INTERVAL * 1e9)
+        return self.data
+
+
+def can_show_clip_view(pages):
+    return (pages.mode in ("Drum", "Keys", "Chords")
+            or pages.mode == "Arrange" and not pages.arrange.wide)
+
+
+def is_armed(track):
+    return bool(getattr(track, "can_be_armed", True) and not getattr(track, "is_frozen", False)
+                and (getattr(track, "arm", False) or getattr(track, "implicit_arm", False)))
+
+
+def recording_flags(clip):
+    return bool(getattr(clip, "is_recording", False)), bool(getattr(clip, "is_overdubbing", False))
+
+
+def performance_slot(song, track):
+    """The track's currently playing Session slot, including takes outside the selected scene."""
+    index = getattr(track, "playing_slot_index", -1)
+    slots = getattr(track, "clip_slots", ())
+    if 0 <= index < len(slots):
+        return slots[index]
+    scenes = list(getattr(song, "scenes", ()))
+    scene = getattr(song.view, "selected_scene", None)
+    if scene in scenes:
+        index = scenes.index(scene)
+        if index < len(slots):
+            return slots[index]
+    return None
+
+
+def clip_view_target(song, pages):
+    """Prefer the current performance take, then use the same context as the clip shortcuts."""
+    track = pages.route_track or song.view.selected_track
+    if getattr(track, "has_midi_input", False) and song.is_playing:
+        if pages.arranger:
+            if getattr(song, "record_mode", False) and is_armed(track):
+                clip = arrangement.clip_at(song, track)
+                if any(recording_flags(clip)):
+                    return None, clip, track
+        else:
+            slot = performance_slot(song, track)
+            if getattr(slot, "has_clip", False) and any(recording_flags(slot.clip)):
+                return slot, slot.clip, track
+
+    slot, clip = resolve_edit_clip(song, pages.arranger, pages.route_track)
+    if clip is not None:
+        parent = getattr(clip, "canonical_parent", None)
+        if getattr(clip, "is_arrangement_clip", pages.arranger):
+            track = parent or track
+        else:
+            slot = parent or slot
+            track = getattr(slot, "canonical_parent", track)
+    return slot, clip, track
+
+
+def pitch_range(pitches, pages, song):
+    if not pitches:
+        if pages.pad_mode == "Chords":
+            chords = pages.chords.compute(song)[3]
+            pitches = [pitch for chord in chords for pitch in chord]
+        else:
+            pitches = [pitch for pitch in pages.keys.compute(song)[2] if pitch >= 0]
+    low = max(0, min(pitches, default=48) - 2)
+    high = min(127, max(pitches, default=72) + 2)
+    low = max(0, min(low - max(0, 14-(high-low))//2, 113))
+    return low, min(127, max(high, low+14))
+
+
+def drum_lanes(rack, pitches):
+    pads = {pad.note: pad for pad in getattr(rack, "drum_pads", rack.visible_drum_pads)}
+    selected = getattr(rack.view, "selected_drum_pad", None)
+    priority = ([selected.note] if selected is not None else []) + sorted(pitches)
+    priority.extend(pitch for pitch, pad in pads.items() if pad.chains)
+    lanes = []
+    for pitch in sorted(list(dict.fromkeys(priority))[:16]):
+        pad = pads.get(pitch)
+        chains = getattr(pad, "chains", ())
+        lanes.append(dict(pitch=pitch, name=str(getattr(pad, "name", pitch))[:12],
+                          color=int(getattr(chains[0], "color", 0) or 0) if chains else 0))
+    return lanes
+
+
+class ClipViewReader:
+    def __init__(self):
+        self.anchor = PlayheadAnchor()
+        self.slot = self.clip = None
+
+    def snapshot(self, song, pages, *, bars=None):
+        self.slot = self.clip = None
+        if not can_show_clip_view(pages):
+            return None
+        slot, clip, track = clip_view_target(song, pages)
+        self.slot = slot
+        bar = bar_length(song)
+        size = (bars or pages.looper_bars or 2) * bar
+        start, end, beat, raw = 0., size, 0., ()
+        playing = bool(song.is_playing)
+        recording = overdub = False
+        origin = 0.
+        if clip is None:
+            if not getattr(track, "has_midi_input", False) or not is_armed(track):
+                return None
+            if pages.arranger:
+                if getattr(song, "loop", False):
+                    origin = float(song.loop_start)
+                    end = max(bar, float(song.loop_length))
+                recording = playing and bool(getattr(song, "record_mode", False))
+            else:
+                recording = playing and bool(getattr(slot, "is_recording", False))
+            if playing:
+                beat = max(0., float(getattr(song, "current_song_time", 0.)) - origin)
+        else:
+            if not getattr(clip, "is_midi_clip", False):
+                return None
+            self.clip = clip
+            recording, overdub = recording_flags(clip) if playing else (False, False)
+            playing = playing and bool(getattr(clip, "is_playing", False) or recording or overdub)
+            start, end = bounds(clip)
+            if recording and not getattr(clip, "looping", False):
+                # A new take can have zero length, then grow with every recorded event.
+                end = max(end, start+size)
+            if end <= start:
+                return None
+            if playing:
+                beat = max(0., float(getattr(clip, "playing_position", start)) - start)
+            raw = clip.get_notes_extended(0, 128, start, end-start)
+
+        rack = visible_rack(getattr(track, "devices", ()))
+        notes = [[int(note.pitch), round(float(note.start_time)-start, 3), round(float(note.duration), 3),
+                  int(note.velocity), int(note.mute)] for note in islice(raw, 256)]
+        pitches = {note[0] for note in notes}
+        if rack is not None:
+            low, high, lanes = 0, 127, drum_lanes(rack, pitches)
+        else:
+            low, high = pitch_range(pitches, pages, song)
+            lanes = []
+        loop_key = (clip, start, end, origin, pages.arranger) if clip is not None else (track, start, end, origin, pages.arranger)
+        return dict(self.anchor.read(loop_key, beat % (end-start), playing, float(song.tempo)),
+                    name=clip_name(clip) if clip is not None else "Ready to record",
+                    color=int(getattr(clip if clip is not None else track, "color", 0) or 0),
+                    isDrum=rack is not None, loopStart=start, loopEnd=end, bar=bar, recording=recording,
+                    overdub=overdub, minPitch=low, maxPitch=high, lanes=lanes, notes=notes)

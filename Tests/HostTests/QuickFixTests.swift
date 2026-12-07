@@ -8,6 +8,23 @@ import XCTest
 final class QuickFixTests: XCTestCase {
     private func wire(_ face: PanelFace) -> [UInt8] { MK3DisplayProtocol.rgb565(from: face.render()) }
 
+    private func decode<Value: Decodable>(_ type: Value.Type, _ fields: [String: Any]) throws -> Value {
+        try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    private var clipFields: [String: Any] {
+        [
+            "name": "MIDI Pattern", "color": 0xFF8800, "isDrum": false,
+            "loopStart": 0, "loopEnd": 8, "bar": 4, "minPitch": 48, "maxPitch": 72,
+            "playing": false, "recording": false, "overdub": false, "beat": 2, "anchorNs": 1, "tempo": 120,
+            "lanes": [], "notes": [[60, 1, 0.5, 100, 0]]
+        ]
+    }
+
+    private func led(_ button: MK3Button, on host: MK3LiveHost.Host) -> UInt8 {
+        host.ledFrame().buttons[button.whiteLEDAddr! - 1]
+    }
+
     func testToastReplacesRightStatusLineAndForcesRedraw() throws {
         let plain = StatusContext(trackName: "Drums", playing: true, tempo: 120)
         var toasted = plain
@@ -49,6 +66,177 @@ final class QuickFixTests: XCTestCase {
         state.apply(try XCTUnwrap(delta.fields), drumsChanged: false, pageChanged: false)
         XCTAssertEqual(state.follow, false)
         XCTAssertEqual(state.canMakePlayable, true)
+    }
+
+    func testClipViewDeltaRetainsOmittedClipAndClearsExplicitNull() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "clip-test"
+        let snapshot = try decode(WireMessage.self, [
+            "v": 1, "kind": "snapshot", "revision": 1,
+            "selected": "Synth", "tempo": 120, "playing": false, "padMode": "Keys",
+            "page": ["mode": "Keys", "generation": 1], "clipView": clipFields
+        ])
+        XCTAssertTrue(snapshot.clipViewChanged)
+        var state = try XCTUnwrap(snapshot.fields)
+        let original = try XCTUnwrap(state.clipView)
+        XCTAssertEqual(original.notes, [[60, 1, 0.5, 100, 0]])
+        host.receiveSnapshot("clip-test", state: state)
+        XCTAssertEqual(host.clipView, original)
+
+        func apply(_ changes: [String: Any], revision: Int) throws -> Bool {
+            let message = try decode(WireMessage.self, [
+                "v": 1, "kind": "delta", "base": revision - 1, "revision": revision, "changes": changes
+            ])
+            state.apply(try XCTUnwrap(message.fields), drumsChanged: message.drumsChanged,
+                        pageChanged: message.pageChanged, clipViewChanged: message.clipViewChanged)
+            host.receiveSnapshot("clip-test", state: state)
+            return message.clipViewChanged
+        }
+
+        XCTAssertFalse(try apply(["tempo": 122], revision: 2))
+        XCTAssertEqual(host.statusContext().tempo, 122)
+        XCTAssertEqual(host.clipView, original)
+        XCTAssertTrue(try apply(["clipView": NSNull()], revision: 3))
+        XCTAssertNil(host.clipView)
+        guard case .clipView(nil, _, _, _, _, _) = host.liveFaces[1] else {
+            return XCTFail("Keys should show the empty clip view after Live clears it")
+        }
+
+        var replacement = clipFields
+        replacement["name"] = "Replacement"
+        XCTAssertTrue(try apply(["clipView": replacement], revision: 4))
+        XCTAssertEqual(host.clipView?.name, "Replacement")
+        XCTAssertEqual(host.controls.page?.mode, "Keys")
+    }
+
+    func testDrumD6TogglesClipAndDetailWhileKeysAndChordsKeepClipDisplay() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "clip-test"
+        func receive(_ mode: String, generation: Int, withClip: Bool = true) throws {
+            var fields: [String: Any] = [
+                "selected": "Drum Rack", "tempo": 120, "playing": false, "padMode": mode,
+                "page": ["mode": mode, "generation": generation, "softLabels": ["", "", "", "", "Scale −", "Scale +", "Chords", "Device"],
+                         "softKeys": [4, 5, 6, 7]],
+                "drums": ["target": "Drum Rack", "status": "", "pads": []]
+            ]
+            if withClip { fields["clipView"] = clipFields }
+            host.receiveSnapshot("clip-test", state: try decode(LiveState.self, fields))
+        }
+        func d6Pixels() -> [UInt8] {
+            let pixels = wire(host.liveFaces[1])
+            let stride = MK3DisplayProtocol.width * 2
+            return (0..<30).flatMap { row in pixels[(row * stride + 240)..<(row * stride + 480)] }
+        }
+
+        try receive("Drum", generation: 1, withClip: false)
+        guard case .drumDetail = host.liveFaces[1] else {
+            return XCTFail("Drum should show pad details while no clip is available")
+        }
+        let emptyD6 = d6Pixels()
+        XCTAssertEqual(led(.d6, on: host), 0)
+        XCTAssertTrue(host.controls.button(.d6, down: true))
+        XCTAssertTrue(host.controls.button(.d6, down: false))
+        XCTAssertTrue(host.showClipOnDrum)
+
+        try receive("Drum", generation: 2)
+        guard case let .clipView(clip?, _, _, labels, active, _) = host.liveFaces[1] else {
+            return XCTFail("Drum should open the clip view by default")
+        }
+        XCTAssertEqual(clip.name, "MIDI Pattern")
+        XCTAssertEqual(labels[1], "Clip")
+        XCTAssertEqual(active, [1])
+        XCTAssertEqual(led(.d6, on: host), 63)
+        XCTAssertTrue(host.controls.button(.d6, down: true))
+        XCTAssertTrue(host.controls.button(.d6, down: false))
+        guard case .drumDetail = host.liveFaces[1] else {
+            return XCTFail("D6 should return to Drum pad details")
+        }
+        XCTAssertEqual(led(.d6, on: host), 28)
+        let availableD6 = d6Pixels()
+        XCTAssertNotEqual(availableD6, emptyD6)
+        try receive("Drum", generation: 3, withClip: false)
+        XCTAssertEqual(d6Pixels(), emptyD6)
+        XCTAssertEqual(led(.d6, on: host), 0)
+        XCTAssertTrue(host.controls.button(.d6, down: true))
+        XCTAssertTrue(host.controls.button(.d6, down: false))
+        try receive("Drum", generation: 4)
+        XCTAssertFalse(host.showClipOnDrum)
+        guard case .drumDetail = host.liveFaces[1] else {
+            return XCTFail("Clip availability should preserve the user's pad detail preference")
+        }
+        XCTAssertEqual(d6Pixels(), availableD6)
+
+        for (generation, mode) in [(5, "Keys"), (6, "Chords")] {
+            try receive(mode, generation: generation)
+            guard case let .controls(page, 0, _) = host.liveFaces[0],
+                  case let .clipView(clip?, _, _, labels, _, _) = host.liveFaces[1] else {
+                return XCTFail("\(mode) should show pads on the left and the clip on the right")
+            }
+            XCTAssertEqual(page.mode, mode)
+            XCTAssertEqual(clip.name, "MIDI Pattern")
+            XCTAssertEqual(labels, ["Scale −", "Scale +", "Chords", "Device"])
+            XCTAssertEqual(led(.d6, on: host), 28)
+        }
+    }
+
+    func testArrangePagesSelectSplitAndWideFacesAndLEDs() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "clip-test"
+        let keys = try decode(LiveState.self, [
+            "selected": "Synth", "tempo": 120, "playing": false, "arranger": true, "padMode": "Keys",
+            "page": ["mode": "Keys", "generation": 1]
+        ])
+        host.receiveSnapshot("clip-test", state: keys)
+        XCTAssertEqual(led(.arranger, on: host), 36)
+        XCTAssertTrue(host.controls.button(.arranger, down: true))
+        XCTAssertTrue(host.controls.waitingForMode)
+
+        func receive(wide: Bool, dense: Bool, generation: Int) throws {
+            let arrangement: [String: Any] = [
+                "viewStart": 0, "viewBars": 8, "bar": 4, "trackOffset": 0, "totalTracks": 0,
+                "dense": dense, "wide": wide, "loopOn": true, "loopStart": 0, "loopLength": 16,
+                "playing": false, "recording": false, "beat": 0, "anchorNs": 1, "tempo": 120, "tracks": []
+            ]
+            var state = keys
+            let active: [Int] = [2, 6] + (wide ? [4] : []) + (dense ? [5] : [])
+            state.page = try decode(ControlPage.self, [
+                "mode": "Arrange", "generation": generation, "arrange": arrangement,
+                "softLabels": ["1 bar", "2 bars", "4 bars", "8 bars", wide ? "Split" : "Wide",
+                               dense ? "6 Trk" : "4 Trk", "Loop", "Playhead"],
+                "softActive": active
+            ])
+            state.clipView = wide ? nil : try decode(ClipViewData.self, clipFields)
+            host.receiveSnapshot("clip-test", state: state)
+        }
+
+        try receive(wide: false, dense: false, generation: 2)
+        XCTAssertFalse(host.controls.waitingForMode)
+        XCTAssertEqual(host.activePadMode, "Keys")
+        guard case let .controls(split, 0, _) = host.liveFaces[0],
+              case let .clipView(clip?, _, _, labels, active, _) = host.liveFaces[1] else {
+            return XCTFail("Split should show the Arrangement and the active MIDI clip")
+        }
+        XCTAssertEqual(split.arrange?.wide, false)
+        XCTAssertEqual(clip.name, "MIDI Pattern")
+        XCTAssertEqual(labels, ["Wide", "4 Trk", "Loop", "Playhead"])
+        XCTAssertEqual(active, [2])
+        XCTAssertEqual(led(.arranger, on: host), 63)
+        XCTAssertEqual(led(.d5, on: host), 28)
+        XCTAssertEqual(led(.d6, on: host), 28)
+        XCTAssertEqual(led(.d7, on: host), 63)
+
+        try receive(wide: true, dense: true, generation: 3)
+        guard case let .controls(left, 0, _) = host.liveFaces[0],
+              case let .controls(right, 1, _) = host.liveFaces[1] else {
+            return XCTFail("Wide should show the Arrangement across both panels")
+        }
+        XCTAssertTrue(left.arrange?.wide == true && left.arrange?.dense == true)
+        XCTAssertEqual(right.arrange, left.arrange)
+        XCTAssertEqual(led(.d5, on: host), 63)
+        XCTAssertEqual(led(.d6, on: host), 63)
     }
 
     func testHostShowsCommandMessagesAsToasts() {

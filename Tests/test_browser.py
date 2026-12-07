@@ -208,3 +208,179 @@ class BrowserTests(TestCase):
         self.assertEqual(song.undo, ["begin", "end"])
         self.assertIn("Detail/DeviceChain", focused)
         self.assertEqual(places.status, "Loaded Warm Pad.adg → Synth 2")
+
+    def test_native_browser_exits_other_track_hotswap_focuses_device_chain_and_guards_midi_categories(self):
+        class CrossTrackHotSwapBrowser:
+            def __init__(self, target_dev, sounds):
+                self._hotswap = target_dev
+                self.sounds = sounds
+                self.user_folders = []
+                self.user_library = Obj(name="User Library", is_folder=True, uri="userlibrary:", iter_children=[])
+                self.loaded_onto = []
+
+            @property
+            def hotswap_target(self):
+                return self._hotswap
+
+            def preview_item(self, item):
+                pass
+
+            def stop_preview(self):
+                pass
+
+            def load_item(self, item):
+                # Simulate Live loading onto hotswap_target's track if Hot-Swap wasn't cleared!
+                target = self._hotswap.canonical_parent if self._hotswap is not None else song.view.selected_track
+                target.devices.append(item)
+                self.loaded_onto.append(target.name)
+
+        preset = Obj(name="Warm Keys.adg", uri="query:Sounds#WarmKeys", is_folder=False, is_loadable=True,
+                     is_device=False, iter_children=[])
+        sounds = Obj(name="Sounds", uri="query:Sounds", is_folder=False, is_loadable=False,
+                     is_device=False, iter_children=[preset])
+        scene = object()
+        slot_a, slot_b = Obj(has_clip=True), Obj(has_clip=False)
+        dev_a = Obj(name="Analog")
+        track_a = Obj(name="Track A", has_midi_input=True, has_audio_input=False, is_frozen=False,
+                      can_be_armed=True, arm=True, devices=[dev_a], clip_slots=[slot_a], view=Obj(selected_device=dev_a))
+        dev_a.canonical_parent = track_a
+        clip_a = Obj(name="Clip A", canonical_parent=track_a)
+        track_b = Obj(name="Track B", has_midi_input=True, has_audio_input=False, is_frozen=False,
+                      can_be_armed=True, arm=False, devices=[], clip_slots=[slot_b], view=Obj(selected_device=None))
+        audio_c = Obj(name="Audio C", has_midi_input=False, has_audio_input=True, is_frozen=False,
+                      can_be_armed=True, arm=False, devices=[], clip_slots=[], view=Obj(selected_device=None))
+        browser = CrossTrackHotSwapBrowser(dev_a, sounds)
+        song = Obj(tracks=[track_a, track_b, audio_c], visible_tracks=[track_a, track_b, audio_c], scenes=[scene],
+                   view=Obj(selected_track=track_a, selected_scene=scene, highlighted_clip_slot=slot_a,
+                            detail_clip=clip_a, select_device=lambda d: None))
+
+        views = []
+        def toggle_browse():
+            # Only clears Hot-Swap when Track A (the owner of dev_a) is selected!
+            if song.view.selected_track is track_a:
+                browser._hotswap = None
+
+        app_view = Obj(
+            toggle_browse=toggle_browse,
+            show_view=lambda name: views.append(("show", name)),
+            focus_view=lambda name: views.append(("focus", name)),
+        )
+        transport = Transport(browser=lambda: browser, application=lambda: Obj(view=app_view))
+
+        # Selecting Track B switches Detail view off Track A's clip and aligns highlighted_clip_slot.
+        self.assertTrue(transport.apply(dict(action="track.select", index=1, autoArm=True), song))
+        self.assertIs(song.view.selected_track, track_b)
+        self.assertIs(song.view.highlighted_clip_slot, slot_b)
+        self.assertIn(("show", "Detail/DeviceChain"), views)
+        self.assertFalse(track_a.arm)
+        self.assertTrue(track_b.arm)
+
+        # Open Browser -> Sounds -> Warm Keys.adg and load onto Track B: exits Track A Hot-Swap and loads onto Track B!
+        self.assertTrue(transport.apply(dict(action="page.mode", mode="Browser"), song))
+        state = transport.pages.snapshot(song)
+        self.assertTrue(transport.apply(dict(action="page.push", generation=state["generation"]), song))
+        state = transport.pages.snapshot(song)
+        self.assertEqual(state["title"], "Warm Keys.adg")
+        self.assertTrue(transport.apply(dict(action="page.push", generation=state["generation"]), song))
+        self.assertIsNone(browser.hotswap_target)
+        self.assertIs(song.view.selected_track, track_b)
+        self.assertEqual(track_a.devices, [dev_a])
+        self.assertEqual(track_b.devices, [preset])
+        self.assertEqual(browser.loaded_onto, ["Track B"])
+        self.assertIn(("focus", "Detail/DeviceChain"), views)
+        self.assertEqual(transport.message, "Loaded Warm Keys.adg → Track B")
+
+        # Switching to Audio C rejects loading from the MIDI-only Sounds category.
+        song.view.selected_track = audio_c
+        state = transport.pages.snapshot(song)
+        self.assertIn("MIDI track", state["footer"])
+        self.assertEqual(state["softLabels"][7], "")
+        self.assertFalse(transport.apply(dict(action="page.soft", index=7, generation=state["generation"]), song))
+
+        # target_track mismatch cancels a delayed Pigments load rather than overwriting another track.
+        self.assertFalse(transport.pages.places.load_user_library_path(["Presets", "Warm Pad.adg"], song, target_track="Track B"))
+        self.assertIn("cancelled", transport.pages.places.status)
+
+    def test_deferred_focus_then_load_waits_for_live_ui_to_settle(self):
+        preset = Obj(name="Lush Pad.adg", uri="query:Sounds#LushPad", is_folder=False, is_loadable=True,
+                     is_device=False, iter_children=[])
+        sounds = Obj(name="Sounds", uri="query:Sounds", is_folder=False, is_loadable=False,
+                     is_device=False, iter_children=[preset])
+        dev_a = Obj(name="Old Synth")
+        track_a = Obj(name="Track A", has_midi_input=True, has_audio_input=False, is_frozen=False,
+                      devices=[dev_a], clip_slots=[], view=Obj(selected_device=dev_a))
+        track_b = Obj(name="Track B", has_midi_input=True, has_audio_input=False, is_frozen=False,
+                      devices=[], clip_slots=[], view=Obj(selected_device=None))
+        song = Obj(tracks=[track_a, track_b], visible_tracks=[track_a, track_b], scenes=[],
+                   view=Obj(selected_track=track_b, selected_scene=None, highlighted_clip_slot=None,
+                            detail_clip=None, select_device=lambda d: None))
+
+        # Simulate Live's UI focus lagging until the event loop runs between ticks!
+        ui_focused_track = [track_a]
+        logs = []
+
+        class SettlingBrowser:
+            def __init__(self):
+                self.sounds = sounds
+                self.user_folders = []
+                self.user_library = Obj(name="User Library", is_folder=True, uri="userlibrary:", iter_children=[])
+                self.hotswap_target = None
+
+            def preview_item(self, item):
+                pass
+
+            def stop_preview(self):
+                pass
+
+            def load_item(self, item):
+                ui_focused_track[0].devices.append(item)
+
+        browser = SettlingBrowser()
+        app_view = Obj(
+            browse_mode=False,
+            show_view=lambda name: None,
+            focus_view=lambda name: None,
+            is_view_visible=lambda name: True,
+        )
+        transport = Transport(browser=lambda: browser, application=lambda: Obj(view=app_view),
+                              log=logs.append, defer_loads=True)
+        self.assertTrue(transport.apply(dict(action="page.mode", mode="Browser"), song))
+        state = transport.pages.snapshot(song)
+        self.assertTrue(transport.apply(dict(action="page.push", generation=state["generation"]), song))
+        state = transport.pages.snapshot(song)
+        self.assertEqual(state["title"], "Lush Pad.adg")
+
+        # Tilting 4-D encoder right on a leaf preset must NOT accidentally load it.
+        self.assertFalse(transport.apply(dict(action="page.axis", axis="horizontal", delta=1, tilt=True,
+                                              generation=state["generation"]), song))
+        self.assertIsNone(transport.pages.places.pending_load)
+
+        # Pressing 4-D Push schedules the load after focusing Track B (does NOT call load_item yet!).
+        with patch("MK3Live.browser.time.monotonic", return_value=10.0):
+            self.assertTrue(transport.apply(dict(action="page.push", generation=state["generation"]), song))
+        self.assertIsNotNone(transport.pages.places.pending_load)
+        self.assertEqual(track_a.devices, [dev_a])
+        self.assertEqual(track_b.devices, [])
+
+        # Before settle time elapses, tick_pending_load does nothing.
+        with patch("MK3Live.browser.time.monotonic", return_value=10.03):
+            self.assertFalse(transport.pages.places.tick_pending_load(song))
+
+        # Live's GUI loop settles focus onto Track B between ticks.
+        ui_focused_track[0] = track_b
+        with patch("MK3Live.browser.time.monotonic", return_value=10.10):
+            self.assertTrue(transport.pages.places.tick_pending_load(song))
+        self.assertEqual(track_a.devices, [dev_a])
+        self.assertEqual(track_b.devices, [preset])
+        self.assertEqual(transport.pages.places.load_notice["text"], "Loaded Lush Pad.adg → Track B")
+        self.assertTrue(any("exec push" in line for line in logs))
+
+        # If the user switches tracks during the settle window, deferred load cancels cleanly!
+        state = transport.pages.snapshot(song)
+        with patch("MK3Live.browser.time.monotonic", return_value=20.0):
+            self.assertTrue(transport.apply(dict(action="page.soft", index=7, generation=state["generation"]), song))
+        song.view.selected_track = track_a
+        with patch("MK3Live.browser.time.monotonic", return_value=20.10):
+            self.assertTrue(transport.pages.places.tick_pending_load(song))
+        self.assertEqual(track_a.devices, [dev_a])
+        self.assertIn("cancelled", transport.pages.places.load_notice["text"])

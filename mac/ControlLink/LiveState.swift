@@ -87,6 +87,12 @@ public struct SongClock: Decodable, Equatable {
     public let running: Bool
 }
 
+/// Asynchronous completion notice from a deferred browser load.
+public struct LoadNotice: Decodable, Equatable {
+    public let id: Int
+    public let text: String
+}
+
 /// State fields shared by full snapshots and partial revisions.
 public struct LiveState: Decodable {
     public var selected: String?
@@ -118,6 +124,7 @@ public struct LiveState: Decodable {
     public var padNotes: [Int]?
     public var padChords: [[Int]]?
     public var clock: SongClock?
+    public var loadNotice: LoadNotice?
 
     mutating func apply(_ patch: Self, drumsChanged: Bool, pageChanged: Bool,
                         padNotesChanged: Bool = false, padChordsChanged: Bool = false, takeChanged: Bool = false,
@@ -147,6 +154,7 @@ public struct LiveState: Decodable {
         if clipViewChanged { clipView = patch.clipView }
         if soundChanged { sound = patch.sound }
         if let value = patch.clock { clock = value }
+        if let value = patch.loadNotice { loadNotice = value }
         if padNotesChanged { padNotes = patch.padNotes }
         if padChordsChanged { padChords = patch.padChords }
     }

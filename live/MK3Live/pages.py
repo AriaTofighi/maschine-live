@@ -38,8 +38,8 @@ class Pages:
     modes = ("Drum", "Arrange", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser")
     layers = ("Volume", "Pan", "Send", "Mute", "Solo", "Arm")
 
-    def __init__(self, highlight=None, browser=None, library_config=None, application=None):
-        self.places = Places(browser, library_config, application)
+    def __init__(self, highlight=None, browser=None, library_config=None, application=None, log=None, defer_loads=False):
+        self.places = Places(browser, library_config, application, log=log, defer_loads=defer_loads)
         self.arrange = ArrangePage()
         self.performance_mode = "Drum"
         self.looper_bars = 2

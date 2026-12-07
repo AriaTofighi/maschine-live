@@ -31,6 +31,8 @@ class HardwareBench(ControlSurface):
             lambda: self.application().browser,
             self._library_config,
             application=self.application,
+            log=self.log_message,
+            defer_loads=True,
         )
         self._bridge.start()
         self._owner = threading.get_ident()

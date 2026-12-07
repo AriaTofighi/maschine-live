@@ -101,6 +101,8 @@ final class PageControls: NSObject {
     private(set) var patternHeld = false
     private(set) var eventsHeld = false
     private var menuUsed = false
+    private var menuPressedAt: UInt64 = 0
+    static let menuTapThresholdNS: UInt64 = 350_000_000
     /// What each button does on this page, shown while SHIFT is held.
     var legend: [LegendLine]?
     var recordHeld = false
@@ -131,6 +133,7 @@ final class PageControls: NSObject {
     private var controlPadPeaks = [Int: Int]()
     private var pendingPadReleases = [Int: (startedAt: UInt64, item: DispatchWorkItem)]()
     var clock: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    var onCommand: ((String, [String: Any]) -> Void)?
     private(set) var touched = Set<Int>()
     private var blockedTouches = Set<Int>()
     private var remainder = Array(repeating: 0.0, count: 8)
@@ -283,28 +286,33 @@ final class PageControls: NSObject {
             }
         }
 
-        // PATTERN and EVENTS: hold for a menu on D1–D8 (and Knobs 1–4 / ◀ ▶ in Arrangement), tap to advance/create or quantize.
+        // PATTERN and EVENTS: hold for a menu on D1–D8 (and Knobs 1–4 / ◀ ▶ in Arrangement).
+        // Quick tap creates a clip in Session View or quantizes (EVENTS). In Arrangement View,
+        // releasing PATTERN never shifts the loop brace — use PATTERN + ◀ / ▶ for sections.
         if button == .pattern || button == .events {
             let isPattern = button == .pattern
             if down {
                 patternHeld = isPattern
                 eventsHeld = !isPattern
                 menuUsed = false
+                menuPressedAt = clock()
                 loopRemainder = Array(repeating: 0.0, count: 4)
             } else if isPattern ? patternHeld : eventsHeld {
+                let elapsed = clock() >= menuPressedAt ? clock() - menuPressedAt : 0
+                let quickTap = !menuUsed && elapsed < Self.menuTapThresholdNS
                 patternHeld = false
                 eventsHeld = false
                 loopRemainder = Array(repeating: 0.0, count: 4)
-                if !menuUsed {
+                if quickTap {
                     if isPattern {
-                        if host.arranger && host.shiftHeld {
-                            host.bridge?.command("loop.shift", session: host.session, fields: ["delta": -1])
-                        } else {
+                        if !host.arranger {
+                            onCommand?("clip.create", [:])
                             host.bridge?.command("clip.create", session: host.session, fields: [:])
                         }
                     } else {
-                        host.bridge?.command("clip.quantize", session: host.session,
-                                             fields: host.shiftHeld ? ["amount": 0.5] : [:])
+                        let fields: [String: Any] = host.shiftHeld ? ["amount": 0.5] : [:]
+                        onCommand?("clip.quantize", fields)
+                        host.bridge?.command("clip.quantize", session: host.session, fields: fields)
                     }
                 }
             }
@@ -976,8 +984,8 @@ final class PageControls: NSObject {
 
     /// While holding PATTERN in Arrangement View: Knobs 1–4 edit Position, Left Edge, Right Edge, Playhead.
     private func turnLoopBrace(_ index: Int, delta: Int, span: Int) {
-        guard index < 4, span > 0 else { return }
         menuUsed = true
+        guard index < 4, span > 0 else { return }
         loopRemainder[index] += Double(delta) * 127 / Double(span)
         let threshold = 6.0
         let steps = Int(loopRemainder[index] / threshold)

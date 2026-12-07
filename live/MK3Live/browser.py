@@ -45,9 +45,15 @@ def places_roots(config):
 
 
 class Places:
-    def __init__(self, provider=None, config=None, application=None):
+    # Delay between focusing Detail/DeviceChain (or exiting Hot-Swap) and calling browser.load_item(),
+    # so Live's GUI event loop settles focus onto the target track before loading.
+    LOAD_SETTLE_SECONDS = 0.08
+
+    def __init__(self, provider=None, config=None, application=None, log=None, defer_loads=False):
         self.config = config
         self.application = application
+        self.log = log
+        self.defer_loads = defer_loads
         self.roots = {}
         self.provider = provider
         self.stack = []
@@ -58,6 +64,9 @@ class Places:
         self.previewing = False
         self.status = ""
         self.openable = {}
+        self.pending_load = None
+        self.load_notice = None
+        self._notice_seq = 0
 
     def can_open(self, item):
         """Cached per browser item so the visible rows peek Live's children only once."""
@@ -90,12 +99,267 @@ class Places:
             self.status = ""
             self.openable.clear()
 
-    def load_user_library_path(self, rel_parts, song):
+    def _owner_track(self, obj, song):
+        """Walk canonical_parent up from a device/pad/chain to find its owning Track."""
+        tracks = list(getattr(song, "tracks", ()) or ()) + list(getattr(song, "return_tracks", ()) or ())
+        master = getattr(song, "master_track", None)
+        if master is not None:
+            tracks.append(master)
+        node = obj
+        for _ in range(8):
+            if node is None:
+                break
+            try:
+                if node in tracks:
+                    return node
+            except (RuntimeError, TypeError):
+                pass
+            node = getattr(node, "canonical_parent", None)
+        return None
+
+    def _log(self, msg):
+        if callable(self.log):
+            try:
+                self.log("MK3Live browser: " + msg)
+            except Exception:
+                pass
+
+    def _emit_notice(self, text):
+        self.status = text
+        self._notice_seq += 1
+        self.load_notice = dict(id=self._notice_seq, text=text)
+
+    def _is_hotswap_active(self, browser):
+        if getattr(browser, "hotswap_target", None) is not None:
+            return True
+        if self.application is not None:
+            try:
+                app_view = getattr(self.application(), "view", None)
+                if getattr(app_view, "browse_mode", False):
+                    return True
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+        return False
+
+    def _exit_hotswap(self, browser, song, track):
+        """Clear Live's read-only hotswap_target / browse_mode without leaving selection on another track."""
+        if not self._is_hotswap_active(browser):
+            return True
+        if self.application is None:
+            return False
+        app_view = getattr(self.application(), "view", None)
+        toggle = getattr(app_view, "toggle_browse", None)
+        if not callable(toggle):
+            return False
+        target = getattr(browser, "hotswap_target", None)
+        try:
+            toggle()
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        if not self._is_hotswap_active(browser):
+            return True
+        # Hot-Swap can belong to a device on another track (e.g. Track A while empty Track B is selected).
+        # Temporarily focus the hot-swap target to exit Hot-Swap, then restore `track`.
+        owner = self._owner_track(target, song) if target is not None else None
+        if owner is not None:
+            try:
+                song.view.selected_track = owner
+                select_dev = getattr(song.view, "select_device", None)
+                if callable(select_dev):
+                    try:
+                        select_dev(target)
+                    except (AttributeError, RuntimeError, TypeError):
+                        pass
+                toggle()
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+            finally:
+                try:
+                    song.view.selected_track = track
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+        return not self._is_hotswap_active(browser)
+
+    def _focus_track_for_load(self, song, track):
+        """Re-assert track, slot, and Device Chain focus so Live's load_item lands on `track`."""
+        try:
+            song.view.selected_track = track
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        try:
+            scenes = list(getattr(song, "scenes", ()) or ())
+            scene = getattr(song.view, "selected_scene", None)
+            slots = getattr(track, "clip_slots", ()) or ()
+            if scene in scenes:
+                scene_idx = scenes.index(scene)
+                if scene_idx < len(slots):
+                    song.view.highlighted_clip_slot = slots[scene_idx]
+        except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+            pass
+        if self.application is not None:
+            app_view = getattr(self.application(), "view", None)
+            for method in ("show_view", "focus_view"):
+                fn = getattr(app_view, method, None)
+                if callable(fn):
+                    try:
+                        fn("Detail/DeviceChain")
+                    except (AttributeError, RuntimeError, TypeError):
+                        pass
+
+    def _is_midi_only_category(self, browser):
+        """True when browsing Live's Sounds, Drums, Instruments or MIDI Effects categories."""
+        if not self.stack:
+            return False
+        root = self.stack[0][0]
+        root_uri = str(getattr(root, "uri", "") or "")
+        for name in ("sounds", "drums", "instruments", "midi_effects"):
+            cat = getattr(browser, name, None)
+            if cat is None:
+                continue
+            if root is cat or (root_uri and root_uri == str(getattr(cat, "uri", "") or "")):
+                return True
+        return False
+
+    @staticmethod
+    def _other_track_devices(song, track):
+        out = []
+        for other in getattr(song, "tracks", ()) or ():
+            if other == track:
+                continue
+            try:
+                out.append((other, tuple(getattr(other, "devices", ()) or ())))
+            except (AttributeError, RuntimeError, TypeError):
+                continue
+        return out
+
+    @staticmethod
+    def _misdirected_track(snapshots):
+        for other, before in snapshots:
+            try:
+                if tuple(getattr(other, "devices", ()) or ()) != before:
+                    return other
+            except (AttributeError, RuntimeError, TypeError):
+                continue
+        return None
+
+    def _view_diag(self, browser, song):
+        app_view = getattr(self.application(), "view", None) if self.application is not None else None
+        is_vis = getattr(app_view, "is_view_visible", None)
+        dc = is_vis("Detail/DeviceChain") if callable(is_vis) else "?"
+        cl = is_vis("Detail/Clip") if callable(is_vis) else "?"
+        bm = getattr(app_view, "browse_mode", "?") if app_view is not None else "?"
+        hs = getattr(browser, "hotswap_target", None)
+        hs_name = getattr(hs, "name", type(hs).__name__) if hs is not None else None
+        sel = getattr(getattr(song, "view", None), "selected_track", None)
+        return "sel=%r hs=%r bm=%r devChain=%r clipView=%r" % (getattr(sel, "name", None), hs_name, bm, dc, cl)
+
+    def _finish_preset_load(self, song, item, track, *, replace_pigments=False, source="browser"):
+        browser = self.provider()
+        track_name = str(getattr(track, "name", "") or "")
+        short_track = track_name[:20]
+        if getattr(song.view, "selected_track", None) != track:
+            self._log("cancel %s: selected_track moved away from %r (%s)" % (source, track_name, self._view_diag(browser, song)))
+            self._emit_notice("Track changed · load cancelled")
+            return False
+        if not self._exit_hotswap(browser, song, track):
+            self._log("abort %s: hotswap still active (%s)" % (source, self._view_diag(browser, song)))
+            self._emit_notice("Exit Hot-Swap in Live (Esc) before loading")
+            return False
+        self._focus_track_for_load(song, track)
+        track_devices = list(getattr(track, "devices", ()) or ())
+        before = tuple(track_devices)
+        other_before = self._other_track_devices(song, track)
+        existing_idx = None
+        if replace_pigments:
+            for idx, dev in enumerate(track_devices):
+                dname = str(getattr(dev, "name", "") or "").lower()
+                if "pigments" in dname or (getattr(dev, "can_have_chains", False) and any(
+                    "pigments" in str(getattr(c, "name", "") or "").lower()
+                    for chain in (getattr(dev, "chains", ()) or ())
+                    for c in (getattr(chain, "devices", ()) or ())
+                )):
+                    existing_idx = idx
+                    break
+        begin_undo = getattr(song, "begin_undo_step", None)
+        end_undo = getattr(song, "end_undo_step", None)
+        undo_started = False
+        if existing_idx is not None and callable(begin_undo) and callable(end_undo):
+            begin_undo()
+            undo_started = True
+        try:
+            if existing_idx is not None and hasattr(track, "delete_device"):
+                try:
+                    track.delete_device(existing_idx)
+                except (AttributeError, IndexError, RuntimeError, TypeError):
+                    pass
+            browser.load_item(item)
+        finally:
+            if undo_started:
+                end_undo()
+        after = tuple(getattr(track, "devices", ()) or ())
+        misdirected = self._misdirected_track(other_before)
+        self._log("exec %s item=%r target=%r devLen=%d->%d misdirected=%r (%s)" % (
+            source, getattr(item, "name", ""), track_name, len(before), len(after),
+            getattr(misdirected, "name", None), self._view_diag(browser, song)))
+        if misdirected is not None:
+            other_name = str(getattr(misdirected, "name", "") or "another track")[:16]
+            self._emit_notice("Live loaded onto %s instead of %s" % (other_name, short_track or "selected track"))
+            return False
+        if not replace_pigments and after == before:
+            self._emit_notice("Load sent. Check %s in Live." % (short_track or "the track"))
+            return True
+        preset_name = str(item.name)[:24]
+        self._emit_notice(("Loaded %s → %s" % (preset_name, short_track)) if short_track else ("Loaded " + preset_name))
+        return True
+
+    def _begin_preset_load(self, song, item, track, *, replace_pigments=False, source="browser"):
+        browser = self.provider()
+        self.pending_load = None
+        self._log("begin %s item=%r target=%r (%s)" % (
+            source, getattr(item, "name", ""), getattr(track, "name", ""), self._view_diag(browser, song)))
+        if not self._exit_hotswap(browser, song, track):
+            self.status = "Exit Hot-Swap in Live (Esc) before loading"
+            return False
+        self._focus_track_for_load(song, track)
+        if self.defer_loads and self.application is not None:
+            self.pending_load = dict(
+                ready_at=time.monotonic() + self.LOAD_SETTLE_SECONDS,
+                item=item,
+                track=track,
+                replace_pigments=replace_pigments,
+                source=source,
+            )
+            short_track = str(getattr(track, "name", "") or "")[:20]
+            preset_name = str(item.name)[:24]
+            self.status = ("Loading %s → %s…" % (preset_name, short_track)) if short_track else ("Loading " + preset_name + "…")
+            return True
+        return self._finish_preset_load(song, item, track, replace_pigments=replace_pigments, source=source)
+
+    def tick_pending_load(self, song):
+        """Complete a deferred focus->load once Live's GUI loop has settled focus onto the target track."""
+        pending = self.pending_load
+        if pending is None or time.monotonic() < pending["ready_at"]:
+            return False
+        self.pending_load = None
+        try:
+            self._finish_preset_load(song, pending["item"], pending["track"],
+                                     replace_pigments=pending["replace_pigments"],
+                                     source=pending["source"])
+        except (AttributeError, IndexError, RuntimeError, TypeError, ValueError) as err:
+            self._log("deferred load error: %r" % err)
+            self._emit_notice("Couldn't load the preset")
+        return True
+
+    def load_user_library_path(self, rel_parts, song, target_track=None):
         """Walk browser.user_library by relative path segments and load the target .adg/.adv preset."""
         self.status = ""
         if self.provider is None or not rel_parts:
             return False
         track = song.view.selected_track
+        track_name = str(getattr(track, "name", "") or "")
+        if target_track and track_name != target_track:
+            self.status = "Track changed · load cancelled"
+            return False
         if not getattr(track, "has_midi_input", False) or getattr(track, "is_frozen", False):
             self.status = "Select an unfrozen MIDI track"
             return False
@@ -117,59 +381,7 @@ class Places:
         if not getattr(node, "is_loadable", False):
             return False
         self.stop()
-        # browser.hotswap_target is read-only in Live: if Hot-Swap is stuck on another track/device,
-        # exit Hot-Swap cleanly via toggle_browse() instead of silently overwriting the wrong track.
-        if getattr(browser, "hotswap_target", None) is not None:
-            if self.application is not None:
-                try:
-                    self.application().view.toggle_browse()
-                except (AttributeError, RuntimeError, TypeError):
-                    pass
-            if getattr(browser, "hotswap_target", None) is not None:
-                self.status = "Exit Hot-Swap in Live (Esc) before loading"
-                return False
-        # Re-assert track and device-chain focus so Live loads onto the selected track.
-        try:
-            song.view.selected_track = track
-        except (AttributeError, RuntimeError, TypeError):
-            pass
-        if self.application is not None:
-            try:
-                self.application().view.focus_view("Detail/DeviceChain")
-            except (AttributeError, RuntimeError, TypeError):
-                pass
-        # If the selected track already has a Pigments Rack/device, replace it cleanly in one undo step.
-        track_devices = list(getattr(track, "devices", ()) or ())
-        existing_idx = None
-        for idx, dev in enumerate(track_devices):
-            dname = str(getattr(dev, "name", "") or "").lower()
-            if "pigments" in dname or (getattr(dev, "can_have_chains", False) and any(
-                "pigments" in str(getattr(c, "name", "") or "").lower()
-                for chain in (getattr(dev, "chains", ()) or ())
-                for c in (getattr(chain, "devices", ()) or ())
-            )):
-                existing_idx = idx
-                break
-        begin_undo = getattr(song, "begin_undo_step", None)
-        end_undo = getattr(song, "end_undo_step", None)
-        undo_started = False
-        if existing_idx is not None and callable(begin_undo) and callable(end_undo):
-            begin_undo()
-            undo_started = True
-        try:
-            if existing_idx is not None and hasattr(track, "delete_device"):
-                try:
-                    track.delete_device(existing_idx)
-                except (AttributeError, IndexError, RuntimeError, TypeError):
-                    pass
-            browser.load_item(node)
-        finally:
-            if undo_started:
-                end_undo()
-        track_name = str(getattr(track, "name", "") or "")[:20]
-        preset_name = str(node.name)[:24]
-        self.status = ("Loaded %s → %s" % (preset_name, track_name)) if track_name else ("Loaded " + preset_name)
-        return True
+        return self._begin_preset_load(song, node, track, replace_pigments=True, source="pigments")
 
     def browse(self):
         if self.iterator is None:
@@ -230,9 +442,13 @@ class Places:
         sample = path and path.suffix.lower() in (".wav", ".wave", ".aiff", ".aif")
         audio_target = bool(sample and slot is not None and track.has_audio_input and slot in track.clip_slots and
                             not slot.has_clip and not track.is_frozen)
+        browser = self.provider()
         loadable = bool(item and not item.is_folder and getattr(item, "is_loadable", False) and not sample)
-        hotswap = getattr(self.provider(), "hotswap_target", None) is not None
-        preset_target = bool(loadable and not track.is_frozen and not hotswap)
+        hotswap = self._is_hotswap_active(browser)
+        hotswap_blocked = hotswap and self.application is None
+        midi_only = self._is_midi_only_category(browser)
+        midi_blocked = midi_only and not getattr(track, "has_midi_input", False)
+        preset_target = bool(loadable and not track.is_frozen and not hotswap_blocked and not midi_blocked)
         self.target = "audio" if audio_target else "preset" if preset_target else None
         pages.bind(("Browser", str(item.uri) if item else "", track, slot, device, self.target))
         if audition and self.due is not None and time.monotonic() >= self.due:
@@ -240,7 +456,7 @@ class Places:
             # Devices and category roots have nothing to audition; presets and samples do.
             if item and not item.is_folder and getattr(item, "is_loadable", False) and not getattr(item, "is_device", False):
                 try:
-                    self.provider().preview_item(item)
+                    browser.preview_item(item)
                     self.previewing = True
                     self.status = "Preview requested"
                 except (RuntimeError, AttributeError, TypeError):
@@ -259,7 +475,9 @@ class Places:
             load = "Push the 4-D encoder or press Open to browse"
         elif loadable and track.is_frozen:
             load = "Unfreeze %s to load" % str(track.name)[:24]
-        elif loadable and hotswap:
+        elif loadable and midi_blocked:
+            load = "Select a MIDI track to load this"
+        elif loadable and hotswap_blocked:
             load = "Exit Hot-Swap in Live (Esc) to load"
         elif item is None:
             load = ""
@@ -282,8 +500,8 @@ class Places:
         item = self.browse()
         if (action == "page.axis" and cmd.get("tilt") is True and cmd.get("axis") == "horizontal" and
                 type(delta) is int and delta):
-            # 4-D encoder tilts (not turns): left climbs to the parent folder, right acts like pushing it.
-            action = "page.bank" if delta < 0 else "page.push"
+            # 4-D encoder tilts (not turns): left climbs to the parent folder, right opens folders only.
+            action = "page.bank"
         if action == "page.axis" and type(delta) is int:
             self.index = max(0, min(len(self.entries) + 7, self.index + delta))
             self.browse()
@@ -302,10 +520,7 @@ class Places:
             self.stop()
             self.status = "Preview stopped"
             return True
-        elif action == "page.push" and item:
-            self.selection_changed()
-            return True
-        elif action == "page.soft" and i == 7 and item and self.target:
+        elif (action == "page.soft" and i == 7 or action == "page.push") and item and self.target:
             self.stop()
             slot = song.view.highlighted_clip_slot
             if self.target == "audio":
@@ -317,14 +532,13 @@ class Places:
                 if not slot.has_clip:
                     self.status = "Load unconfirmed"
                     return False
-            else:
-                track = song.view.selected_track
-                before = tuple(track.devices)
-                self.provider().load_item(item)
-                if tuple(track.devices) == before:
-                    self.status = "Load sent. Check the track in Live."
-                    return True
-            self.status = "Loaded " + str(item.name)[:32]
+                self.status = "Loaded " + str(item.name)[:32]
+                return True
+            track = song.view.selected_track
+            source = "push" if action == "page.push" else "d8"
+            return self._begin_preset_load(song, item, track, replace_pigments=False, source=source)
+        elif action == "page.push" and item:
+            self.selection_changed()
             return True
         else:
             return False

@@ -329,4 +329,52 @@ final class QuickFixTests: XCTestCase {
         XCTAssertEqual(led(.d7), 63)
         XCTAssertEqual(led(.d8), 28)
     }
+
+    func testPatternReleaseInArrangementNeverShiftsAndHeldEventsDoesNotQuantize() {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "s1"
+        host.arranger = true
+        var sent = [String]()
+        host.controls.onCommand = { action, _ in sent.append(action) }
+        var now: UInt64 = 1_000_000_000
+        host.controls.clock = { now }
+
+        // Quick tap of PATTERN in Arrangement View must NOT send clip.create or loop.shift.
+        _ = host.controls.button(.pattern, down: true)
+        now += 50_000_000
+        _ = host.controls.button(.pattern, down: false)
+        XCTAssertFalse(host.controls.patternHeld)
+        XCTAssertEqual(sent, [])
+
+        // Quick tap of PATTERN in Session View DOES send clip.create; long hold does NOT.
+        host.arranger = false
+        _ = host.controls.button(.pattern, down: true)
+        now += PageControls.menuTapThresholdNS + 50_000_000
+        _ = host.controls.button(.pattern, down: false)
+        XCTAssertEqual(sent, [])
+        _ = host.controls.button(.pattern, down: true)
+        now += 50_000_000
+        _ = host.controls.button(.pattern, down: false)
+        XCTAssertEqual(sent, ["clip.create"])
+
+        // Holding EVENTS past tap threshold (just inspecting the menu) must NOT trigger quantize,
+        // while a quick tap DOES.
+        sent.removeAll()
+        _ = host.controls.button(.events, down: true)
+        now += PageControls.menuTapThresholdNS + 50_000_000
+        _ = host.controls.button(.events, down: false)
+        XCTAssertFalse(host.controls.eventsHeld)
+        XCTAssertEqual(sent, [])
+        _ = host.controls.button(.events, down: true)
+        now += 50_000_000
+        _ = host.controls.button(.events, down: false)
+        XCTAssertEqual(sent, ["clip.quantize"])
+
+        // Pigments retry result keeps result.message instead of discarding the target track name.
+        host.handleResult(CommandResult(action: "browser.load_file", ok: true, message: "Loaded Pad → Track B",
+                                        retry: false, fields: ["attempt": 2]))
+        XCTAssertEqual(host.toast, "Loaded Pad → Track B")
+        XCTAssertEqual(host.pigments.status, "Loaded Pad → Track B")
+    }
 }

@@ -55,12 +55,11 @@ def next_section(song, bars):
 
 
 def record(song, bars, overdub):
-    """REC in Arrangement: arm the loop brace, layer passes with MIDI overdub, record."""
-    if song.record_mode:
+    """REC in Arrangement: record with the existing loop brace (or linearly if loop is off), layering if overdub is on."""
+    _ = bars
+    if song.record_mode and song.is_playing:
         song.record_mode = False
         return True, "Recording off · still playing"
-    if bars:
-        set_brace(song, bars)
     if hasattr(song, "arrangement_overdub"):
         song.arrangement_overdub = bool(overdub)
     if not song.is_playing:
@@ -106,15 +105,21 @@ def clip_at(song, track):
 
 
 def edit_clip(song, track):
-    """EVENTS and DUPLICATE: the clip in Detail View, else the one under the playhead where the pads play."""
+    """EVENTS and DUPLICATE: the clip in Detail View if it belongs to the active track, else under the playhead."""
+    selected = getattr(song.view, "selected_track", None)
+    active = tuple(t for t in (track, selected) if t is not None)
     clip = getattr(song.view, "detail_clip", None)
     if clip is not None:
         try:
             _ = clip.name
-            return clip
+            owner = getattr(clip, "canonical_parent", None)
+            if owner is not None and not hasattr(owner, "arrangement_clips") and not hasattr(owner, "devices"):
+                owner = getattr(owner, "canonical_parent", None)
+            if owner is None or not active or owner in active:
+                return clip
         except LIVE_ERRORS:
             pass
-    return clip_at(song, track) or clip_at(song, song.view.selected_track)
+    return clip_at(song, track) or clip_at(song, selected)
 
 
 def duplicate(song, clip):
@@ -143,10 +148,10 @@ def to_bar_one(song, bars=2):
 
 
 def at_playhead(song, bars=2):
-    """Move the loop brace start to the bar the playhead is currently in."""
+    """Move the loop brace start to the bar the playhead is currently in, keeping the current loop length."""
     bar = bar_length(song)
     start = max(0.0, (float(song.current_song_time) // bar) * bar)
-    if not song.loop or float(getattr(song, "loop_length", 0.0) or 0.0) < bar:
+    if float(getattr(song, "loop_length", 0.0) or 0.0) < bar:
         song.loop_length = (bars or 2) * bar
     song.loop_start = start
     song.loop = True

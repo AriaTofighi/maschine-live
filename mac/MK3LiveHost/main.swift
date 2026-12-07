@@ -105,6 +105,7 @@ final class Host: NSObject, NSApplicationDelegate {
     /// Macro names of the Pigments preset last loaded from the MK3, keyed by track name, for the knob labels.
     var pigmentsMacros = [String: [String]]()
     private var pigmentsLoadToken = 0
+    private var lastLoadNoticeID = 0
     var canMakePlayable = false
     var looper = LoopSettings()
     var sound: ControlPage?
@@ -172,6 +173,12 @@ final class Host: NSObject, NSApplicationDelegate {
         if result.retry, result.action == "browser.load_file" {
             let token = result.fields["loadToken"] as? Int
             if let token, token != pigmentsLoadToken { return }
+            let targetTrack = result.fields["targetTrack"] as? String
+            if let targetTrack, !targetTrack.isEmpty, selectedTrack != targetTrack {
+                pigments.status = "Track changed · load cancelled"
+                showToast(pigments.status)
+                return
+            }
             let attempt = (result.fields["attempt"] as? Int ?? 0) + 1
             if attempt <= 8, let parts = result.fields["parts"] as? [String] {
                 if attempt == 1, let message = result.message { showToast(message, seconds: 3.5) }
@@ -179,8 +186,14 @@ final class Host: NSObject, NSApplicationDelegate {
                 let expectedToken = token ?? pigmentsLoadToken
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                     guard let self, self.session == expectedSession, self.pigmentsLoadToken == expectedToken else { return }
-                    self.bridge?.command("browser.load_file", session: self.session,
-                                        fields: ["parts": parts, "attempt": attempt, "loadToken": expectedToken])
+                    if let targetTrack, !targetTrack.isEmpty, self.selectedTrack != targetTrack {
+                        self.pigments.status = "Track changed · load cancelled"
+                        self.showToast(self.pigments.status)
+                        return
+                    }
+                    var fields: [String: Any] = ["parts": parts, "attempt": attempt, "loadToken": expectedToken]
+                    if let targetTrack, !targetTrack.isEmpty { fields["targetTrack"] = targetTrack }
+                    self.bridge?.command("browser.load_file", session: self.session, fields: fields)
                 }
                 return
             }
@@ -188,8 +201,10 @@ final class Host: NSObject, NSApplicationDelegate {
             showToast(pigments.status)
             return
         }
-        if result.action == "browser.load_file", result.ok, result.fields["attempt"] != nil {
-            showToast("Loaded")
+        if result.action == "browser.load_file" {
+            let status = result.message ?? (result.ok ? "Loaded" : "Couldn’t load preset")
+            pigments.status = status
+            showToast(status)
             return
         }
         if let message = result.message, !message.isEmpty { showToast(message) }
@@ -268,6 +283,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.session = id
                 self.livePlaying = false
                 self.selectedTrack = ""
+                self.lastLoadNoticeID = 0
                 self.selectedColor = 0
                 self.tracks = []
                 self.activePadMode = "Drum"
@@ -657,6 +673,11 @@ final class Host: NSObject, NSApplicationDelegate {
         self.clipView = state.clipView
         self.take = state.take
         self.sound = state.sound
+        if let notice = state.loadNotice, notice.id != lastLoadNoticeID {
+            lastLoadNoticeID = notice.id
+            if controls.pigmentsBrowserActive { pigments.status = notice.text }
+            showToast(notice.text)
+        }
         controls.receiveSound(state.sound)
         decoupledPadNotes = state.padNotes
         decoupledPadChords = state.padChords
@@ -1106,16 +1127,22 @@ final class Host: NSObject, NSApplicationDelegate {
         updateLiveFaces()
         pigments.ensureExportedADG(for: preset, libraryRoot: abletonUserLibraryURL, templateADG: template) { [weak self] parts in
             guard let self, self.pigmentsLoadToken == loadToken, self.session == expectedSession else { return }
+            guard targetTrack.isEmpty || self.selectedTrack == targetTrack else {
+                self.pigments.status = "Track changed · load cancelled"
+                self.updateLiveFaces()
+                return
+            }
             guard let parts else {
                 self.pigments.status = "Export failed"
                 self.updateLiveFaces()
                 return
             }
-            self.bridge?.command("browser.load_file", session: self.session,
-                                 fields: ["parts": parts, "loadToken": loadToken])
+            var fields: [String: Any] = ["parts": parts, "loadToken": loadToken]
+            if !targetTrack.isEmpty { fields["targetTrack"] = targetTrack }
+            self.bridge?.command("browser.load_file", session: self.session, fields: fields)
             self.pigments.markLoaded(preset)
             self.pigmentsMacros[targetTrack] = preset.macroNames
-            self.pigments.status = "Sent \(preset.name) to Live"
+            self.pigments.status = "Sent \(preset.name) → \(targetTrack)"
             self.updateLiveFaces()
         }
     }

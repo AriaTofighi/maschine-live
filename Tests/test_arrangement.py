@@ -40,14 +40,33 @@ class ArrangementTests(unittest.TestCase):
         self.assertEqual(arrangement.next_section(song, 2), (True, "Next section · bars 11–12"))
         self.assertEqual(song.current_song_time, 40.0)
 
-    def test_record_arms_brace_layers_and_plays(self):
-        song = Song(time=5.0)
-        ok, message = arrangement.record(song, 2, True)
+    def test_record_preserves_custom_loop_and_linear_mode(self):
+        # Custom 12-bar loop set with knobs must NOT snap back to rigid `bars=8` on REC!
+        song = Song(time=5.0, loop=True)
+        song.loop_start, song.loop_length = 0.0, 48.0  # 12 bars
+        ok, message = arrangement.record(song, 8, True)
         self.assertTrue(ok and song.record_mode and song.arrangement_overdub and song.is_playing)
-        self.assertEqual((song.loop_start, song.loop_length, song.current_song_time), (4.0, 8.0, 4.0))
-        self.assertEqual(message, "Recording bars 2–3 · layering")
-        self.assertEqual(arrangement.record(song, 2, True), (True, "Recording off · still playing"))
+        self.assertEqual((song.loop, song.loop_start, song.loop_length, song.current_song_time), (True, 0.0, 48.0, 0.0))
+        self.assertEqual(message, "Recording bars 1–12 · layering")
+        self.assertEqual(arrangement.record(song, 8, True), (True, "Recording off · still playing"))
         self.assertFalse(song.record_mode)
+
+        # When Loop is off, REC records linearly without turning Loop back on.
+        linear = Song(time=8.0, loop=False)
+        linear.loop_start, linear.loop_length = 0.0, 32.0
+        ok, message = arrangement.record(linear, 4, True)
+        self.assertTrue(ok and linear.record_mode and linear.is_playing)
+        self.assertFalse(linear.loop)
+        self.assertEqual((linear.loop_length, linear.current_song_time), (32.0, 8.0))
+        self.assertEqual(message, "Recording bar 3")
+
+        # Stopped with record_mode already armed still starts recording instead of saying "still playing".
+        armed_stopped = Song(time=4.0, loop=True, playing=False)
+        armed_stopped.record_mode = True
+        armed_stopped.loop_start, armed_stopped.loop_length = 4.0, 16.0
+        ok, message = arrangement.record(armed_stopped, 2, True)
+        self.assertTrue(ok and armed_stopped.record_mode and armed_stopped.is_playing)
+        self.assertEqual(armed_stopped.loop_length, 16.0)
 
     def test_take_wraps_inside_brace(self):
         song = Song(time=13.0, loop=True, playing=True)
@@ -55,6 +74,32 @@ class ArrangementTests(unittest.TestCase):
         self.assertEqual(arrangement.take(song), dict(state="recording", pos=1.0, length=8.0, bar=4.0))
         song.is_playing = False
         self.assertIsNone(arrangement.take(song), "stopped record-armed state shouldn't poll take progress")
+
+    def test_edit_clip_ignores_stale_detail_clip_from_other_track(self):
+        track_a = Obj(arrangement_clips=[])
+        track_b = Obj(arrangement_clips=[])
+        clip_a = Clip("Track A Clip", 0.0, 16.0, track_a)
+        clip_b = Clip("Track B Clip", 0.0, 16.0, track_b)
+        track_a.arrangement_clips = [clip_a]
+        song = Song(time=4.0)
+        song.view.detail_clip = clip_a
+        song.view.selected_track = track_b
+        # Track B has no clip yet: stale detail_clip from Track A must NOT be returned!
+        self.assertIsNone(arrangement.edit_clip(song, track_b))
+        # Once Track B has a clip under the playhead, return Track B's clip.
+        track_b.arrangement_clips = [clip_b]
+        self.assertIs(arrangement.edit_clip(song, track_b), clip_b)
+        # On Track A, detail_clip is returned as expected.
+        song.view.selected_track = track_a
+        self.assertIs(arrangement.edit_clip(song, track_a), clip_a)
+
+    def test_at_playhead_keeps_custom_loop_length_when_loop_was_off(self):
+        song = Song(time=17.0, loop=False)
+        song.loop_length = 48.0  # 12 bars
+        ok, msg = arrangement.at_playhead(song, bars=4)
+        self.assertTrue(ok and song.loop)
+        self.assertEqual((song.loop_start, song.loop_length), (16.0, 48.0))
+        self.assertEqual(msg, "Loop at playhead · bars 5–16")
 
     def test_edit_clip_and_duplicate(self):
         copies = []

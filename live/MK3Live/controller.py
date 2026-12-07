@@ -40,8 +40,8 @@ PAD_PAGES = ("Drum", "Keys", "Chords")
 
 
 class Transport:
-    def __init__(self, highlight=None, browser=None, library_config=None, application=None):
-        self.pages = Pages(highlight, browser, library_config, application)
+    def __init__(self, highlight=None, browser=None, library_config=None, application=None, log=None, defer_loads=False):
+        self.pages = Pages(highlight, browser, library_config, application, log=log, defer_loads=defer_loads)
         self.application = application
         self.session = None
         self.timing = ""
@@ -91,6 +91,8 @@ class Transport:
             self.listeners.structure()
             self.drums = None
             self.pages.close()
+            self.pages.places.pending_load = None
+            self.pages.places.load_notice = None
             self.pages.sound.reset()
             self.pages.last_param = None
             self.pages.mode = "Drum"
@@ -207,6 +209,23 @@ class Transport:
             self.pages.mode = desired
             self.pages.generation += 1
 
+    def _show_device_chain_if_other_clip(self, song, target):
+        """Switch Live's Detail panel off another track's clip so track selection & browser loads target `target`."""
+        if self.application is None:
+            return
+        try:
+            detail = getattr(song.view, "detail_clip", None)
+            owner = getattr(detail, "canonical_parent", None)
+            if owner is not None and not hasattr(owner, "devices"):
+                owner = getattr(owner, "canonical_parent", None)
+            if detail is None or owner != target:
+                app_view = getattr(self.application(), "view", None)
+                show = getattr(app_view, "show_view", None)
+                if callable(show):
+                    show("Detail/DeviceChain")
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+
     def _select_track_index(self, song, index, auto_arm=False):
         tracks = self._visible_tracks(song)
         pos = self.track_offset + index
@@ -216,8 +235,20 @@ class Transport:
         self._remember_pad_mode(previous, self.pages.pad_mode)
         target = tracks[pos]
         song.view.selected_track = target
+        try:
+            scenes = list(getattr(song, "scenes", ()) or ())
+            scene = getattr(song.view, "selected_scene", None)
+            slots = getattr(target, "clip_slots", ()) or ()
+            if scene in scenes:
+                scene_idx = scenes.index(scene)
+                if scene_idx < len(slots):
+                    song.view.highlighted_clip_slot = slots[scene_idx]
+        except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+            pass
+        self._show_device_chain_if_other_clip(song, target)
         if auto_arm and getattr(target, "can_be_armed", False) and getattr(target, "has_midi_input", False):
-            for other in tracks:
+            all_tracks = list(getattr(song, "tracks", None) or tracks)
+            for other in all_tracks:
                 if getattr(other, "can_be_armed", False) and getattr(other, "has_midi_input", False):
                     try:
                         other.arm = (other == target)
@@ -368,8 +399,13 @@ class Transport:
         if isinstance(action, str) and action.startswith("page."):
             if action == "page.mode" and cmd.get("mode") == "Arrange" and self.application:
                 self.application().view.show_view("Arranger")
+            elif action == "page.mode" and cmd.get("mode") == "Browser":
+                self._show_device_chain_if_other_clip(song, song.view.selected_track)
             self.pages.looper_bars = self.looper.bars
             ok = self.pages.apply(cmd, song)
+            if self.pages.mode == "Browser" and (action == "page.soft" and cmd.get("index") == 7 or action == "page.push"):
+                if self.pages.places.status:
+                    self.message = self.pages.places.status
             if ok and self.pages.mode == "Arrange" and action == "page.soft" and cmd.get("index") in (0, 1, 2, 3):
                 self.looper.bars = self.pages.looper_bars
             if ok and action in ("page.mode", "page.padMode"):
@@ -562,8 +598,7 @@ class Transport:
                 ok, self.message = self.looper.quantize(clip, cmd.get("amount"))
             return ok
         if action == "clip.create" and self._arranger():
-            ok, self.message = arrangement.next_section(song, self.looper.bars)
-            return ok
+            return False
         if action == "clip.create":
             slot = getattr(song.view, "highlighted_clip_slot", None)
             track = song.view.selected_track
@@ -595,7 +630,10 @@ class Transport:
             if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
                 return False
             places = self.pages.places
-            ok = places.load_user_library_path(parts, song)
+            target_track = cmd.get("targetTrack")
+            if target_track is not None and not isinstance(target_track, str):
+                target_track = None
+            ok = places.load_user_library_path(parts, song, target_track=target_track)
             if ok:
                 self.message = places.status or None
             else:
@@ -742,11 +780,15 @@ class Transport:
             self.reconcile_at = now + 1
         if self.looper.tick(song):
             changed = True
+        if self.pages.places.tick_pending_load(song):
+            changed = True
+            self.listeners.structure()
         if self.looper.pending is not None or self.next_take:
             # Refresh take progress a few times a second while recording or overdubbing.
             if now >= self.next_take:
                 changed = True
         due = (mode == "Browser" and self.pages.places.due is not None and now >= self.pages.places.due or
+               self.pages.places.pending_load is not None and now >= self.pages.places.pending_load["ready_at"] or
                mode == "Step" and self.pages.steps.clip is not None and self.pages.steps.anchor
                and self.pages.steps.anchor[1]["running"] and now >= self.pages.steps.next_anchor or
                timeline_due)
@@ -851,6 +893,7 @@ class Transport:
             take=take,
             arranger=self.pages.arranger,
             clock=self._song_clock(song),
+            loadNotice=self.pages.places.load_notice,
         )
         # Keep pad note/chord maps live when screens show Device/Mixer/Channel/Browser while pads are in Keys/Chords!
         if pad_mode == "Keys" and mode != "Keys":

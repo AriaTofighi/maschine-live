@@ -35,12 +35,20 @@ class Steps:
         self.next_anchor = 0
 
     def read(self, pages, song):
+        arranger = bool(getattr(pages, "arranger", False))
         slot = song.view.highlighted_clip_slot
         track = song.view.selected_track
-        eligible = track.has_midi_input and not track.is_frozen and slot in track.clip_slots
-        clip = slot.clip if eligible and slot and slot.has_clip else None
-        if clip and not (clip.is_midi_clip and clip.looping):
-            clip = None
+        if arranger:
+            from . import arrangement
+            eligible = False
+            clip = arrangement.edit_clip(song, getattr(pages, "route_track", None))
+            if clip is not None and not getattr(clip, "is_midi_clip", False):
+                clip = None
+        else:
+            eligible = track.has_midi_input and not track.is_frozen and slot in track.clip_slots
+            clip = slot.clip if eligible and slot and slot.has_clip else None
+            if clip and not (clip.is_midi_clip and clip.looping):
+                clip = None
         try:
             same_clip = clip == self.clip
         except (RuntimeError, TypeError):
@@ -53,10 +61,15 @@ class Steps:
         width = self.durations[self.grid]
         cells = [[] for _ in range(16)]
         start = end = 0
+        clip_start = clip_end = 0.0
         if clip:
-            self.page = max(0, min(self.page, math.ceil((clip.loop_end - clip.loop_start) / (16 * width)) - 1))
-            start = clip.loop_start + self.page * 16 * width
-            end = min(start + 16 * width, clip.loop_end)
+            looping = bool(getattr(clip, "looping", True))
+            clip_start = float(getattr(clip, "loop_start", 0.0) or 0.0) if looping else 0.0
+            clip_end = float(getattr(clip, "loop_end", 0.0) or 0.0) if looping else float(getattr(clip, "length", 0.0) or 0.0)
+            span = max(width, clip_end - clip_start)
+            self.page = max(0, min(self.page, math.ceil(span / (16 * width)) - 1))
+            start = clip_start + self.page * 16 * width
+            end = min(start + 16 * width, clip_end)
             if end > start:
                 for note in clip.get_notes_extended(self.pitch, 1, start, end - start):
                     i = math.floor((note.start_time - start) / width + 1e-9)
@@ -67,17 +80,21 @@ class Steps:
         ids = tuple(tuple(n.note_id for n in cell) for cell in cells)
         if not any(self.note_id in cell for cell in ids):
             self.note_id = None
-        pages.bind(("Step", slot, clip, track, eligible, self.pitch, self.grid, start, end, ids, self.note_id))
-        return slot, eligible, cells, start, end
+        pages.bind(("Step", arranger, slot, clip, track, eligible, self.pitch, self.grid, start, end, ids, self.note_id))
+        return slot, eligible, cells, start, end, clip_start, clip_end
 
     def snapshot(self, pages, song):
-        slot, eligible, cells, start, end = self.read(pages, song)
+        slot, eligible, cells, start, end, clip_start, clip_end = self.read(pages, song)
         clip = self.clip
+        arranger = bool(getattr(pages, "arranger", False))
         create = eligible and slot is not None and not slot.has_clip
+        empty_footer = ("Record or select an Arrangement MIDI clip" if arranger
+                        else "Press New clip to start a pattern" if create
+                        else "Select a MIDI clip in Session View")
         state = dict(mode="Step", generation=pages.generation, title="Step",
                      softKeys=[0] if create else [],
                      softLabels=["New clip"] + [""] * 7 if create else [""] * 8,
-                     footer="Press New clip to start a pattern" if create else "Select a MIDI clip in Session View")
+                     footer=empty_footer)
         if not clip:
             return state
         width = self.durations[self.grid]
@@ -120,14 +137,14 @@ class Steps:
         hid = [(3 - i // 4) * 4 + i % 4 for i in range(16)]
         now = time.monotonic()
         running = bool(song.is_playing and clip.is_playing)
-        signature = (clip, running, float(song.tempo), start, clip.loop_start, clip.loop_end, width)
+        signature = (clip, running, float(song.tempo), start, clip_start, clip_end, width)
         try:
             same_anchor = self.anchor is not None and self.anchor[0] == signature
         except (RuntimeError, TypeError):
             same_anchor = False
         if now >= self.next_anchor or not same_anchor:
             self.anchor = (signature, dict(ns=time.monotonic_ns(), beat=float(clip.playing_position) if running else start,
-                                          tempo=float(song.tempo), start=float(clip.loop_start), end=float(clip.loop_end),
+                                          tempo=float(song.tempo), start=clip_start, end=clip_end,
                                           pageStart=float(start), width=width, running=running))
             self.next_anchor = now + 0.12
         bar_length = song.signature_numerator * 4 / song.signature_denominator
@@ -146,7 +163,7 @@ class Steps:
         return state
 
     def apply(self, pages, song, cmd):
-        slot, eligible, cells, start, end = self.read(pages, song)
+        slot, eligible, cells, start, end, _, _ = self.read(pages, song)
         if cmd.get("generation") != pages.generation:
             return False
         action, index, delta = cmd["action"], cmd.get("index"), cmd.get("delta", 0)

@@ -177,6 +177,80 @@ class StateTests(unittest.TestCase):
             control.pages.device_bank_list(device)
             self.assertEqual(resolve.call_count, 3)
 
+    def test_disconnect_clears_looper_and_sound_references(self):
+        control = Transport()
+        control.looper.pending = (Slot(), time.monotonic() + 10)
+        control.next_take = time.monotonic() + 1
+        control.route_track = midi_track("Drums")
+        control.can_make_playable = True
+        control.route_broken = True
+        control.pages.last_param = (Parameter(), time.monotonic())
+        control.pages.sound.last_param = (Parameter(), time.monotonic())
+        control.pages.sound.binding = ("Drum",)
+        control.disconnect()
+        self.assertIsNone(control.looper.pending)
+        self.assertEqual(control.next_take, 0.0)
+        self.assertIsNone(control.route_track)
+        self.assertFalse(control.can_make_playable)
+        self.assertFalse(control.route_broken)
+        self.assertIsNone(control.pages.last_param)
+        self.assertIsNone(control.pages.sound.last_param)
+        self.assertIsNone(control.pages.sound.binding)
+
+    def test_double_tap_stop_rewinds_and_new_midi_track_and_pad_mode_memory(self):
+        from MK3Live.drums import create_playable_midi_track
+        pad = Obj(note=36, name="Kick", chains=[])
+        rack = Obj(can_have_drum_pads=True, visible_drum_pads=[pad] * 16, can_have_chains=True, chains=[])
+        synth_dev = Obj(name="Pigments", can_have_drum_pads=False, can_have_chains=False)
+        drums = midi_track("Drums", "MK3 Performance", arm=True)
+        drums.devices = [rack]
+        synth = midi_track("Synth", "No Input", arm=False)
+        synth.devices = [synth_dev]
+        song = LiveSong([drums, synth], drums)
+        song.visible_tracks = song.tracks
+        song.is_playing = True
+        song.loop = True
+        song.loop_start = 8.0
+        song.current_song_time = 12.0
+
+        control = Transport()
+        # First STOP stops playback; second STOP rewinds to loop start; third STOP rewinds to bar 1.
+        self.assertTrue(control.apply(dict(action="transport.stop"), song))
+        self.assertFalse(song.is_playing)
+        self.assertEqual(song.current_song_time, 12.0)
+        self.assertTrue(control.apply(dict(action="transport.stop"), song))
+        self.assertEqual(song.current_song_time, 8.0)
+        self.assertIn("loop start", control.message)
+        self.assertTrue(control.apply(dict(action="transport.stop"), song))
+        self.assertEqual(song.current_song_time, 0.0)
+        self.assertIn("bar 1", control.message)
+
+        # Selecting Synth auto-switches Drum -> Keys and routes No Input -> MK3 Performance + Monitor Auto.
+        self.assertTrue(control.apply(dict(action="track.select", index=1, autoArm=True), song))
+        self.assertEqual(control.pages.mode, "Keys")
+        self.assertEqual(synth.input_routing_type.display_name, "MK3 Performance")
+        self.assertEqual(synth.current_monitoring_state, 1)
+        # Switch Synth to Chords, bounce back to Drums, then return to Synth -> remembers Chords!
+        self.assertTrue(control.apply(dict(action="page.mode", mode="Chords"), song))
+        self.assertTrue(control.apply(dict(action="track.select", index=0, autoArm=True), song))
+        self.assertEqual(control.pages.mode, "Drum")
+        self.assertTrue(control.apply(dict(action="track.select", index=1, autoArm=True), song))
+        self.assertEqual(control.pages.mode, "Chords")
+
+        # Create a new playable MIDI track right after Synth.
+        def creator(idx):
+            created = midi_track("MIDI 3")
+            song.tracks.insert(idx if idx >= 0 else len(song.tracks), created)
+            return created
+        song.create_midi_track = creator
+        ok, msg = create_playable_midi_track(song)
+        self.assertTrue(ok)
+        self.assertIn("MIDI 3", msg)
+        self.assertEqual(song.view.selected_track.name, "MIDI 3")
+        self.assertEqual(song.view.selected_track.input_routing_type.display_name, "MK3 Performance")
+        self.assertTrue(song.view.selected_track.arm)
+        self.assertFalse(synth.arm)
+
 
 if __name__ == "__main__":
     unittest.main()

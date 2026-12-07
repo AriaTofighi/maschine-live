@@ -3,6 +3,7 @@ import time
 import unittest
 from types import SimpleNamespace as Obj
 
+from unittest.mock import patch
 from virtual_live import Parameter
 from MK3Live.pages import Pages
 from MK3Live.sound import Sound
@@ -83,6 +84,18 @@ class SoundTests(unittest.TestCase):
         self.assertIs(pages.touched_param(), sound_param)
         sound_param.is_enabled = False
         self.assertIs(pages.touched_param(), page_param)
+
+    def test_sound_caches_banks_and_publishes_track(self):
+        with patch("MK3Live.sound.device_banks", return_value=[("Main", [self.simpler.parameters[1]])]) as resolve:
+            for _ in range(3):
+                state = self.sound.snapshot(self.song, "Drum", lambda p: "%.2f" % p.value)
+            self.assertEqual(resolve.call_count, 1)
+            self.assertEqual(state["track"], "Drums")
+            self.sound.reset()
+            self.assertIsNone(self.sound.binding)
+            self.assertIsNone(self.sound.last_param)
+            self.sound.snapshot(self.song, "Drum", lambda p: "%.2f" % p.value)
+            self.assertEqual(resolve.call_count, 2)
 
 
 if __name__ == "__main__":

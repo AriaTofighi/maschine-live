@@ -413,8 +413,8 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
     private var tooltipKey: String?
 
     /// Hovering a faceplate control says what it does in Live on this page; D1–D8 read the page's own labels.
-    func updateTooltips(page: String, softLabels: [String]) {
-        let key = page + "|" + softLabels.joined(separator: "|")
+    func updateTooltips(page: String, softLabels: [String], arranger: Bool = false) {
+        let key = "\(page)|\(arranger)|" + softLabels.joined(separator: "|")
         guard key != tooltipKey else { return }
         tooltipKey = key
         let soft: [MK3Button] = [.d1, .d2, .d3, .d4, .d5, .d6, .d7, .d8]
@@ -424,7 +424,7 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
             if case .button(let b) = control, let i = soft.firstIndex(of: b) {
                 tip = i < softLabels.count && !softLabels[i].isEmpty ? softLabels[i] : nil
             } else {
-                tip = ButtonGuide.tooltip(for: control, page: page)
+                tip = ButtonGuide.tooltip(for: control, page: page, arranger: arranger)
             }
             view.toolTip = tip.map { name + " — " + $0 } ?? name
         }

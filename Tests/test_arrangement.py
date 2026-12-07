@@ -50,9 +50,11 @@ class ArrangementTests(unittest.TestCase):
         self.assertFalse(song.record_mode)
 
     def test_take_wraps_inside_brace(self):
-        song = Song(time=13.0, loop=True)
+        song = Song(time=13.0, loop=True, playing=True)
         song.loop_start, song.loop_length, song.record_mode = 4.0, 8.0, True
         self.assertEqual(arrangement.take(song), dict(state="recording", pos=1.0, length=8.0, bar=4.0))
+        song.is_playing = False
+        self.assertIsNone(arrangement.take(song), "stopped record-armed state shouldn't poll take progress")
 
     def test_edit_clip_and_duplicate(self):
         copies = []
@@ -63,6 +65,78 @@ class ArrangementTests(unittest.TestCase):
         self.assertIs(arrangement.edit_clip(song, track), clip)
         self.assertEqual(arrangement.duplicate(song, clip), (True, "Copied Bass to bar 7"))
         self.assertEqual(copies, [("Bass", 24.0)])
+
+    def test_to_bar_one_at_playhead_shift_and_manual_edges(self):
+        song = Song(time=36.0, loop=True)
+        song.loop_start, song.loop_length = 32.0, 16.0  # bars 9-12
+        self.assertEqual(arrangement.to_bar_one(song), (True, "Loop at bar 1 · bars 1–4"))
+        self.assertEqual((song.loop_start, song.loop_length, song.current_song_time), (0.0, 16.0, 0.0))
+
+        song.current_song_time = 21.0  # bar 6
+        self.assertEqual(arrangement.at_playhead(song), (True, "Loop at playhead · bars 6–9"))
+        self.assertEqual((song.loop_start, song.loop_length), (20.0, 16.0))
+
+        self.assertEqual(arrangement.shift_section(song, -1), (True, "Previous section · bars 2–5"))
+        self.assertEqual(song.loop_start, 4.0)
+        self.assertEqual(arrangement.shift_section(song, -1), (True, "Previous section · bars 1–4"))
+        self.assertEqual(song.loop_start, 0.0)
+
+        # Slide whole brace forward by 2 bars, then shrink left edge by 1 bar (right edge stays at beat 24).
+        self.assertEqual(arrangement.move_brace(song, 2), (True, "Loop bars 3–6"))
+        self.assertEqual((song.loop_start, song.loop_length), (8.0, 16.0))
+        self.assertEqual(arrangement.move_start(song, 1), (True, "Loop start · bars 4–6"))
+        self.assertEqual((song.loop_start, song.loop_length), (12.0, 12.0))
+        # Extend right edge by 2 bars (left edge stays at beat 12).
+        self.assertEqual(arrangement.move_end(song, 2), (True, "Loop end · bars 4–8"))
+        self.assertEqual((song.loop_start, song.loop_length), (12.0, 20.0))
+        # Fine beat scrub on playhead.
+        song.current_song_time = 4.0
+        self.assertEqual(arrangement.scrub_playhead(song, 2, fine=True), (True, "Playhead · bar 2"))
+        self.assertEqual(song.current_song_time, 6.0)
+
+    def test_duplicate_section_and_delete_clip(self):
+        copies = []
+        deleted = []
+        t1 = Obj(arrangement_clips=[], duplicate_clip_to_arrangement=lambda c, t: copies.append(("t1", c.name, t)),
+                 delete_clip=lambda c: deleted.append(c.name))
+        t2 = Obj(arrangement_clips=[], duplicate_clip_to_arrangement=lambda c, t: copies.append(("t2", c.name, t)))
+        c1 = Clip("Drums", 0.0, 8.0, t1)
+        c2 = Clip("Bass", 4.0, 8.0, t2)
+        c_outside = Clip("Outro", 16.0, 24.0, t1)
+        t1.arrangement_clips = [c1, c_outside]
+        t2.arrangement_clips = [c2]
+        song = Song(time=2.0, loop=True)
+        song.tracks = [t1, t2]
+        song.loop_start, song.loop_length = 0.0, 8.0
+        ok, msg = arrangement.duplicate_section(song)
+        self.assertTrue(ok)
+        self.assertEqual(copies, [("t1", "Drums", 8.0), ("t2", "Bass", 12.0)])
+        self.assertEqual(song.loop_start, 8.0)
+        self.assertIn("2 clips", msg)
+
+        song.current_song_time = 2.0
+        ok, msg = arrangement.delete_clip(song, t1)
+        self.assertTrue(ok)
+        self.assertEqual(deleted, ["Drums"])
+        self.assertEqual(msg, "Deleted Drums")
+
+    def test_step_reads_arrangement_midi_clip(self):
+        from MK3Live.pages import Pages
+        note = Obj(note_id=1, pitch=36, start_time=0.0, duration=0.25, velocity=110, probability=1.0)
+        clip = Obj(name="Beat", is_arrangement_clip=True, is_midi_clip=True, looping=False,
+                   length=4.0, start_time=0.0, end_time=4.0, is_playing=False, playing_position=0.0,
+                   get_notes_extended=lambda p, s, st, sp: [note] if p == 36 else [])
+        t1 = Obj(name="Drums", arrangement_clips=[clip], has_midi_input=True, is_frozen=False, clip_slots=[])
+        song = Song(time=1.0, loop=True)
+        song.tempo = 120.0
+        song.view = Obj(detail_clip=clip, selected_track=t1, highlighted_clip_slot=None)
+        pages = Pages()
+        pages.mode = "Step"
+        pages.arranger = True
+        pages.route_track = t1
+        snap = pages.snapshot(song)
+        self.assertEqual(snap["mode"], "Step")
+        self.assertEqual(snap["lights"][12], "clip")  # step 0 is HID bottom-left (index 12)
 
 
 if __name__ == "__main__":

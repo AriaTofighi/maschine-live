@@ -41,13 +41,13 @@ Switch pages with the buttons on the MK3 or the page bar at the top of the windo
 | Page | MK3 button | What it does |
 | --- | --- | --- |
 | Drum | PAD MODE | Pads play the Drum Rack. Arrows change the Rack bank. Buttons 1–4 undo, redo, capture MIDI and quantize. Button 5 switches the knobs between the whole kit and the last pad you hit. Button 8 shows **Make playable** when the selected track isn't the one the pads play. |
-| Mixer | MIXER | Buttons 1–4 show Volume, Pan, Sends (press again for the next send) and Returns. Knobs adjust. Arrows move 8 tracks. |
+| Mixer | MIXER | Buttons 1–4 show Volume, Pan, Sends (press again for the next send) and Returns. Button 8 creates a new playable MIDI track. Knobs adjust. Arrows move 8 tracks. |
 | Device | PLUG-IN | Knobs edit the selected device. Hold SHIFT for fine moves. The 4-way knob picks a device and a bank, push it to enter a Rack. PLUG-IN again turns the device on or off. ERASE + PLUG-IN deletes it. |
-| Channel | CHANNEL | Knobs edit the selected track's volume, pan, sends and cue. Arrows pick the track. |
+| Channel | CHANNEL | Knobs edit the selected track's volume, pan, sends and cue. Arrows pick the track. SHIFT + CHANNEL creates a new playable MIDI track from any page. |
 | Session | SCENE | Pads launch a 4 × 4 block of clips. Top buttons launch scenes and stop tracks. Hold REC and press an empty slot to record. |
 | Keys | KEYBOARD | Pads play notes. Arrows change octave. The 4-way knob changes root and scale. Button 8 shows **Make playable** when needed. |
 | Chords | CHORDS | Pads play chords in Live's scale. Arrows change octave. NOTES strip mode strums. |
-| Step | STEP | Pads add or select steps in the selected MIDI clip. Knobs 1–4 set velocity, length, chance and swing. SELECT + pad sets pitch. ERASE + pad deletes. |
+| Step | STEP | Pads add or select steps in the active MIDI clip (Session or Arrangement). Knobs 1–4 set velocity, length, chance and swing. SELECT + pad sets pitch. ERASE + pad deletes. |
 | Browser | BROWSER | Browse Live's Sounds, Drums, Instruments, Audio Effects and MIDI Effects, your Places and your User Library with the 4-way knob. Button 8 loads the selection onto the selected track. Button 7 stops the preview. Press BROWSER again for Pigments presets: SHIFT + 5 stars a preset, SHIFT + 6 shows favorites, recent or all. After you load one, the knobs show its macro names. |
 
 On Drum, Keys and Chords the knobs edit the sound the pads play: the hit drum, the kit, or the instrument. Touch a knob to see the parameters. SHIFT + arrows changes the knob bank.
@@ -69,11 +69,14 @@ While Live shows Arrangement View, the same buttons build loops on the timeline.
 | Button | Arrangement View |
 | --- | --- |
 | REC | Sets the loop brace to the chosen length at the playhead, turns on MIDI Arrangement Overdub so each pass layers, and records. Press again to stop recording and keep playing. |
-| Hold PATTERN + 1–4 | Loop brace of 1, 2, 4 or 8 bars. Button 5 turns the loop off. Button 8 turns layering on or off. |
-| Tap PATTERN | Moves the loop brace to the next section, same length. |
+| Hold PATTERN | D1–D4: 1, 2, 4 or 8 bars · D5: jump loop & playhead to bar 1 · D6: loop on/off · D7: layer on/off · D8: move loop to playhead · **Knobs 1–4:** slide Position, move Start edge, move End edge, scrub Playhead (hold SHIFT for beats) · **◀ ▶:** shift previous/next section · **4D encoder:** slide brace. |
+| Tap PATTERN | Moves the loop brace to the next section, same length. SHIFT + tap moves to the previous section. |
+| STOP | Stops playback. Press STOP again while stopped to rewind to the loop start (or bar 1). |
 | RESTART | Plays from the loop start. |
 | EVENTS | Quantizes the clip in Detail View, or the clip under the playhead where the pads play. |
-| DUPLICATE | Copies that clip right after itself on the timeline. |
+| DUPLICATE | Copies that clip right after itself. **SHIFT + DUPLICATE** copies every track's clips inside the loop brace to the next section and advances the brace. |
+| ERASE + REC / DUPLICATE | Deletes the active Arrangement clip. |
+| SHIFT + CHANNEL | Creates a new playable MIDI track right after the selected track (also Mixer D8). |
 
 Session View keeps the clip-slot behaviour above. Press ARRANGER to switch views.
 

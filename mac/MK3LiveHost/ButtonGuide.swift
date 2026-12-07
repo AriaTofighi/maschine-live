@@ -62,14 +62,16 @@ enum ButtonGuide {
         Entry("REC", [.button(.rec)],
               ["Session": "Hold + empty pad: record into that slot",
                "*": "Record where the pads play. Again: finish, or overdub"], shift: "Capture MIDI"),
-        Entry("STOP", [.button(.stop)], ["*": "Stop playback"]),
+        Entry("STOP", [.button(.stop)], ["*": "Stop playback · again: rewind to loop start / bar 1"]),
         Entry("RESTART", [.button(.restart)], ["*": "Play from the start"], shift: "Loop on or off"),
         Entry("PATTERN", [.button(.pattern)], ["*": "Tap: new clip · Hold: record length"]),
         Entry("EVENTS", [.button(.events)], ["*": "Tap: quantize · Hold: grid and strength"], shift: "Quantize 50%"),
-        Entry("DUPLICATE", [.button(.duplicate)], ["*": "Double the clip"]),
+        Entry("DUPLICATE", [.button(.duplicate)], ["*": "Double the clip"], shift: "Arrangement: copy whole loop section"),
         Entry("ERASE", [.button(.erase)],
               ["Session": "Hold + pad: delete the clip",
-               "Step": "Hold + pad: delete the step", "Device": "Hold + PLUG-IN: delete the device", "*": "—"]),
+               "Step": "Hold + pad: delete the step",
+               "Device": "Hold + PLUG-IN: delete the device",
+               "*": "Hold + REC or DUPLICATE: delete active clip"]),
         Entry("TAP", [.button(.tap)], ["*": "Tap tempo"], shift: "Metronome on or off"),
         Entry("FOLLOW", [.button(.follow)], ["*": "Follow on or off"]),
         Entry("SELECT", [.button(.select)],
@@ -93,7 +95,8 @@ enum ButtonGuide {
         Entry("PAD MODE · KEYBOARD · CHORDS · STEP", [.button(.padMode), .button(.keyboard), .button(.chords), .button(.step)],
               ["*": "Pads: Drum, Keys, Chords or Step"]),
         Entry("MIXER · PLUG-IN · CHANNEL", [.button(.mixer), .button(.plugin), .button(.channelMidi)],
-              ["Device": "PLUG-IN again: device on or off", "*": "Screens: Mixer, Device or Channel"]),
+              ["Device": "PLUG-IN again: device on or off", "*": "Screens: Mixer, Device or Channel"],
+              shift: "CHANNEL: new playable MIDI track"),
         Entry("SCENE · BROWSER", [.button(.scene), .button(.browser)],
               ["Browser": "BROWSER again: Pigments presets", "*": "Session clips or the browser"]),
     ]
@@ -101,9 +104,9 @@ enum ButtonGuide {
     /// What changes while Live shows Arrangement View: the loop brace is the pattern.
     static let arrangement: [String: String] = [
         "REC": "Record in the loop brace, each pass layers. Again: stop",
-        "PATTERN": "Tap: next section · Hold: loop length",
+        "PATTERN": "Tap: next section (⇧ prev) · Hold: loop brace & Knobs 1–4",
         "EVENTS": "Tap: quantize the clip · Hold: grid and strength",
-        "DUPLICATE": "Copy the clip right after itself",
+        "DUPLICATE": "Copy clip after itself · ⇧ copy whole loop section",
         "RESTART": "Play from the loop start",
     ]
 
@@ -118,9 +121,10 @@ enum ButtonGuide {
     }
 
     /// Faceplate tooltip for a control on this page, or nil for D1–D8 and unlisted controls.
-    static func tooltip(for control: HardwareControl, page: String) -> String? {
+    static func tooltip(for control: HardwareControl, page: String, arranger: Bool = false) -> String? {
         guard let entry = entries.first(where: { $0.controls.contains(control) }),
-              let text = entry.text(on: page), text != "—" else { return nil }
+              let base = entry.text(on: page), base != "—" else { return nil }
+        let text = arranger && page != "Session" ? arrangement[entry.name] ?? base : base
         return entry.shift.map { text + "\nSHIFT: " + $0 } ?? text
     }
 }

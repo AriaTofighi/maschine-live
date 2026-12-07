@@ -99,8 +99,9 @@ final class Host: NSObject, NSApplicationDelegate {
     var deviceLocked = false
     var follow = false
     var arranger = false
-    /// Macro names of the Pigments preset last loaded from the MK3, by track, for the knob labels.
-    var pigmentsMacros: (track: String, names: [String])?
+    /// Macro names of the Pigments preset last loaded from the MK3, keyed by track name, for the knob labels.
+    var pigmentsMacros = [String: [String]]()
+    private var pigmentsLoadToken = 0
     var canMakePlayable = false
     var looper = LoopSettings()
     var sound: ControlPage?
@@ -166,13 +167,17 @@ final class Host: NSObject, NSApplicationDelegate {
     /// Live hasn't indexed a freshly exported preset yet: try again for about three seconds.
     func handleResult(_ result: CommandResult) {
         if result.retry, result.action == "browser.load_file" {
+            let token = result.fields["loadToken"] as? Int
+            if let token, token != pigmentsLoadToken { return }
             let attempt = (result.fields["attempt"] as? Int ?? 0) + 1
             if attempt <= 8, let parts = result.fields["parts"] as? [String] {
                 if attempt == 1, let message = result.message { showToast(message, seconds: 3.5) }
+                let expectedSession = session
+                let expectedToken = token ?? pigmentsLoadToken
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.session == expectedSession, self.pigmentsLoadToken == expectedToken else { return }
                     self.bridge?.command("browser.load_file", session: self.session,
-                                        fields: ["parts": parts, "attempt": attempt])
+                                        fields: ["parts": parts, "attempt": attempt, "loadToken": expectedToken])
                 }
                 return
             }
@@ -268,6 +273,21 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.sessionRecordOn = false
                 self.looping = false
                 self.deviceLocked = false
+                self.follow = false
+                self.arranger = false
+                self.canMakePlayable = false
+                self.looper = LoopSettings()
+                self.sound = nil
+                self.take = nil
+                self.pigmentsMacros.removeAll()
+                self.pigmentsLoadToken += 1
+                self.toastTimer?.invalidate()
+                self.toastTimer = nil
+                self.toast = nil
+                self.drumFocus?.cancel()
+                self.drumFocus = nil
+                self.shiftLegendTimer?.invalidate()
+                self.shiftLegendTimer = nil
                 self.decoupledPadNotes = nil
                 self.decoupledPadChords = nil
                 self.nextLayout = nil
@@ -470,11 +490,13 @@ final class Host: NSObject, NSApplicationDelegate {
         shiftLegendTimer = nil
         if shiftHeld {
             shiftUsed = false
-            shiftLegendTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
+            let timer = Timer(timeInterval: 0.25, repeats: false) { [weak self] _ in
                 guard let self, self.shiftHeld, !self.shiftUsed else { return }
                 self.controls.legend = ButtonGuide.legend(page: self.controls.page?.mode ?? "Drum", arranger: self.arranger)
                 self.updateLiveFaces()
             }
+            RunLoop.main.add(timer, forMode: .common)
+            shiftLegendTimer = timer
         } else {
             hideLegend()
         }
@@ -623,6 +645,7 @@ final class Host: NSObject, NSApplicationDelegate {
         if let l = state.looper { self.looper = l }
         self.take = state.take
         self.sound = state.sound
+        controls.receiveSound(state.sound)
         decoupledPadNotes = state.padNotes
         decoupledPadChords = state.padChords
         nextLayout = state.drums
@@ -712,7 +735,7 @@ final class Host: NSObject, NSApplicationDelegate {
             touchedKnobs: controls.touched,
             toast: toast,
             canMakePlayable: canMakePlayable,
-            buttonMenu: controls.buttonMenu(looper: looper, arranger: arranger),
+            buttonMenu: controls.buttonMenu(looper: looper, arranger: arranger, looping: looping),
             legend: controls.legend,
             recordLabel: take?.label,
             knobScope: controls.page?.mode == "Drum" ? sound.flatMap { $0.scope == "Kit" ? "Kit" : $0.scope == "Track" ? nil : "Pad" } : nil
@@ -731,9 +754,13 @@ final class Host: NSObject, NSApplicationDelegate {
         let status = statusContext()
         if !continuous {
             let mode = controls.page?.mode ?? "Drum"
-            device.updateTooltips(page: mode, softLabels: mode == "Drum"
-                ? ["Undo", "Redo", "Capture MIDI", "Quantize", "Knobs: kit or pad", "", "", "Make playable"]
-                : controls.page?.softLabels ?? [])
+            let drumLabels = [
+                "Undo", "Redo", "Capture MIDI", "Quantize",
+                status.knobScope.map { "Knobs: \($0)" } ?? "", "", "",
+                status.canMakePlayable ? "Make playable" : ""
+            ]
+            device.updateTooltips(page: mode, softLabels: mode == "Drum" ? drumLabels : controls.page?.softLabels ?? [],
+                                  arranger: arranger)
         }
         if let layout, !layout.target.isEmpty || layout.hasRack {
             let selectedIndex = layout.hasRack
@@ -779,7 +806,28 @@ final class Host: NSObject, NSApplicationDelegate {
                 liveFaces = [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)]
             }
         }
-        if controls.showsSoundKnobs, let sound = sound.map(pigmentsLabels) {
+        if controls.patternHeld && arranger {
+            let start = looper.startBar
+            let end = looper.endBar
+            let len = looper.lengthBars
+            let lenText = abs(len.rounded() - len) < 0.05
+                ? "\(Int(len.rounded())) bar\(Int(len.rounded()) == 1 ? "" : "s")"
+                : String(format: "%.2g bars", len)
+            let spanText = start == end ? "Bar \(start)" : "Bars \(start)–\(end)"
+            let loopOverlay = ControlPage.knobOverlay(
+                title: looping ? "Loop Brace · \(spanText)" : "Loop Off · \(spanText)",
+                subtitle: lenText,
+                rows: [
+                    ("Position", "Bar \(start)", min(1.0, Double(max(0, start - 1)) / 64.0)),
+                    ("Start", "Bar \(start)", min(1.0, Double(max(0, start - 1)) / 64.0)),
+                    ("End", "Bar \(end + 1)", min(1.0, len / 16.0)),
+                    ("Playhead", "Scrub", 0.5),
+                    ("", "", 0), ("", "", 0), ("", "", 0), ("", "", 0)
+                ],
+                footer: "◀ ▶ shift section · SHIFT for beats · D5 bar 1"
+            )
+            liveFaces = [.controls(loopOverlay, panel: 0, status: status), .controls(loopOverlay, panel: 1, status: status)]
+        } else if controls.showsSoundKnobs, let sound = sound.map(pigmentsLabels) {
             liveFaces = [.controls(sound, panel: 0, status: status), .controls(sound, panel: 1, status: status)]
         }
         if let page = controls.page, ["Keys", "Chords"].contains(page.mode), let notice = page.routingNotice {
@@ -888,13 +936,16 @@ final class Host: NSObject, NSApplicationDelegate {
         setVisible(reference, bound && layout?.canReference == true)
         setVisible(makePlayableButton, session != nil && canMakePlayable)
         reference.isEnabled = !busy
-        sessionRecord.isEnabled = bound && (layout?.record == "start" || layout?.record == "finish")
-        let finishing = layout?.record == "finish"
-        let action = finishing ? "Finish Recording" : "Session Record"
+        sessionRecord.isEnabled = session != nil && (arranger || (bound && (layout?.record == "start" || layout?.record == "finish" || !(layout?.target.isEmpty ?? true))))
+        let finishing = layout?.record == "finish" || sessionRecordOn
+        let action = arranger ? (finishing ? "Stop Recording" : "Arrangement Record")
+            : (finishing ? "Finish Recording" : "Session Record")
         let recordIcon = finishing ? recordStopImage : recordStartImage
         if sessionRecord.image !== recordIcon { sessionRecord.image = recordIcon }
         sessionRecord.contentTintColor = finishing ? .systemRed : nil
-        if let layout, let scene = layout.scene, scene > 0 {
+        if arranger {
+            sessionRecord.toolTip = action
+        } else if let layout, let scene = layout.scene, scene > 0 {
             sessionRecord.toolTip = "\(action) · \(layout.target) · Scene \(scene)"
         } else { sessionRecord.toolTip = action }
         for button in liveButtons {
@@ -976,9 +1027,10 @@ final class Host: NSObject, NSApplicationDelegate {
 
     /// On a Pigments device, show the loaded preset's macro names instead of "Macro 1–4".
     func pigmentsLabels(_ page: ControlPage) -> ControlPage {
-        guard let macros = pigmentsMacros, macros.track == selectedTrack,
+        let trackKey = page.track ?? selectedTrack
+        guard let macros = pigmentsMacros[trackKey],
               (page.title ?? "").localizedCaseInsensitiveContains("Pigments") else { return page }
-        let names = Dictionary(uniqueKeysWithValues: macros.names.prefix(8).enumerated().map { ("Macro \($0 + 1)", $1) })
+        let names = Dictionary(uniqueKeysWithValues: macros.prefix(8).enumerated().map { ("Macro \($0 + 1)", $1) })
         return page.relabeled(names)
     }
 
@@ -989,19 +1041,24 @@ final class Host: NSObject, NSApplicationDelegate {
             updateLiveFaces()
             return
         }
+        pigmentsLoadToken += 1
+        let loadToken = pigmentsLoadToken
+        let targetTrack = selectedTrack
+        let expectedSession = session
         pigments.stopPreview()
         pigments.status = "Loading \(preset.name)…"
         updateLiveFaces()
         pigments.ensureExportedADG(for: preset, libraryRoot: abletonUserLibraryURL, templateADG: template) { [weak self] parts in
-            guard let self else { return }
+            guard let self, self.pigmentsLoadToken == loadToken, self.session == expectedSession else { return }
             guard let parts else {
                 self.pigments.status = "Export failed"
                 self.updateLiveFaces()
                 return
             }
-            self.bridge?.command("browser.load_file", session: self.session, fields: ["parts": parts])
+            self.bridge?.command("browser.load_file", session: self.session,
+                                 fields: ["parts": parts, "loadToken": loadToken])
             self.pigments.markLoaded(preset)
-            self.pigmentsMacros = (self.selectedTrack, preset.macroNames)
+            self.pigmentsMacros[targetTrack] = preset.macroNames
             self.pigments.status = "Sent \(preset.name) to Live"
             self.updateLiveFaces()
         }
@@ -1101,8 +1158,10 @@ final class Host: NSObject, NSApplicationDelegate {
             lights.setWhiteButton(.lock, brightness: deviceLocked ? 63 : 12)
             lights.setWhiteButton(.follow, brightness: follow ? 63 : 12)
             lights.setWhiteButton(.restart, brightness: looping ? 42 : 12)
-            lights.setWhiteButton(.arranger, brightness: 14)
+            lights.setWhiteButton(.arranger, brightness: arranger ? 42 : 14)
             lights.setWhiteButton(.duplicate, brightness: 14)
+            lights.setWhiteButton(.macroSet, brightness: 14)
+            lights.setWhiteButton(.variation, brightness: 14)
             // Group A–H RGB LEDs lit with each Ableton track's color!
             let groups: [MK3Button] = [.g1, .g2, .g3, .g4, .g5, .g6, .g7, .g8]
             for (i, button) in groups.enumerated() {
@@ -1127,7 +1186,14 @@ final class Host: NSObject, NSApplicationDelegate {
                 lights.setWhiteButton(button, brightness: showBank ? 20 : 0)
             }
             let soft: [MK3Button] = [.d1, .d2, .d3, .d4, .d5, .d6, .d7, .d8]
+            let menu = controls.buttonMenu(looper: looper, arranger: arranger, looping: looping)
             for (i, button) in soft.enumerated() {
+                if let menu {
+                    let enabled = i < menu.labels.count && !menu.labels[i].isEmpty
+                    let active = menu.active.contains(i)
+                    lights.setWhiteButton(button, brightness: active ? 63 : enabled ? 28 : 0)
+                    continue
+                }
                 if let r = noteRepeater.status {
                     let active: Bool
                     let enabled: Bool
@@ -1166,9 +1232,10 @@ final class Host: NSObject, NSApplicationDelegate {
                 case "Browser":
                     enabled = page?.softKeys?.contains(i) == true || (i == 1 && pigments.isAvailable)
                     highlighted = false
-                default: // Drum: D1–D4 are Undo, Redo, Capture, Quantize
-                    enabled = i < 4
-                    highlighted = false
+                default: // Drum: D1–D4 Undo/Redo/Capture/Quantize, D5 Knobs Pad/Kit, D8 Make playable
+                    let hasScope = sound.map { $0.scope != "Track" } ?? false
+                    enabled = i < 4 || (i == 4 && hasScope) || (i == 7 && canMakePlayable)
+                    highlighted = i == 4 && sound?.scope == "Kit"
                 }
                 lights.setWhiteButton(button, brightness: highlighted ? 63 : enabled ? 28 : 0)
             }

@@ -155,6 +155,24 @@ public struct ControlPage: Decodable, Equatable {
     public let clock: BeatAnchor?
     /// What the sound knobs edit on a pad page: "Kit", a drum pad's name, "Instrument" or "Track".
     public let scope: String?
+    /// Track owning the sound knobs on a pad page, so per-track macro names follow the performance track.
+    public let track: String?
+
+    /// Build an ephemeral Device-style knob overlay (e.g., for Arrangement loop brace editing while PATTERN is held).
+    public static func knobOverlay(title: String, subtitle: String?, rows: [(label: String, value: String, norm: Double)],
+                                   footer: String? = nil) -> ControlPage {
+        let built = rows.map { item in
+            Row(label: item.label, value: item.value, selected: nil, meter: nil, norm: item.norm,
+                bipolar: false, quantized: false, disabled: item.label.isEmpty, color: nil,
+                mute: nil, solo: nil, arm: nil, canArm: nil)
+        }
+        return ControlPage(mode: "Device", generation: 0, title: title, subtitle: subtitle, location: nil,
+                           rows: built, footer: footer, preview: nil, localFile: nil, notes: nil, chords: nil,
+                           routingNotice: nil, lights: nil, padColors: nil, velocities: nil, columns: nil,
+                           columnColors: nil, scenes: nil, softKeys: nil, softLabels: nil, softActive: nil,
+                           banks: nil, activeBank: nil, deviceChain: nil, activeDevice: nil, deviceLocked: nil,
+                           inRack: nil, canDrillIn: nil, pads: nil, clock: nil, scope: nil, track: nil)
+    }
 
     /// The same page with knob labels renamed, such as Pigments' "Macro 1" to the preset's macro name.
     public func relabeled(_ names: [String: String]) -> ControlPage {

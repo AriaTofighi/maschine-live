@@ -62,9 +62,13 @@ class Looper:
 
     def state(self, song):
         record_q = int(getattr(song, "midi_recording_quantization", 0) or 0)
+        bar = bar_length(song)
+        loop_start = float(getattr(song, "loop_start", 0.0) or 0.0)
+        loop_length = float(getattr(song, "loop_length", 0.0) or 0.0)
         return dict(bars=self.bars, overdub=self.overdub, grid=self.grid, triplet=self.triplet,
                     strength=int(STRENGTHS[self.strength] * 100), gridLabel=self.grid_label(),
-                    recordQuantize=record_q != 0)
+                    recordQuantize=record_q != 0,
+                    loopStart=round(loop_start, 2), loopLength=round(loop_length, 2), bar=bar)
 
     def apply_setting(self, cmd, song):
         """PATTERN and EVENTS menus. Returns (ok, message)."""
@@ -124,9 +128,17 @@ class Looper:
                 try:
                     slot.fire(record_length=beats)
                 except TypeError:
-                    # A Live build without fixed-length recording records until REC is pressed again.
-                    slot.fire()
-                    return True, "Recording into " + name
+                    trigger = getattr(song, "trigger_session_record", None)
+                    if callable(trigger):
+                        try:
+                            trigger(beats)
+                        except TypeError:
+                            slot.fire()
+                            return True, "Recording into " + name
+                    else:
+                        # A Live build without fixed-length recording records until REC is pressed again.
+                        slot.fire()
+                        return True, "Recording into " + name
                 self.pending = (slot, time.monotonic() + 60 + beats * 60.0 / max(20.0, float(song.tempo))) if self.overdub else None
                 return True, "Recording %d bar%s into %s" % (self.bars, "" if self.bars == 1 else "s", name)
             slot.fire()

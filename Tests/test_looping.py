@@ -72,6 +72,18 @@ class LooperTests(unittest.TestCase):
         self.assertEqual(self.looper.record(self.song, old, self.track), (True, "Recording into Drums"))
         self.assertIsNone(self.looper.pending)
 
+    def test_trigger_session_record_fallback_when_slot_fire_rejects_record_length(self):
+        triggered = []
+        self.song.trigger_session_record = lambda beats: triggered.append(beats)
+        self.looper.bars = 4
+        old = OldSlot()
+        ok, message = self.looper.record(self.song, old, self.track)
+        self.assertTrue(ok)
+        self.assertEqual(triggered, [16.0])
+        self.assertEqual(old.fired, [])
+        self.assertEqual(message, "Recording 4 bars into Drums")
+        self.assertIsNotNone(self.looper.pending)
+
     def test_quantize_settings_and_messages(self):
         calls = []
         clip = Obj(name="Beat", is_midi_clip=True, quantize=lambda grid, amount: calls.append((grid, amount)))

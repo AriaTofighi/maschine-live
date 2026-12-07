@@ -30,6 +30,7 @@ class Sound:
         self.gestures = {}
         self.params = []
         self.device = None
+        self.bank_cache = None
         self.last_param = None  # (param, monotonic time) of the last knob touched or turned
 
     def target(self, song, pad_mode, reference=None):
@@ -65,6 +66,28 @@ class Sound:
         for index in list(self.gestures):
             self.end(index)
 
+    def reset(self):
+        self.close()
+        self.bank_cache = None
+        self.binding = None
+        self.device = None
+        self.params = []
+        self.last_param = None
+
+    def _banks(self, device):
+        if device is None:
+            return []
+        try:
+            key = (device, len(getattr(device, "parameters", ()) or ()), int(getattr(device, "visible_macro_count", 0) or 0))
+            if self.bank_cache is not None and self.bank_cache[0] == key:
+                return self.bank_cache[1]
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            self.bank_cache = None
+            return device_banks(device)
+        banks = device_banks(device)
+        self.bank_cache = (key, banks)
+        return banks
+
     def expire(self):
         now = time.monotonic()
         for index, (_, _, deadline) in list(self.gestures.items()):
@@ -73,7 +96,7 @@ class Sound:
 
     def bind(self, song, pad_mode, reference=None):
         track, device, scope = self.target(song, pad_mode, reference)
-        banks = device_banks(device) if device is not None else []
+        banks = self._banks(device)
         self.bank = max(0, min(self.bank, len(banks) - 1)) if banks else 0
         params = list(banks[self.bank][1]) if banks else []
         key = (pad_mode, track, device, self.bank, self.kit, tuple(params))
@@ -103,7 +126,7 @@ class Sound:
         return dict(mode="Device", generation=self.generation,
                     title=_name(device) if device is not None else "No instrument",
                     subtitle=(names[self.bank] if names else "") + (" · " + scope if scope else ""),
-                    rows=rows, banks=names, activeBank=self.bank, scope=scope,
+                    rows=rows, banks=names, activeBank=self.bank, scope=scope, track=_name(track),
                     footer="" if device is not None else "Add an instrument to " + _name(track))
 
     def apply(self, cmd, song, pad_mode, reference=None):

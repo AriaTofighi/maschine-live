@@ -78,6 +78,58 @@ def make_playable(song):
     return True, message
 
 
+def create_playable_midi_track(song):
+    """Create a new MIDI track right after the selected track, select it, and make it playable."""
+    creator = getattr(song, "create_midi_track", None)
+    if not callable(creator):
+        return False, "Live can't create a MIDI track here"
+    tracks = list(getattr(song, "tracks", ()) or ())
+    selected = getattr(song.view, "selected_track", None)
+    insert_at = tracks.index(selected) + 1 if selected in tracks else -1
+    begin_undo = getattr(song, "begin_undo_step", None)
+    end_undo = getattr(song, "end_undo_step", None)
+    undo_started = callable(begin_undo) and callable(end_undo)
+    if undo_started:
+        begin_undo()
+    try:
+        new_track = creator(insert_at)
+        if new_track is None:
+            after = list(getattr(song, "tracks", ()) or ())
+            if insert_at >= 0 and insert_at < len(after):
+                new_track = after[insert_at]
+            elif after:
+                new_track = after[-1]
+        if new_track is None:
+            return False, "Couldn't find the new MIDI track"
+        song.view.selected_track = new_track
+        # Route MK3 Performance + Monitor Auto + exclusive MK3 arm when available.
+        avail_types = list(getattr(new_track, "available_input_routing_types", ()) or ())
+        source = next((t for t in avail_types if getattr(t, "display_name", None) == PERFORMANCE_INPUT), None)
+        if source is not None and getattr(getattr(new_track, "input_routing_type", None), "display_name", None) != PERFORMANCE_INPUT:
+            new_track.input_routing_type = source
+        avail_ch = list(getattr(new_track, "available_input_routing_channels", ()) or ())
+        channel = next((c for c in avail_ch if getattr(c, "display_name", None) == "All Channels"), None)
+        if channel is not None and getattr(getattr(new_track, "input_routing_channel", None), "display_name", None) != "All Channels":
+            new_track.input_routing_channel = channel
+        if hasattr(new_track, "current_monitoring_state"):
+            new_track.current_monitoring_state = 1  # Auto
+        for other in getattr(song, "tracks", ()) or ():
+            if other != new_track and getattr(other, "has_midi_input", False) and getattr(other, "can_be_armed", False) and getattr(other, "arm", False):
+                try:
+                    if _receives_performance(other):
+                        other.arm = False
+                except (AttributeError, RuntimeError, TypeError):
+                    other.arm = False
+        if getattr(new_track, "can_be_armed", True):
+            new_track.arm = True
+    except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+        return False, "Live couldn't create a MIDI track"
+    finally:
+        if undo_started:
+            end_undo()
+    return True, "New MIDI track · " + str(getattr(new_track, "name", "") or "MIDI")[:24]
+
+
 def visible_rack(devices):
     for device in devices:
         if device.can_have_drum_pads and len(device.visible_drum_pads) == 16:

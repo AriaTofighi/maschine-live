@@ -887,7 +887,8 @@ public enum PanelFace: Equatable {
             Self.drawButtons(["Places", view.typeFilter, view.charFilter, view.bankFilter], active: [], into: c)
             let count = view.totalCount > 0
                 ? "\((view.selectedIndex + 1).formatted()) of \(view.totalCount.formatted())" : ""
-            Self.drawTitle("Pigments", detail: count, into: c)
+            let title = (status?.trackName.isEmpty == false) ? "Pigments → \(status!.trackName)" : "Pigments"
+            Self.drawTitle(title, detail: count, into: c)
             if view.rows.isEmpty {
                 Self.text(view.presetName, 240, 150, size: 15, weight: .medium, color: .secondary, align: .center, into: c)
             }

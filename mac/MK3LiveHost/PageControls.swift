@@ -159,6 +159,20 @@ final class PageControls: NSObject {
         clockOffset = nil
         updateAnchor(nil)
         pendingMode = nil
+        patternHeld = false
+        eventsHeld = false
+        menuUsed = false
+        legend = nil
+        soundKnobsTimer?.invalidate()
+        soundKnobsTimer = nil
+        soundKnobsUntil = 0
+        lastSoundGeneration = nil
+        browserRemainder = Array(repeating: 0.0, count: 4)
+        loopRemainder = Array(repeating: 0.0, count: 4)
+        for pending in pendingPadReleases.values { pending.item.cancel() }
+        pendingPadReleases.removeAll()
+        controlPadPeaks.removeAll()
+        padGate.reset()
         tokens.removeAll()
         blockedTouches = touched
         remainder = Array(repeating: 0, count: 8)
@@ -192,6 +206,19 @@ final class PageControls: NSObject {
         if pendingMode == nil { showMode(next.mode) }
     }
 
+    /// Invalidate held knob gestures whenever the sound target or bank changes on a pad page.
+    private var lastSoundGeneration: Int?
+
+    func receiveSound(_ next: ControlPage?) {
+        let nextGen = next?.generation
+        if soundPage && lastSoundGeneration != nil && lastSoundGeneration != nextGen {
+            blockedTouches = touched
+            tokens.removeAll()
+            remainder = Array(repeating: 0, count: 8)
+        }
+        lastSoundGeneration = nextGen
+    }
+
     private func updateAnchor(_ next: BeatAnchor?) {
         anchor = next
         if anchor?.running == true && ledTimer == nil {
@@ -221,6 +248,12 @@ final class PageControls: NSObject {
             recordHeld = false
         }
         if mode != "Browser" && pigmentsBrowserActive { pigmentsBrowserActive = false }
+        for pending in pendingPadReleases.values { pending.item.cancel() }
+        pendingPadReleases.removeAll()
+        controlPadPeaks.removeAll()
+        soundKnobsTimer?.invalidate()
+        soundKnobsTimer = nil
+        soundKnobsUntil = 0
         host.endTouch()
         cancelTouches()
         pendingMode = mode
@@ -250,19 +283,25 @@ final class PageControls: NSObject {
             }
         }
 
-        // PATTERN and EVENTS: hold for a menu on D1–D8, tap to create a clip or quantize.
+        // PATTERN and EVENTS: hold for a menu on D1–D8 (and Knobs 1–4 / ◀ ▶ in Arrangement), tap to advance/create or quantize.
         if button == .pattern || button == .events {
             let isPattern = button == .pattern
             if down {
                 patternHeld = isPattern
                 eventsHeld = !isPattern
                 menuUsed = false
+                loopRemainder = Array(repeating: 0.0, count: 4)
             } else if isPattern ? patternHeld : eventsHeld {
                 patternHeld = false
                 eventsHeld = false
+                loopRemainder = Array(repeating: 0.0, count: 4)
                 if !menuUsed {
                     if isPattern {
-                        host.bridge?.command("clip.create", session: host.session, fields: [:])
+                        if host.arranger && host.shiftHeld {
+                            host.bridge?.command("loop.shift", session: host.session, fields: ["delta": -1])
+                        } else {
+                            host.bridge?.command("clip.create", session: host.session, fields: [:])
+                        }
                     } else {
                         host.bridge?.command("clip.quantize", session: host.session,
                                              fields: host.shiftHeld ? ["amount": 0.5] : [:])
@@ -275,6 +314,14 @@ final class PageControls: NSObject {
             if down {
                 menuUsed = true
                 chooseMenu(i)
+            }
+            return true
+        }
+        if patternHeld && host.arranger, button == .arrowLeft || button == .arrowRight {
+            if down {
+                menuUsed = true
+                host.bridge?.command("loop.shift", session: host.session,
+                                     fields: ["delta": button == .arrowLeft ? -1 : 1])
             }
             return true
         }
@@ -402,7 +449,11 @@ final class PageControls: NSObject {
                 host.bridge?.command("view.follow", session: host.session, fields: [:])
                 return true
             case .duplicate:
-                host.bridge?.command("clip.duplicate", session: host.session, fields: [:])
+                if eraseHeld {
+                    host.bridge?.command("clip.delete", session: host.session, fields: [:])
+                } else {
+                    host.bridge?.command("clip.duplicate", session: host.session, fields: ["section": host.shiftHeld])
+                }
                 return true
             case .macroSet:
                 host.bridge?.command("rack.variation", session: host.session, fields: ["store": host.shiftHeld])
@@ -414,15 +465,20 @@ final class PageControls: NSObject {
             }
         }
 
-        // REC records where the pads play on every page (Session uses it as a modifier). SHIFT + REC captures MIDI.
+        // REC records where the pads play on every page (Session uses it as a modifier).
+        // SHIFT + REC captures MIDI; ERASE + REC deletes the active clip.
         if button == .rec {
             if page?.mode == "Session" {
                 recordHeld = down
                 return true
             }
             if down {
-                host.bridge?.command(host.shiftHeld ? "transport.capture" : "transport.record",
-                                     session: host.session, fields: [:])
+                if eraseHeld {
+                    host.bridge?.command("clip.delete", session: host.session, fields: [:])
+                } else {
+                    host.bridge?.command(host.shiftHeld ? "transport.capture" : "transport.record",
+                                         session: host.session, fields: [:])
+                }
             }
             return true
         }
@@ -430,6 +486,10 @@ final class PageControls: NSObject {
         // Mode buttons (Top Screen Modes + Pad Modes)
         if let mode = Self.modeButtons[button] {
             if down {
+                if button == .channelMidi && host.shiftHeld {
+                    host.bridge?.command("track.new_midi", session: host.session, fields: [:])
+                    return true
+                }
                 if button == .plugin && eraseHeld {
                     host.bridge?.command("device.delete", session: host.session, fields: [:])
                     return true
@@ -527,12 +587,21 @@ final class PageControls: NSObject {
         return true
     }
 
-    /// PATTERN + D1–D4 picks the record length (D5 records until REC), D8 toggles overdub after a take.
+    /// PATTERN + D1–D8 picks loop length/position in Arrangement or Session record length/overdub.
     /// EVENTS + D1–D4 picks the quantize grid, D5 triplets, D6 strength, D8 record quantize.
     private func chooseMenu(_ index: Int) {
         let action: String?
         var fields = [String: Any]()
-        if patternHeld {
+        if patternHeld && host.arranger {
+            switch index {
+            case 0...3: action = "loop.length"; fields["bars"] = [1, 2, 4, 8][index]
+            case 4: action = "loop.to_start"
+            case 5: action = "loop.toggle"
+            case 6: action = "loop.overdub"
+            case 7: action = "loop.at_playhead"
+            default: action = nil
+            }
+        } else if patternHeld {
             switch index {
             case 0...3: action = "loop.length"; fields["bars"] = [1, 2, 4, 8][index]
             case 4: action = "loop.length"; fields["bars"] = 0
@@ -551,13 +620,21 @@ final class PageControls: NSObject {
         if let action { host.bridge?.command(action, session: host.session, fields: fields) }
     }
 
-    func buttonMenu(looper: LoopSettings, arranger: Bool = false) -> ButtonMenu? {
+    func buttonMenu(looper: LoopSettings, arranger: Bool = false, looping: Bool = false) -> ButtonMenu? {
         if patternHeld {
+            if arranger {
+                var active = Set<Int>()
+                let lenBars = looper.lengthBars
+                for (idx, preset) in [1.0, 2.0, 4.0, 8.0].enumerated() where abs(lenBars - preset) < 0.01 && looping {
+                    active.insert(idx)
+                }
+                if looping { active.insert(5) }
+                if looper.overdub { active.insert(6) }
+                return ButtonMenu(labels: ["1 bar", "2 bars", "4 bars", "8 bars", "To bar 1", "Loop", "Layer", "At playhead"],
+                                  active: active)
+            }
             let active: Set<Int> = [looper.bars == 0 ? 4 : [1, 2, 4, 8].firstIndex(of: looper.bars) ?? 1]
-            let labels = arranger
-                ? ["Loop 1 bar", "Loop 2", "Loop 4", "Loop 8", "Loop off", "", "", "Layer"]
-                : ["1 bar", "2 bars", "4 bars", "8 bars", "Until REC", "", "", "Overdub"]
-            return ButtonMenu(labels: labels,
+            return ButtonMenu(labels: ["1 bar", "2 bars", "4 bars", "8 bars", "Until REC", "", "", "Overdub"],
                               active: active.union(looper.overdub ? [7] : []))
         }
         if eventsHeld {
@@ -787,6 +864,11 @@ final class PageControls: NSObject {
     }
 
     func axis(_ step: Int) {
+        if patternHeld && host.arranger {
+            menuUsed = true
+            host.bridge?.command("loop.move", session: host.session, fields: ["delta": step, "fine": host.shiftHeld])
+            return
+        }
         if masterMode == .volume {
             host.sendVolume("parameter.nudge", steps: step)
             return
@@ -841,6 +923,7 @@ final class PageControls: NSObject {
     }
 
     func allowsHardwareTurn(_ index: Int) -> Bool {
+        if patternHeld && host.arranger && index < 4 { return true }
         guard pendingMode == nil, !blockedTouches.contains(index) else { return false }
         guard touched.contains(index) else { return true }
         if soundPage { return tokens[index] != nil }
@@ -884,6 +967,20 @@ final class PageControls: NSObject {
     }
 
     private var browserRemainder = Array(repeating: 0.0, count: 4)
+    private var loopRemainder = Array(repeating: 0.0, count: 4)
+
+    /// While holding PATTERN in Arrangement View: Knobs 1–4 edit Position, Left Edge, Right Edge, Playhead.
+    private func turnLoopBrace(_ index: Int, delta: Int, span: Int) {
+        guard index < 4, span > 0 else { return }
+        menuUsed = true
+        loopRemainder[index] += Double(delta) * 127 / Double(span)
+        let threshold = 6.0
+        let steps = Int(loopRemainder[index] / threshold)
+        guard steps != 0 else { return }
+        loopRemainder[index] -= Double(steps) * threshold
+        let actions = ["loop.move", "loop.start", "loop.end", "loop.playhead"]
+        host.bridge?.command(actions[index], session: host.session, fields: ["delta": steps, "fine": host.shiftHeld])
+    }
 
     /// Pigments browser: knobs 1–4 pick type, character and bank, and scroll presets.
     /// Live Places: knob 1 scrolls the list.
@@ -907,6 +1004,10 @@ final class PageControls: NSObject {
     }
 
     func turn(_ index: Int, delta: Int, span: Int) -> Bool {
+        if patternHeld && host.arranger {
+            turnLoopBrace(index, delta: delta, span: span)
+            return true
+        }
         guard allowsHardwareTurn(index) else { return true }
         guard let page else { return false }
         if page.mode == "Browser" {

@@ -73,8 +73,8 @@ def record(song, bars, overdub):
 
 
 def take(song):
-    """Progress through the loop brace while Arrangement Record is on."""
-    if not song.record_mode:
+    """Progress through the loop brace while Arrangement Record is actively recording."""
+    if not song.record_mode or not song.is_playing:
         return None
     bar = bar_length(song)
     now = float(song.current_song_time)
@@ -128,3 +128,152 @@ def duplicate(song, clip):
     except LIVE_ERRORS:
         return False, "Live can't copy " + clip_name(clip) + " here"
     return True, "Copied %s to bar %d" % (clip_name(clip), bar_of(song, end))
+
+
+def to_bar_one(song, bars=2):
+    """Snap the loop brace and playhead back to bar 1, keeping the current loop length."""
+    bar = bar_length(song)
+    cur_len = float(getattr(song, "loop_length", 0.0) or 0.0)
+    if cur_len < bar:
+        song.loop_length = (bars or 2) * bar
+    song.loop_start = 0.0
+    song.loop = True
+    song.current_song_time = 0.0
+    return True, "Loop at bar 1 · " + span(song)
+
+
+def at_playhead(song, bars=2):
+    """Move the loop brace start to the bar the playhead is currently in."""
+    bar = bar_length(song)
+    start = max(0.0, (float(song.current_song_time) // bar) * bar)
+    if not song.loop or float(getattr(song, "loop_length", 0.0) or 0.0) < bar:
+        song.loop_length = (bars or 2) * bar
+    song.loop_start = start
+    song.loop = True
+    return True, "Loop at playhead · " + span(song)
+
+
+def toggle_loop(song):
+    song.loop = not bool(song.loop)
+    return True, ("Loop on · " + span(song)) if song.loop else "Loop off"
+
+
+def shift_section(song, delta, bars=2):
+    """Move the loop brace forward or backward by one full loop length."""
+    if not song.loop:
+        set_brace(song, bars or 2)
+        return True, "Loop " + span(song)
+    size = max(bar_length(song), float(song.loop_length))
+    song.loop_start = max(0.0, float(song.loop_start) + delta * size)
+    if not song.is_playing:
+        song.current_song_time = float(song.loop_start)
+    direction = "Next section" if delta > 0 else "Previous section"
+    return True, direction + " · " + span(song)
+
+
+def move_brace(song, delta, fine=False):
+    """Slide the entire loop brace left or right by bars (or beats with fine)."""
+    step = float(delta) * (1.0 if fine else bar_length(song))
+    song.loop_start = max(0.0, float(song.loop_start) + step)
+    song.loop = True
+    if not song.is_playing:
+        song.current_song_time = float(song.loop_start)
+    return True, "Loop " + span(song)
+
+
+def move_start(song, delta, fine=False):
+    """Move only the left edge of the loop brace, keeping the right edge anchored."""
+    unit = 1.0 if fine else bar_length(song)
+    old_start = float(song.loop_start)
+    old_end = old_start + max(unit, float(song.loop_length))
+    new_start = max(0.0, min(old_end - unit, old_start + float(delta) * unit))
+    song.loop_start = new_start
+    song.loop_length = old_end - new_start
+    song.loop = True
+    if not song.is_playing:
+        song.current_song_time = new_start
+    return True, "Loop start · " + span(song)
+
+
+def move_end(song, delta, fine=False):
+    """Move only the right edge of the loop brace, keeping the left edge anchored."""
+    unit = 1.0 if fine else bar_length(song)
+    new_len = max(unit, float(song.loop_length) + float(delta) * unit)
+    song.loop_length = new_len
+    song.loop = True
+    return True, "Loop end · " + span(song)
+
+
+def scrub_playhead(song, delta, fine=False):
+    """Move the timeline playhead by bars (or beats with fine)."""
+    unit = 1.0 if fine else bar_length(song)
+    song.current_song_time = max(0.0, float(song.current_song_time) + float(delta) * unit)
+    return True, "Playhead · bar %d" % bar_of(song, song.current_song_time)
+
+
+def duplicate_section(song):
+    """Copy every Arrangement clip inside the loop brace across all tracks right after loop_end."""
+    if not song.loop or float(getattr(song, "loop_length", 0.0) or 0.0) <= 0.0:
+        return False, "Turn Loop on to duplicate a section"
+    start = float(song.loop_start)
+    length = float(song.loop_length)
+    end = start + length
+    to_copy = []
+    for track in getattr(song, "tracks", ()) or ():
+        try:
+            clips = list(track.arrangement_clips)
+        except LIVE_ERRORS:
+            continue
+        for clip in clips:
+            cstart = float(getattr(clip, "start_time", -1.0))
+            if start - 0.01 <= cstart < end - 0.01:
+                to_copy.append((track, clip, cstart + length))
+    if not to_copy:
+        return False, "No clips in " + span(song)
+    begin_undo = getattr(song, "begin_undo_step", None)
+    end_undo = getattr(song, "end_undo_step", None)
+    undo_started = callable(begin_undo) and callable(end_undo)
+    if undo_started:
+        begin_undo()
+    copied = 0
+    try:
+        for track, clip, dest in to_copy:
+            try:
+                track.duplicate_clip_to_arrangement(clip, dest)
+                copied += 1
+            except LIVE_ERRORS:
+                continue
+        if copied:
+            song.loop_start = end
+            if not song.is_playing:
+                song.current_song_time = end
+    finally:
+        if undo_started:
+            end_undo()
+    if not copied:
+        return False, "Live couldn't copy the section"
+    return True, "Copied %d clip%s to %s" % (copied, "" if copied == 1 else "s", span(song))
+
+
+def delete_clip(song, track):
+    """Delete the active Arrangement clip (Detail View or under playhead)."""
+    clip = edit_clip(song, track)
+    if clip is None or not getattr(clip, "is_arrangement_clip", False):
+        return False, "Select or play over an Arrangement clip to delete"
+    owner = getattr(clip, "canonical_parent", None)
+    if owner is None or not hasattr(owner, "delete_clip"):
+        return False, "Live can't delete " + clip_name(clip)
+    title = clip_name(clip)
+    begin_undo = getattr(song, "begin_undo_step", None)
+    end_undo = getattr(song, "end_undo_step", None)
+    undo_started = callable(begin_undo) and callable(end_undo)
+    if undo_started:
+        begin_undo()
+    try:
+        owner.delete_clip(clip)
+    except LIVE_ERRORS:
+        return False, "Live can't delete " + title
+    finally:
+        if undo_started:
+            end_undo()
+    return True, "Deleted " + title

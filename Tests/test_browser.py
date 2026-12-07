@@ -101,3 +101,54 @@ class BrowserTests(TestCase):
         self.assertEqual(transport.pages.mode, "Drum")
         song.tracks.append(Obj(name="Drums"))
         self.assertFalse(transport.apply(command, song))
+
+    def test_pigments_load_exits_readonly_hotswap_and_replaces_in_one_undo_step(self):
+        class ReadOnlyHotSwapBrowser:
+            def __init__(self, root):
+                self.user_library = root
+                self._hotswap = object()
+                self.loaded = []
+
+            @property
+            def hotswap_target(self):
+                return self._hotswap
+
+            def stop_preview(self):
+                pass
+
+            def load_item(self, item):
+                self.loaded.append(item)
+
+        preset = Obj(name="Warm Pad.adg", is_folder=False, is_loadable=True)
+        root = Obj(name="User Library", iter_children=[Obj(name="Presets", iter_children=[preset])])
+        browser = ReadOnlyHotSwapBrowser(root)
+
+        # Without an application hook to exit Hot-Swap, refuse rather than overwrite the wrong track.
+        track2 = Obj(name="Synth 2", has_midi_input=True, is_frozen=False, devices=[])
+        song = Obj(view=Obj(selected_track=track2), undo=[])
+        song.begin_undo_step = lambda: song.undo.append("begin")
+        song.end_undo_step = lambda: song.undo.append("end")
+
+        places_no_app = Pages(browser=lambda: browser).places
+        self.assertFalse(places_no_app.load_user_library_path(["Presets", "Warm Pad.adg"], song))
+        self.assertIn("Hot-Swap", places_no_app.status)
+        self.assertEqual(browser.loaded, [])
+
+        # With an application hook, toggle_browse clears Hot-Swap and replaces existing Pigments cleanly.
+        focused = []
+        app_view = Obj(
+            toggle_browse=lambda: setattr(browser, "_hotswap", None),
+            focus_view=lambda name: focused.append(name),
+        )
+        old_pigments = Obj(name="MK3 Pigments", can_have_chains=False)
+        track2.devices = [old_pigments]
+        deleted = []
+        track2.delete_device = lambda idx: deleted.append(track2.devices.pop(idx))
+        places = Pages(browser=lambda: browser, application=lambda: Obj(view=app_view)).places
+        self.assertTrue(places.load_user_library_path(["Presets", "Warm Pad.adg"], song))
+        self.assertIsNone(browser.hotswap_target)
+        self.assertEqual(deleted, [old_pigments])
+        self.assertEqual(browser.loaded, [preset])
+        self.assertEqual(song.undo, ["begin", "end"])
+        self.assertIn("Detail/DeviceChain", focused)
+        self.assertEqual(places.status, "Loaded Warm Pad.adg → Synth 2")

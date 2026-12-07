@@ -22,9 +22,13 @@ public struct LoopSettings: Decodable, Equatable {
     public var strength: Int
     public var gridLabel: String
     public var recordQuantize: Bool
+    public var loopStart: Double?
+    public var loopLength: Double?
+    public var bar: Double?
 
     public init(bars: Int = 2, overdub: Bool = true, grid: Int = 2, triplet: Bool = false, strength: Int = 100,
-                gridLabel: String = "1/16", recordQuantize: Bool = false) {
+                gridLabel: String = "1/16", recordQuantize: Bool = false,
+                loopStart: Double? = nil, loopLength: Double? = nil, bar: Double? = nil) {
         self.bars = bars
         self.overdub = overdub
         self.grid = grid
@@ -32,6 +36,26 @@ public struct LoopSettings: Decodable, Equatable {
         self.strength = strength
         self.gridLabel = gridLabel
         self.recordQuantize = recordQuantize
+        self.loopStart = loopStart
+        self.loopLength = loopLength
+        self.bar = bar
+    }
+
+    public var startBar: Int {
+        let b = max(1.0, bar ?? 4.0)
+        return Int(floor((loopStart ?? 0.0) / b)) + 1
+    }
+
+    public var lengthBars: Double {
+        let b = max(1.0, bar ?? 4.0)
+        return max(0.0, (loopLength ?? Double(bars) * b) / b)
+    }
+
+    public var endBar: Int {
+        let b = max(1.0, bar ?? 4.0)
+        let start = loopStart ?? 0.0
+        let len = loopLength ?? Double(bars) * b
+        return Int(floor((start + max(0.0, len - 0.001)) / b)) + 1
     }
 }
 

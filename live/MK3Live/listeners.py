@@ -47,7 +47,7 @@ class StateListeners:
         self.rebind = False
         watch = self.watch
         track = song.view.selected_track
-        watch(song, "is_playing tempo metronome session_automation_record session_record loop record_mode")
+        watch(song, "is_playing tempo metronome session_automation_record session_record loop loop_start loop_length record_mode")
         watch(song, "tracks visible_tracks return_tracks scenes", True)
         watch(song.view, "selected_track selected_scene highlighted_clip_slot detail_clip", True)
         watch(song.view, "follow_song")

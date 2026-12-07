@@ -32,8 +32,9 @@ def places_roots(config):
 
 
 class Places:
-    def __init__(self, provider=None, config=None):
+    def __init__(self, provider=None, config=None, application=None):
         self.config = config
+        self.application = application
         self.roots = {}
         self.provider = provider
         self.stack = []
@@ -65,8 +66,8 @@ class Places:
             self.status = ""
 
     def load_user_library_path(self, rel_parts, song):
-        self.status = ""
         """Walk browser.user_library by relative path segments and load the target .adg/.adv preset."""
+        self.status = ""
         if self.provider is None or not rel_parts:
             return False
         track = song.view.selected_track
@@ -91,37 +92,58 @@ class Places:
         if not getattr(node, "is_loadable", False):
             return False
         self.stop()
-        # If the selected track already has a Pigments Rack/device, hot-swap it cleanly in place!
-        existing_pigments = None
-        for dev in getattr(track, "devices", ()) or ():
+        # browser.hotswap_target is read-only in Live: if Hot-Swap is stuck on another track/device,
+        # exit Hot-Swap cleanly via toggle_browse() instead of silently overwriting the wrong track.
+        if getattr(browser, "hotswap_target", None) is not None:
+            if self.application is not None:
+                try:
+                    self.application().view.toggle_browse()
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+            if getattr(browser, "hotswap_target", None) is not None:
+                self.status = "Exit Hot-Swap in Live (Esc) before loading"
+                return False
+        # Re-assert track and device-chain focus so Live loads onto the selected track.
+        try:
+            song.view.selected_track = track
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        if self.application is not None:
+            try:
+                self.application().view.focus_view("Detail/DeviceChain")
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+        # If the selected track already has a Pigments Rack/device, replace it cleanly in one undo step.
+        track_devices = list(getattr(track, "devices", ()) or ())
+        existing_idx = None
+        for idx, dev in enumerate(track_devices):
             dname = str(getattr(dev, "name", "") or "").lower()
             if "pigments" in dname or (getattr(dev, "can_have_chains", False) and any(
                 "pigments" in str(getattr(c, "name", "") or "").lower()
                 for chain in (getattr(dev, "chains", ()) or ())
                 for c in (getattr(chain, "devices", ()) or ())
             )):
-                existing_pigments = dev
+                existing_idx = idx
                 break
-        if existing_pigments is not None and hasattr(browser, "hotswap_target"):
-            try:
-                browser.hotswap_target = existing_pigments
-                browser.load_item(node)
-                self.status = "Loaded " + str(node.name)[:32]
-                return True
-            except (AttributeError, RuntimeError, TypeError):
-                pass
-            finally:
+        begin_undo = getattr(song, "begin_undo_step", None)
+        end_undo = getattr(song, "end_undo_step", None)
+        undo_started = False
+        if existing_idx is not None and callable(begin_undo) and callable(end_undo):
+            begin_undo()
+            undo_started = True
+        try:
+            if existing_idx is not None and hasattr(track, "delete_device"):
                 try:
-                    browser.hotswap_target = None
-                except (AttributeError, RuntimeError, TypeError):
+                    track.delete_device(existing_idx)
+                except (AttributeError, IndexError, RuntimeError, TypeError):
                     pass
-        if getattr(browser, "hotswap_target", None) is not None:
-            try:
-                browser.hotswap_target = None
-            except (AttributeError, RuntimeError, TypeError):
-                pass
-        browser.load_item(node)
-        self.status = "Loaded " + str(node.name)[:32]
+            browser.load_item(node)
+        finally:
+            if undo_started:
+                end_undo()
+        track_name = str(getattr(track, "name", "") or "")[:20]
+        preset_name = str(node.name)[:24]
+        self.status = ("Loaded %s → %s" % (preset_name, track_name)) if track_name else ("Loaded " + preset_name)
         return True
 
     def browse(self):

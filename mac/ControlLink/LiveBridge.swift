@@ -225,7 +225,9 @@ public final class LiveBridge {
                     let result = trace
                     DispatchQueue.main.async { self.onTiming?(result) }
                     if Self.isNudge(action), !hasInflightNudge { flush() }
-                    if msg.ok == false { report("Live rejected " + action) }
+                    if msg.ok == false && msg.retry != true && (msg.message?.isEmpty ?? true) {
+                        report("Live rejected " + action)
+                    }
                     let outcome = CommandResult(action: action, ok: msg.ok ?? false, message: msg.message,
                                                 retry: msg.retry == true, fields: command)
                     DispatchQueue.main.async { self.onResult?(outcome) }

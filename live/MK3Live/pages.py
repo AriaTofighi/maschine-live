@@ -37,8 +37,8 @@ class Pages:
     modes = ("Drum", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser")
     layers = ("Volume", "Pan", "Send", "Mute", "Solo", "Arm")
 
-    def __init__(self, highlight=None, browser=None, library_config=None):
-        self.places = Places(browser, library_config)
+    def __init__(self, highlight=None, browser=None, library_config=None, application=None):
+        self.places = Places(browser, library_config, application)
         self.steps = Steps()
         self.launcher = Launcher()
         self.keys = Keys()
@@ -61,6 +61,8 @@ class Pages:
         self.bank_cache = None
         self.sound = Sound()
         self.last_param = None  # (param, monotonic time) of the last Device/Mixer/Channel knob used
+        self.arranger = False
+        self.route_track = None
 
     def set_ring(self, rect):
         if self.ring != rect:
@@ -318,7 +320,7 @@ class Pages:
             return dict(
                 mode=mode, generation=self.generation, title=title, subtitle=subtitle, rows=rows, footer="",
                 banks=list(self.layers), activeBank=self.layer,
-                softLabels=["Volume", "Pan", send_name[:12] if self.layer == 2 else "Sends", "Returns", "", "", "", ""],
+                softLabels=["Volume", "Pan", send_name[:12] if self.layer == 2 else "Sends", "Returns", "", "", "", "New track"],
                 softActive=active,
             )
         if mode == "Channel":

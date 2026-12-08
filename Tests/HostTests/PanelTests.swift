@@ -151,7 +151,16 @@ final class PanelTests: XCTestCase {
         return try JSONDecoder().decode(ClipViewData.self, from: JSONSerialization.data(withJSONObject: payload))
     }
 
-    private func arrangePage(dense: Bool, wide: Bool, tracks: Int, anchor: UInt64 = 1_000_000_000) throws -> ControlPage {
+    func testArrangementDrawsEightTrackRows() throws {
+        let page = try arrangePage(dense: true, wide: false, tracks: 10, rows: 8)
+        XCTAssertEqual(page.arrange?.rowCount, 8)
+        XCTAssertEqual(try arrangePage(dense: true, wide: false, tracks: 4).arrange?.rowCount, 6, "older scripts send only dense")
+        let eight = PanelFace.controls(page, panel: 0).render()
+        let six = PanelFace.controls(try arrangePage(dense: true, wide: false, tracks: 10, rows: 6), panel: 0).render()
+        XCTAssertFalse(MK3DisplayProtocol.rgb565(from: eight) == MK3DisplayProtocol.rgb565(from: six))
+    }
+
+    private func arrangePage(dense: Bool, wide: Bool, tracks: Int, rows: Int? = nil, anchor: UInt64 = 1_000_000_000) throws -> ControlPage {
         let entries: [[String: Any]] = (0..<tracks).map { index in
             ["name": "Track \(index + 1)", "color": 0xFF5522, "selected": index == 0, "mute": index == 1,
              "solo": index == 2, "arm": index == 0, "clips": [[24, 36, "Crossing", 0xFF5522, 1]]]
@@ -161,7 +170,7 @@ final class PanelTests: XCTestCase {
             "arrange": ["viewStart": 0, "viewBars": 8, "bar": 4, "trackOffset": 0, "totalTracks": tracks,
                         "dense": dense, "wide": wide, "loopOn": true, "loopStart": 4, "loopLength": 40,
                         "playing": true, "recording": false, "beat": 29, "anchorNs": anchor,
-                        "tempo": 120, "tracks": entries]
+                        "tempo": 120, "tracks": entries].merging(rows.map { ["rows": $0] } ?? [:]) { $1 }
         ]
         return try JSONDecoder().decode(ControlPage.self, from: JSONSerialization.data(withJSONObject: payload))
     }

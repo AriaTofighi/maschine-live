@@ -7,17 +7,27 @@ from .looping import bar_length, LENGTHS
 
 class ArrangePage:
     zooms = (4, 8, 16, 32)
+    row_counts = (4, 6, 8)   # D6 cycles the Arrangement's track rows; GROUP A–H reach 8 tracks.
 
     def __init__(self):
         self.track_offset = 0
         self.view_start = 0.
         self.view_bars = 8
-        self.wide = self.dense = False
+        self.wide = False
+        self.rows = 4
         self.anchor = PlayheadAnchor()
+
+    @property
+    def dense(self):
+        return self.rows > 4
+
+    @dense.setter
+    def dense(self, value):
+        self.rows = 6 if value else 4
 
     def visible_tracks(self, song):
         tracks = list(song.visible_tracks)
-        count = 6 if self.dense else 4
+        count = self.rows
         selected = song.view.selected_track
         if selected in tracks:
             index = tracks.index(selected)
@@ -37,7 +47,7 @@ class ArrangePage:
         if song.is_playing and song.view.follow_song and not self.view_start <= beat < self.view_start+span:
             self.view_start = max(0., beat // span * span)
         tracks = self.visible_tracks(song)
-        pages.bind(("Arrange", tuple(tracks), self.view_bars, self.wide, self.dense))
+        pages.bind(("Arrange", tuple(tracks), self.view_bars, self.wide, self.rows))
         rows = []
         for track in tracks:
             clips = []
@@ -53,7 +63,7 @@ class ArrangePage:
                              mute=bool(track.mute), solo=bool(track.solo), arm=is_armed(track), clips=clips))
         loop = (bool(song.loop), float(song.loop_start), float(song.loop_length))
         data = dict(self.anchor.read(loop, beat, bool(song.is_playing), float(song.tempo)),
-                    viewStart=self.view_start, viewBars=self.view_bars, bar=bar, wide=self.wide, dense=self.dense,
+                    viewStart=self.view_start, viewBars=self.view_bars, bar=bar, wide=self.wide, dense=self.dense, rows=self.rows,
                     totalTracks=len(song.visible_tracks), trackOffset=self.track_offset, loopOn=loop[0],
                     loopStart=loop[1], loopLength=loop[2], recording=bool(song.is_playing and song.record_mode),
                     tracks=rows)
@@ -65,7 +75,7 @@ class ArrangePage:
         return dict(mode="Arrange", generation=pages.generation, title="Arrangement",
                     subtitle=subtitle,
                     arrange=data, softLabels=["1 bar", "2 bars", "4 bars", "8 bars", "Split" if self.wide else "Wide",
-                                              "6 Trk" if self.dense else "4 Trk", "Loop", "Playhead"],
+                                              "%d Trk" % self.rows, "Loop", "Playhead"],
                     softActive=active, softKeys=list(range(8)))
 
     def apply(self, pages, song, cmd):
@@ -83,7 +93,7 @@ class ArrangePage:
             elif index == 4:
                 self.wide = not self.wide
             elif index == 5:
-                self.dense = not self.dense
+                self.rows = self.row_counts[(self.row_counts.index(self.rows) + 1) % len(self.row_counts)]
             elif index == 6:
                 arrangement.toggle_loop(song)
             else:

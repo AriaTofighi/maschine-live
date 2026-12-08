@@ -74,8 +74,8 @@ final class PageControls: NSObject {
     }
 
     private func mapped(_ control: String) -> Bool {
-        // Don't intercept Group A-H when a track modifier (MUTE/SOLO/SELECT) is held!
-        if (muteHeld || soloHeld || selectHeld) && control.hasPrefix("g") { return false }
+        // Don't intercept Group A-H when a track modifier (MUTE/SOLO/SELECT/ERASE) is held!
+        if (muteHeld || soloHeld || selectHeld || eraseHeld) && control.hasPrefix("g") { return false }
         guard let b = mappings.match(control, mode: page?.mode ?? "Drum", shift: host.shiftHeld) else { return false }
         // If factory g1 -> edit.drums("Drums") has no track named "Drums", fall through to Track 1 direct select.
         if b.action == "edit.drums", let target = b.track, !host.tracks.isEmpty,
@@ -433,7 +433,9 @@ final class PageControls: NSObject {
         // Group A–H: Direct Track Select (or Mute/Solo/Arm with modifier, or Shift+A-H bank)
         if let groupIdx = button.groupIndex {
             if down {
-                if muteHeld {
+                if eraseHeld {
+                    host.bridge?.command("track.delete", session: host.session, fields: ["index": groupIdx])
+                } else if muteHeld {
                     muteUsedAsChord = true
                     host.bridge?.command("track.mute", session: host.session, fields: ["index": groupIdx])
                 } else if soloHeld {

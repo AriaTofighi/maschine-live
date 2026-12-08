@@ -65,8 +65,12 @@ public struct ArrangeData: Decodable, Equatable {
     public let viewStart, bar, loopStart, loopLength, beat, tempo: Double
     public let viewBars, trackOffset, totalTracks: Int
     public let dense, wide, loopOn, playing, recording: Bool
+    /// Track rows on screen: 4, 6 or 8. Older scripts send only `dense` (6 rows).
+    public let rows: Int?
     public let anchorNs: UInt64
     public let tracks: [Track]
+
+    public var rowCount: Int { min(8, max(4, rows ?? (dense ? 6 : 4))) }
 
     // Treat both screens as a single canvas with one track header at its left edge.
     var width: Double { wide ? 872 : 392 }
@@ -88,7 +92,7 @@ public struct ArrangeData: Decodable, Equatable {
         guard let other else { return false }
         return viewStart == other.viewStart && viewBars == other.viewBars && bar == other.bar &&
             loopOn == other.loopOn && loopStart == other.loopStart && loopLength == other.loopLength &&
-            dense == other.dense && wide == other.wide && playing == other.playing &&
+            rowCount == other.rowCount && wide == other.wide && playing == other.playing &&
             recording == other.recording && tracks == other.tracks
     }
 }

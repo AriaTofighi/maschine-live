@@ -1035,22 +1035,25 @@ extension PanelFace {
         let origin = Double(panel*480)
         let left = panel == 0 ? 84.0 : 0.0
         let right = data.wide && panel == 0 ? 480.0 : 476.0
-        let height = data.dense ? 32.0 : 48.0
+        let rows = data.rowCount
+        let height = 192.0 / Double(rows)   // 48, 32 or 24 px
+        let compact = rows > 4
         guard (1...32).contains(data.viewBars), data.bar > 0 else { return }
         let count = data.viewBars * (data.wide ? 2 : 1)
         func x(_ beat: Double) -> Double { data.x(beat) - origin }
-        for (i, track) in data.tracks.prefix(data.dense ? 6 : 4).enumerated() {
+        for (i, track) in data.tracks.prefix(rows).enumerated() {
             let top = 52+Double(i)*height
             fill(box(left, top, right-left, height-2), i.isMultiple(of: 2) ? .surface : .raised, into: c)
             if panel == 0 {
                 fill(box(4, top, 78, height-2), track.selected ? .high : .surface, radius: 4, into: c)
                 fill(box(4, top, 4, height-2), .live(track.color), into: c)
-                text(track.name, 11, top+16, size: data.dense ? 10.5 : 12, width: 68, into: c)
+                text(track.name, 11, top + (rows == 8 ? 13 : 16), size: rows == 8 ? 9.5 : compact ? 10.5 : 12, width: rows == 8 ? 56 : 68, into: c)
                 var badgeX = 12.0
                 for (active, label, color) in [(track.mute, "M", RGB.mute), (track.solo, "S", .solo), (track.arm, "R", .rec)] where active {
-                    if data.dense { fill(box(badgeX, top+21, 5, 5), color, radius: 2, into: c) }
+                    if rows == 8 { fill(box(56 + badgeX, top+9, 4, 4), color, radius: 2, into: c) }
+                    else if compact { fill(box(badgeX, top+21, 5, 5), color, radius: 2, into: c) }
                     else { text(label, badgeX, top+35, size: 11, color: color, into: c) }
-                    badgeX += 14
+                    badgeX += rows == 8 ? 5 : 14
                 }
             }
         }
@@ -1065,17 +1068,17 @@ extension PanelFace {
         }
         c.saveGState()
         c.clip(to: box(left, 52, right - left, 192))
-        for (i, track) in data.tracks.prefix(data.dense ? 6 : 4).enumerated() {
+        for (i, track) in data.tracks.prefix(rows).enumerated() {
             let top = 54+Double(i)*height
             for clip in track.clips {
                 let clipStart = x(clip.start), clipEnd = x(clip.end)
                 let start = max(left, clipStart), end = min(right, clipEnd)
                 guard end > start else { continue }
                 let color = RGB.live(clip.color).mixed(into: .bg, track.mute ? 0.42 : 1)
-                fill(box(max(left - 4, clipStart), top, end - max(left - 4, clipStart) + min(4, clipEnd - end), height - 6),
-                     color, radius: 4, into: c)
+                fill(box(max(left - 4, clipStart), top, end - max(left - 4, clipStart) + min(4, clipEnd - end), height - (rows == 8 ? 4 : 6)),
+                     color, radius: rows == 8 ? 3 : 4, into: c)
                 if end-start >= 26, panel == 0 || clipStart >= left {
-                    text(clip.name, start+4, top+height/2, size: 11, color: color.foreground, width: end-start-8, into: c)
+                    text(clip.name, start+4, top+height/2, size: rows == 8 ? 9.5 : 11, color: color.foreground, width: end-start-8, into: c)
                 }
             }
         }

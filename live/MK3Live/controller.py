@@ -32,6 +32,7 @@ FAILURE_MESSAGES = {
     "edit.drums": "No single track with that name",
     "perform.set": "No device parameter for the strip",
     "track.arm": "This track can't be armed",
+    "track.delete": "No track on that group button",
     "view.toggle_arranger": "Can't switch views",
 }
 
@@ -134,6 +135,32 @@ class Transport:
         if tracks is None:
             tracks = getattr(song, "tracks", None)
         return list(tracks) if tracks else []
+
+    def _delete_track_index(self, song, index):
+        """ERASE + GROUP A–H: delete that track of the current 8-track bank. Live's Undo brings it back."""
+        visible = self._visible_tracks(song)
+        pos = self.track_offset + index
+        if not (0 <= pos < len(visible)):
+            return False
+        target = visible[pos]
+        tracks = list(getattr(song, "tracks", ()) or ())
+        if target not in tracks or not callable(getattr(song, "delete_track", None)):
+            return False
+        if len(tracks) < 2:
+            self.message = "Live needs at least one track"
+            return False
+        name = str(getattr(target, "name", "") or "Track")[:32]
+        if getattr(song.view, "selected_track", None) == target:
+            self.pages.locked_device = None
+            self.pages.rack_stack = []
+        try:
+            with undo_step(song):
+                song.delete_track(tracks.index(target))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            self.message = "Couldn't delete " + name
+            return False
+        self.message = "Deleted %s · Undo brings it back" % name
+        return True
 
     def _song_clock(self, song):
         """Anchor Live's beat position to the monotonic clock; re-anchored when transport or tempo changes."""
@@ -639,6 +666,9 @@ class Transport:
                 return False
             self.track_offset = max(0, self.track_offset + 8 * delta)
             return True
+        if action == "track.delete":
+            index = cmd.get("index")
+            return type(index) is int and self._delete_track_index(song, index)
         if action in ("track.mute", "track.solo", "track.arm"):
             index = cmd.get("index")
             if index is not None and type(index) is not int:

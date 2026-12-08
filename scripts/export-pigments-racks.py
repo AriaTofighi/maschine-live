@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Generate pre-mapped Ableton Live .adg Instrument Racks from Arturia Pigments NKS presets."""
 import argparse
-import gzip
 import json
 from pathlib import Path
-import re
-import struct
-import xml.etree.ElementTree as ET
+import subprocess
 
 # All 61 Arturia Pigments 7 NKS VST3 parameters (exact display_name + VST3 ParamID).
 # Written into Ableton Live 12's native Plug-In Default Configuration (Default.appc) so EVERY
@@ -117,180 +114,10 @@ def write_pigments_default_appc(library_root):
     return dest
 
 
-def unpack_msgpack(buf, pos=0):
-    b = buf[pos]
-    pos += 1
-    if b <= 0x7F:
-        return b, pos
-    if b >= 0xE0:
-        return b - 256, pos
-    if 0x80 <= b <= 0x8F:
-        n = b & 0xF
-        out = {}
-        for _ in range(n):
-            k, pos = unpack_msgpack(buf, pos)
-            v, pos = unpack_msgpack(buf, pos)
-            out[k] = v
-        return out, pos
-    if 0x90 <= b <= 0x9F:
-        n = b & 0xF
-        out = []
-        for _ in range(n):
-            v, pos = unpack_msgpack(buf, pos)
-            out.append(v)
-        return out, pos
-    if 0xA0 <= b <= 0xBF:
-        n = b & 0x1F
-        return buf[pos:pos + n].decode("utf-8", "replace"), pos + n
-    if b == 0xC0:
-        return None, pos
-    if b == 0xC2:
-        return False, pos
-    if b == 0xC3:
-        return True, pos
-    if b == 0xCC:
-        return buf[pos], pos + 1
-    if b == 0xCD:
-        return struct.unpack(">H", buf[pos:pos + 2])[0], pos + 2
-    if b == 0xCE:
-        return struct.unpack(">I", buf[pos:pos + 4])[0], pos + 4
-    if b == 0xD9:
-        n = buf[pos]
-        return buf[pos + 1:pos + 1 + n].decode("utf-8", "replace"), pos + 1 + n
-    if b == 0xDA:
-        n = struct.unpack(">H", buf[pos:pos + 2])[0]
-        return buf[pos + 2:pos + 2 + n].decode("utf-8", "replace"), pos + 2 + n
-    if b == 0xDC:
-        n = struct.unpack(">H", buf[pos:pos + 2])[0]
-        pos += 2
-        out = []
-        for _ in range(n):
-            v, pos = unpack_msgpack(buf, pos)
-            out.append(v)
-        return out, pos
-    if b == 0xDE:
-        n = struct.unpack(">H", buf[pos:pos + 2])[0]
-        pos += 2
-        out = {}
-        for _ in range(n):
-            k, pos = unpack_msgpack(buf, pos)
-            v, pos = unpack_msgpack(buf, pos)
-            out[k] = v
-        return out, pos
-    raise ValueError("Unsupported msgpack byte 0x%02x" % b)
-
-
-def parse_nksf(path):
-    data = Path(path).read_bytes()
-    if data[:4] != b"RIFF" or data[8:12] != b"NIKS":
-        raise ValueError("Not an NKSF file")
-    nisi, archive = {}, None
-    pos = 12
-    while pos + 8 <= len(data):
-        cid = data[pos:pos + 4]
-        sz = struct.unpack("<I", data[pos + 4:pos + 8])[0]
-        payload = data[pos + 8:pos + 8 + sz]
-        if cid == b"NISI" and len(payload) > 4:
-            nisi, _ = unpack_msgpack(payload, 4)
-        elif cid == b"PCHK":
-            idx = payload.find(b"22 serialization::archive")
-            if idx >= 0:
-                archive = payload[idx:]
-        pos += 8 + sz + (sz & 1)
-    if archive is None:
-        raise ValueError("No Pigments archive in NKSF")
-    macros = []
-    macro_values = []
-    for m in range(1, 5):
-        match = re.search(rb"Macro%d_Name\s+\d+\s+([^\x00\r\n]{1,24})" % m, archive)
-        label = match.group(1).decode("utf-8", "ignore").strip() if match else ""
-        macros.append(label or ("Macro %d" % m))
-        vmatch = re.search(rb"\bMacro%d\s+([0-9.eE+-]+)" % m, archive)
-        try:
-            norm = max(0.0, min(1.0, float(vmatch.group(1)))) if vmatch else 0.0
-        except ValueError:
-            norm = 0.0
-        macro_values.append(round(norm * 127.0, 4))
-    return nisi, archive, macros, macro_values
-
-
-def build_template_xml(template_adg):
-    with gzip.open(template_adg, "rb") as f:
-        xml_bytes = f.read()
-    root = ET.fromstring(xml_bytes)
-
-    # 1. Remove any stray Macro/MIDI mapping (<KeyMidi>) on the Chain Mixer Volume and force 0.0 dB unity gain!
-    for mp in root.iter("MixerPreset"):
-        for vol in mp.iter("Volume"):
-            for km in list(vol.findall("KeyMidi")):
-                vol.remove(km)
-            manual = vol.find("Manual")
-            if manual is not None:
-                manual.set("Value", "1")
-
-    # 2. Hide Rack Macros and show the Pigments VST3 device directly in the chain!
-    #    Unmap ALL 61 VST3 parameters from Rack Macros (MacroControlIndex = -1) so Pigments owns its own
-    #    Macros 1-4 bi-directionally even when browsing presets manually inside Pigments' GUI.
-    mac_vis = next(root.iter("AreMacroControlsVisible"), None)
-    if mac_vis is not None:
-        mac_vis.set("Value", "false")
-    dev_vis = next(root.iter("AreDevicesVisible"), None)
-    if dev_vis is not None:
-        dev_vis.set("Value", "true")
-    for i in range(16):
-        mc = next(root.iter("MacroControls.%d" % i), None)
-        if mc is not None:
-            man = mc.find("Manual")
-            if man is not None:
-                man.set("Value", "0")
-
-    # Store all 61 NKS + special-filter parameters directly inside Vst3Preset/ParameterSettings with
-    # StoredAllParameters=true and MacroControlIndex=-1 so Live restores all 61 configured sliders
-    # directly on Pigments even when loading an .adg preset (where Live does not apply Default.appc).
-    sap = next(root.iter("StoredAllParameters"), None)
-    if sap is not None:
-        sap.set("Value", "true")
-    ps = next(root.iter("ParameterSettings"))
-    for el in list(ps):
-        ps.remove(el)
-    for idx, (_, pid) in enumerate(PIGMENTS_NKS_PARAMS):
-        item = ET.SubElement(ps, "PluginParameterSettings", {"Id": str(idx)})
-        ET.SubElement(item, "Index", {"Value": str(idx)})
-        ET.SubElement(item, "VisualIndex", {"Value": str(idx)})
-        ET.SubElement(item, "ParameterId", {"Value": str(pid)})
-        ET.SubElement(item, "Type", {"Value": "PluginFloatParameter"})
-        ET.SubElement(item, "MacroControlIndex", {"Value": "-1"})
-        mcr_wrap = ET.SubElement(item, "MidiControllerRange")
-        mcr = ET.SubElement(mcr_wrap, "MidiControllerRange", {"Id": "0"})
-        ET.SubElement(mcr, "Min", {"Value": "0"})
-        ET.SubElement(mcr, "Max", {"Value": "1"})
-        ET.SubElement(item, "LomId", {"Value": "0"})
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
-
-
-def safe_name(text):
-    cleaned = re.sub(r'[/:*?"<>|\\]+', "-", str(text or "").strip())
-    return cleaned[:80] or "Preset"
-
-
-def export_one(nksf_path, template_root_bytes, output_path):
-    nisi, archive, macros, _ = parse_nksf(nksf_path)
-    root = ET.fromstring(template_root_bytes)
-    hex_state = archive.hex().upper()
-    for tag in ("ProcessorState", "ControllerState"):
-        el = next(root.iter(tag), None)
-        if el is not None:
-            el.text = hex_state
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(output_path, "wb", compresslevel=1) as f:
-        f.write(ET.tostring(root, encoding="utf-8", xml_declaration=True))
-    return nisi, macros
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nks-dir", type=Path, default=Path("/Library/Arturia/Pigments/Third Party/Native Instruments/presets"))
-    parser.add_argument("--template", type=Path, default=Path(__file__).resolve().parents[1] / "dist/MK3 Studio Bench Project/MK3 Pigments.adg")
+    parser.add_argument("--template", type=Path, default=None)
     parser.add_argument("--library", type=Path, default=Path.home() / "Music/Ableton/User Library")
     parser.add_argument("--limit", type=int, default=0, help="Export at most N presets (0 = all)")
     parser.add_argument("--single", type=Path, default=None, help="Export a single .nksf file")
@@ -303,34 +130,20 @@ def main():
     if args.default_config_only:
         return
 
-    template_bytes = build_template_xml(args.template)
-    out_root = args.library / "Presets/Instruments/MK3Live Pigments"
-
-    if args.single is not None:
-        nisi, _, _, _ = parse_nksf(args.single)
-        types = nisi.get("types") or ["Unsorted"]
-        first_type = types[0][0] if isinstance(types[0], (list, tuple)) else types[0]
-        target = out_root / safe_name(first_type) / (safe_name(nisi.get("name") or args.single.stem) + ".adg")
-        export_one(args.single, template_bytes, target)
-        print(target)
-        return
-
-    files = sorted(args.nks_dir.glob("*.nksf"))
-    if args.limit > 0:
-        files = files[:args.limit]
-    exported = 0
-    for f in files:
-        try:
-            nisi, _, _, _ = parse_nksf(f)
-            types = nisi.get("types") or ["Unsorted"]
-            first_type = types[0][0] if isinstance(types[0], (list, tuple)) else types[0]
-            target = out_root / safe_name(first_type) / (safe_name(nisi.get("name") or f.stem) + ".adg")
-            if args.force or not target.exists():
-                export_one(f, template_bytes, target)
-            exported += 1
-        except Exception:
-            continue
-    print("Exported %d Pigments racks to %s" % (exported, out_root))
+    here = Path(__file__).resolve().parent
+    bundled = here.parent / "MacOS" / "MK3LiveHost"
+    cmd = [str(bundled)] if bundled.is_file() else ["swift", "run", "--package-path", str(here.parent), "-c", "release", "MK3LiveHost"]
+    cmd += ["--pigments-tool"]
+    if args.single:
+        cmd += ["adg", "--nksf", str(args.single)]
+    else:
+        cmd += ["export", "--nks-dir", str(args.nks_dir), "--limit", str(args.limit)]
+        if args.force:
+            cmd.append("--force")
+    cmd += ["--library", str(args.library)]
+    if args.template:
+        cmd += ["--template", str(args.template)]
+    subprocess.run(cmd, check=True)
 
 
 if __name__ == "__main__":

@@ -293,7 +293,7 @@ final class QuickFixTests: XCTestCase {
         XCTAssertTrue(host.controls.allowsHardwareTurn(0))
     }
 
-    func testPigmentsLabelsKeyByPerformanceTrackAndArrangerEnablesDesktopRecord() throws {
+    func testPigmentsLabelsFollowTheDevicesStateIdAndArrangerEnablesDesktopRecord() throws {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()
         host.session = "s1"
@@ -301,8 +301,8 @@ final class QuickFixTests: XCTestCase {
         host.updateDesktopControls()
         XCTAssertTrue(host.sessionRecord.isEnabled)
 
-        host.pigmentsMacros["Lead"] = ["Timbre", "Space", "Motion", "Drive"]
-        host.pigmentsMacros["Bass"] = ["Sub", "Grit", "Filter", "Punch"]
+        host.pigmentsEditor.cacheMacroNames(["Timbre", "Space", "Motion", "Drive"], forID: "aaaaaaaaaaaa")
+        host.pigmentsEditor.receive(device: PigmentsDevice(id: "aaaaaaaaaaaa", track: "Lead", count: 5, scope: "sound"))
         let sound = try JSONDecoder().decode(ControlPage.self, from: Data(
             #"{"mode":"Device","generation":1,"title":"Pigments","track":"Lead","rows":[{"label":"Macro 1","value":"0.5"}]}"#.utf8))
         XCTAssertEqual(host.pigmentsLabels(sound).rows?.first?.label, "Timbre")

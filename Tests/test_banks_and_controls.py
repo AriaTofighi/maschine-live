@@ -190,16 +190,6 @@ class BankAndSongwritingTests(unittest.TestCase):
         ])
         self.assertEqual([p.name for p in banks[6][1][:4]], ["F1 Level", "F1 FM Amount", "F1 Vactrol Time", "F1 Drive"])
         self.assertEqual([p.name for p in banks[7][1][:4]], ["F1 Feedback", "F1 Spread", "F2 Level", "F2 FM Amount"])
-        # Verify exported .adg template sets StoredAllParameters=true and writes all 61 unmapped ParameterSettings
-        tpl_path = Path(__file__).resolve().parents[1] / "dist/MK3 Studio Bench Project/MK3 Pigments.adg"
-        if tpl_path.exists():
-            import xml.etree.ElementTree as ET
-            root = ET.fromstring(mod.build_template_xml(tpl_path))
-            self.assertEqual(next(root.iter("StoredAllParameters")).attrib["Value"], "true")
-            ps = next(root.iter("ParameterSettings"))
-            self.assertEqual(len(ps), 61)
-            self.assertEqual({el.find("MacroControlIndex").attrib["Value"] for el in ps}, {"-1"})
-
     def test_device_lock_rack_drill_in_and_bank_jump(self):
         pages = Pages()
         inner_params = [mk_param("Device On"), mk_param("LP Freq"), mk_param("LP Reso")]

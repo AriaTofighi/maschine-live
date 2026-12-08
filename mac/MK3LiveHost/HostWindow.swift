@@ -357,49 +357,25 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         controls.pigmentsBrowserActive = true
     }
 
-    @objc func exportPigmentsLibrary() {
-        let devScript = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("scripts/export-pigments-racks.py")
-        let fallbackScript: URL? = FileManager.default.fileExists(atPath: devScript.path) ? devScript : nil
-        guard let script = Bundle.main.url(forResource: "export-pigments-racks", withExtension: "py") ?? fallbackScript,
-              let template = pigmentsTemplateURL else {
-            let alert = NSAlert()
-            alert.messageText = "Pigments exporter unavailable"
-            alert.informativeText = "Make sure Arturia Pigments and the MK3PigmentsTemplate.adg template are installed."
-            alert.runModal()
-            return
-        }
+    /// Menu hook for the Pigments library: rewrites every factory preset as a compiled Rack (state id + the 128-parameter
+    /// window) in the User Library, replacing old 61-parameter exports.
+    @objc func regeneratePigmentsRacks() {
         let library = abletonUserLibraryURL
         let alert = NSAlert()
-        alert.messageText = "Export Pigments Racks to Ableton User Library?"
-        alert.informativeText = "This generates pre-mapped .adg racks (with each preset's custom macro names and 8 knob banks) in \(library.path)/Presets/Instruments/MK3Live Pigments/."
-        alert.addButton(withTitle: "Export All")
+        alert.messageText = "Regenerate Pigments Racks?"
+        alert.informativeText = "This rewrites every factory preset as a Live Rack in \(library.path)/Presets/Instruments/MK3Live Pigments/, replacing older exports. Saved user patches and scratch Racks are left alone."
+        alert.addButton(withTitle: "Regenerate")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        liveStatus.stringValue = "Exporting Pigments racks…"
+        liveStatus.stringValue = "Regenerating Pigments racks…"
         setVisible(liveStatus, true)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            proc.arguments = [script.path, "--force", "--template", template.path, "--library", library.path]
-            let outPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = outPipe
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                let msg = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Done"
-                DispatchQueue.main.async {
-                    self.liveStatus.stringValue = msg.isEmpty ? "Pigments export complete" : msg
-                    self.setVisible(self.liveStatus, true)
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self.liveStatus.stringValue = "Export failed: \(error.localizedDescription)"
-                    self.setVisible(self.liveStatus, true)
-                }
-            }
-        }
+        pigments.regenerateExports(libraryRoot: library, progress: { [weak self] done, total in
+            self?.liveStatus.stringValue = "Regenerating Pigments racks… \(done)/\(total)"
+        }, completion: { [weak self] count in
+            guard let self else { return }
+            self.liveStatus.stringValue = count > 0 ? "Regenerated \(count) Pigments racks" : "Pigments regenerate failed"
+            self.setVisible(self.liveStatus, true)
+        })
     }
 
     @objc func choosePage(_ item: NSMenuItem) {
@@ -530,7 +506,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
                 .separator(),
                 item("Auto-Arm on Track Select (A–H)", #selector(toggleAutoArmOnSelect), target: self),
                 item("Browse Pigments Presets", #selector(openPigmentsBrowser), "p", [.command, .shift], target: self),
-                item("Export Pigments Racks to Live Library…", #selector(exportPigmentsLibrary), target: self),
+                item("Regenerate Pigments Racks…", #selector(regeneratePigmentsRacks), target: self),
                 .separator(),
                 item("Test Pad", #selector(hitPad), "t", target: self),
                 item("Panic", #selector(panicNotes), ".", target: self),

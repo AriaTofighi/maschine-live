@@ -18,6 +18,8 @@ public enum PanelFace: Equatable {
     case controls(ControlPage, panel: Int, status: StatusContext? = nil)
     case browser(ControlPage, detail: Bool, waveform: Waveform?, status: StatusContext? = nil)
     case pigmentsBrowser(PigmentsBrowserView, detail: Bool, waveform: Waveform?, status: StatusContext? = nil)
+    /// The Device page while the focused device is a Pigments: panel 0 navigates, panel 1 holds the eight knobs.
+    case pigmentsEditor(PigmentsEditorView, panel: Int, status: StatusContext? = nil)
     case drums(DrumLayout, selectedIndex: Int? = nil, status: StatusContext? = nil)
     case drumDetail(pad: DrumLayout.Pad?, editTrack: String, tempo: Double, playing: Bool, volume: String,
                     recordTarget: String, status: StatusContext? = nil)
@@ -25,7 +27,7 @@ public enum PanelFace: Equatable {
 
     // MARK: - Palette & Type
 
-    private struct RGB: Equatable {
+    struct RGB: Equatable {
         let r: CGFloat, g: CGFloat, b: CGFloat
         static let bg = RGB(0x0E0E10)
         static let surface = RGB(0x19191C)
@@ -66,7 +68,7 @@ public enum PanelFace: Equatable {
         }
     }
 
-    private enum Weight: Int { case medium, semibold, bold
+    enum Weight: Int { case medium, semibold, bold
         var trait: CGFloat { [0.23, 0.3, 0.4][rawValue] }
     }
 
@@ -130,7 +132,7 @@ public enum PanelFace: Equatable {
         switch self {
         case .waiting, .marker: return nil
         case let .track(_, _, s), let .transport(_, _, s), let .controls(_, _, s), let .browser(_, _, _, s),
-             let .pigmentsBrowser(_, _, _, s), let .drums(_, _, s): return s
+             let .pigmentsBrowser(_, _, _, s), let .drums(_, _, s), let .pigmentsEditor(_, _, s): return s
         case let .clipView(_, _, _, _, _, s), let .drumDetail(_, _, _, _, _, _, s): return s
         }
     }
@@ -140,7 +142,7 @@ public enum PanelFace: Equatable {
         switch self {
         case .track, .drums, .waiting: return 0
         case .transport, .drumDetail, .clipView: return 1
-        case let .controls(_, panel, _): return panel
+        case let .controls(_, panel, _), let .pigmentsEditor(_, panel, _): return panel
         case let .browser(_, detail, _, _), let .pigmentsBrowser(_, detail, _, _): return detail ? 1 : 0
         case let .marker(panel, _): return panel
         }
@@ -223,10 +225,10 @@ public enum PanelFace: Equatable {
 
     // MARK: - Drawing Primitives (top-left coordinates)
 
-    private static let H: CGFloat = 272
+    static let H: CGFloat = 272
 
     /// A rect given from the top of the screen, converted to CoreGraphics' bottom-left space.
-    private static func box(_ x: CGFloat, _ top: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
+    static func box(_ x: CGFloat, _ top: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
         CGRect(x: x, y: H - top - h, width: w, height: h)
     }
 
@@ -235,7 +237,7 @@ public enum PanelFace: Equatable {
                                      y: Int((H - r.maxY).rounded(.down))..<Int((H - r.minY).rounded(.up)))
     }
 
-    private static func fill(_ rect: CGRect, _ color: RGB, radius: CGFloat = 0, into c: CGContext) {
+    static func fill(_ rect: CGRect, _ color: RGB, radius: CGFloat = 0, into c: CGContext) {
         c.setFillColor(red: color.r, green: color.g, blue: color.b, alpha: 1)
         if radius > 0 {
             c.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
@@ -245,18 +247,18 @@ public enum PanelFace: Equatable {
         }
     }
 
-    private static func stroke(_ rect: CGRect, _ color: RGB, radius: CGFloat, width: CGFloat, into c: CGContext) {
+    static func stroke(_ rect: CGRect, _ color: RGB, radius: CGFloat, width: CGFloat, into c: CGContext) {
         c.setStrokeColor(red: color.r, green: color.g, blue: color.b, alpha: 1)
         c.setLineWidth(width)
         c.addPath(CGPath(roundedRect: rect.insetBy(dx: width / 2, dy: width / 2), cornerWidth: radius, cornerHeight: radius, transform: nil))
         c.strokePath()
     }
 
-    private enum Align { case left, center, right }
+    enum Align { case left, center, right }
 
     /// Draws one line of text with its baseline `baseline` points from the top of the screen.
     @discardableResult
-    private static func text(_ string: String, _ x: CGFloat, _ baseline: CGFloat, size: CGFloat = 13,
+    static func text(_ string: String, _ x: CGFloat, _ baseline: CGFloat, size: CGFloat = 13,
                              weight: Weight = .semibold, color: RGB = .text, width: CGFloat = 456,
                              align: Align = .left, into c: CGContext) -> CGFloat {
         guard !string.isEmpty else { return 0 }
@@ -277,7 +279,7 @@ public enum PanelFace: Equatable {
         return drawn
     }
 
-    private static func measure(_ string: String, size: CGFloat, weight: Weight) -> CGFloat {
+    static func measure(_ string: String, size: CGFloat, weight: Weight) -> CGFloat {
         CGFloat(CTLineGetTypographicBounds(style(size, weight).line(string), nil, nil, nil))
     }
 
@@ -529,6 +531,7 @@ public enum PanelFace: Equatable {
     public func renderDirtyRegions(into canvas: CGContext, replacing previous: PanelFace? = nil) -> [MK3DisplayProtocol.DirtyRect] {
         canvas.saveGState()
         defer { canvas.restoreGState() }
+        if let regions = renderPigmentsChanges(after: previous, into: canvas) { return regions }
         if let regions = renderPlayheadChange(after: previous, into: canvas) { return regions }
         if let regions = renderMeterChanges(after: previous, into: canvas) { return regions }
         if let rows = renderDrumDetailChanges(after: previous, into: canvas) {
@@ -592,6 +595,9 @@ public enum PanelFace: Equatable {
 
         case let .pigmentsBrowser(view, detail, waveform, status):
             renderPigmentsBrowser(view: view, detail: detail, waveform: waveform, status: status, into: c)
+
+        case let .pigmentsEditor(view, panel, status):
+            renderPigmentsEditor(view: view, panel: panel, status: status, into: c)
 
         case let .drums(layout, selectedOverride, status):
             Self.drawDrumModeButtons(status, panel: 0, into: c)
@@ -1118,5 +1124,251 @@ extension PanelFace {
         c.clip(to: strips)
         _ = render(into: c)
         return strips.map(Self.dirty)
+    }
+}
+
+// MARK: - Pigments editor
+
+extension PanelFace {
+    /// Mod source colours by catalog group: keyboard pink, envelopes orange, LFOs yellow, Functions green, Random
+    /// purple, Combinate red, macros cyan.
+    static func sourceColor(_ group: String) -> RGB {
+        switch group {
+        case "key": return RGB(0xFF6FB5)
+        case "env": return RGB(0xFF9A3C)
+        case "lfo": return RGB(0xF2D338)
+        case "func": return RGB(0x4FD47A)
+        case "rand": return RGB(0xA77BFF)
+        case "comb": return RGB(0xFF5A5A)
+        case "macro": return RGB(0x3FD0E8)
+        default: return .secondary
+        }
+    }
+
+    /// Where the Phase 5 drawings go: left display, below the section title.
+    static let pigmentsVisualizationRect = box(4, 92, 472, 148)
+
+    /// Draws one dial: a track and a value arc. `bipolar` fills from the middle.
+    private static func drawDial(center: CGPoint, radius: CGFloat, norm: Double, bipolar: Bool, accent: RGB,
+                                 track: RGB, width: CGFloat, into c: CGContext) {
+        let start: CGFloat = 5 * .pi / 4, sweep: CGFloat = 3 * .pi / 2
+        let n = max(0, min(1, CGFloat(norm)))
+        let value = start - n * sweep
+        c.saveGState()
+        c.setLineCap(.round)
+        c.setLineWidth(width)
+        c.setStrokeColor(red: track.r, green: track.g, blue: track.b, alpha: 1)
+        c.addArc(center: center, radius: radius, startAngle: start, endAngle: start - sweep, clockwise: true)
+        c.strokePath()
+        c.setStrokeColor(red: accent.r, green: accent.g, blue: accent.b, alpha: 1)
+        if bipolar {
+            if abs(n - 0.5) > 0.005 {
+                c.addArc(center: center, radius: radius, startAngle: .pi / 2, endAngle: value, clockwise: n > 0.5)
+                c.strokePath()
+            }
+        } else if n > 0.005 {
+            c.addArc(center: center, radius: radius, startAngle: start, endAngle: value, clockwise: true)
+            c.strokePath()
+        }
+        c.restoreGState()
+    }
+
+    /// One arc per routed source (at most four), outside the dial: from the knob's value by the route's depth, so a route of
+    /// -50 % reaches back half the range and +100 % to the end. Bipolar around 0.5: the matrix stores 0.5 as no modulation.
+    /// A route with no depth yet shows as a dot at the knob's value. Staged routes are dashed.
+    static func drawModRings(_ rings: [PigmentsEditorView.Ring], center: CGPoint, norm: Double, into c: CGContext) {
+        guard !rings.isEmpty else { return }
+        let start: CGFloat = 5 * .pi / 4, sweep: CGFloat = 3 * .pi / 2
+        let n = max(0, min(1, CGFloat(norm)))
+        c.saveGState()
+        c.setLineCap(.round)
+        for (i, ring) in rings.prefix(4).enumerated() {
+            let color = sourceColor(ring.color)
+            // Kept clear of the label above the dial: four rings end 27 px out.
+            let radius = 20.5 + CGFloat(i) * 2.2
+            let depth = CGFloat((ring.amount - 0.5) * 2)
+            let end = max(0, min(1, n + depth))
+            c.setStrokeColor(red: color.r, green: color.g, blue: color.b, alpha: 1)
+            c.setLineWidth(2)
+            c.setLineDash(phase: 0, lengths: ring.staged ? [3, 2] : [])
+            if abs(end - n) < 0.01 {
+                let a = start - n * sweep
+                c.setFillColor(red: color.r, green: color.g, blue: color.b, alpha: 1)
+                c.fillEllipse(in: CGRect(x: center.x + radius * cos(a) - 1.5, y: center.y + radius * sin(a) - 1.5, width: 3, height: 3))
+            } else {
+                c.addArc(center: center, radius: radius, startAngle: start - n * sweep, endAngle: start - end * sweep, clockwise: end > n)
+                c.strokePath()
+            }
+        }
+        c.restoreGState()
+    }
+
+    private static func drawEditorTile(_ tile: PigmentsEditorView.Tile, col: Int, row: Int, touched: Bool, accent: RGB, into c: CGContext) {
+        let x = CGFloat(4 + col * 118)
+        let top = CGFloat(36 + row * 90)
+        let card = box(x, top, 114, 86)
+        let cx = card.midX
+        switch tile.state {
+        case .empty:
+            fill(card, .surface.mixed(into: .bg, 0.35), radius: 8, into: c)
+        case .hidden:
+            fill(card, .bg, radius: 8, into: c)
+            stroke(card, tile.target ? .ring : .high, radius: 8, width: 1.5, into: c)
+            text(tile.label, cx, top + 17, size: 12, weight: .medium, color: .tertiary, width: 104, align: .center, into: c)
+            text("Not in window", cx, top + 52, size: 12, weight: .medium, color: .tertiary, width: 104, align: .center, into: c)
+            if !tile.value.isEmpty {
+                text(tile.value, cx, top + 70, size: 11, weight: .semibold, width: 104, align: .center, into: c)
+            } else if !tile.rings.isEmpty {
+                let routes = tile.rings.count == 1 ? "1 route" : "\(tile.rings.count) routes"
+                text(routes, cx, top + 70, size: 11, weight: .medium, color: .secondary, width: 104, align: .center, into: c)
+            } else {
+                text("D8 adds it", cx, top + 70, size: 11, weight: .medium, color: .tertiary, width: 104, align: .center, into: c)
+            }
+        case .live:
+            fill(card, touched || tile.target ? .high : .surface, radius: 8, into: c)
+            text(tile.label, cx, top + 17, size: 12, weight: touched ? .semibold : .medium,
+                 color: touched ? .text : .secondary, width: 104, align: .center, into: c)
+            let center = CGPoint(x: cx, y: H - (top + 48))
+            drawDial(center: center, radius: 18, norm: tile.norm, bipolar: tile.bipolar,
+                     accent: accent, track: touched ? .ring : .high, width: 4, into: c)
+            drawModRings(tile.rings, center: center, norm: tile.norm, into: c)
+            text(tile.value, cx, top + 81, size: touched ? 15 : 14, weight: .semibold, width: 106, align: .center, into: c)
+        }
+    }
+
+    private static func drawVisualization(_ viz: PigmentsEditorView.Visualization, accent: RGB, into c: CGContext) {
+        let area = pigmentsVisualizationRect
+        fill(area, .surface, radius: 8, into: c)
+        let hex = UInt32(max(0, min(1, accent.r)) * 255 + 0.5) << 16 | UInt32(max(0, min(1, accent.g)) * 255 + 0.5) << 8
+            | UInt32(max(0, min(1, accent.b)) * 255 + 0.5)
+        if PigmentsDrawings.draw(viz.drawing, title: viz.title, detail: viz.detail, in: area, accent: hex, into: c) { return }
+        text(viz.title, area.midX, 148, size: 24, weight: .bold, width: 440, align: .center, into: c)
+        text(viz.detail, area.midX, 176, size: 14, weight: .medium, color: .secondary, width: 440, align: .center, into: c)
+    }
+
+    private static func drawEditorMenu(_ view: PigmentsEditorView, into c: CGContext) {
+        text(view.menuTitle ?? "", 12, 106, size: 13, weight: .semibold, color: .secondary, width: 456, into: c)
+        let visible = 5
+        let selected = view.menuRows.firstIndex { $0.selected } ?? 0
+        let first = max(0, min(max(0, view.menuRows.count - visible), selected - visible + 1))
+        for (i, row) in view.menuRows.dropFirst(first).prefix(visible).enumerated() {
+            let top = CGFloat(114 + i * 23)
+            if row.selected { fill(box(4, top, 472, 22), .high, radius: 5, into: c) }
+            let trailing = row.detail.isEmpty ? 0 : text(row.detail, 462, top + 16, size: 13, weight: .medium,
+                                                         color: row.staged ? .mute : .secondary, width: 230, align: .right, into: c) + 12
+            text(row.title, 14, top + 16, size: 15, weight: row.selected ? .semibold : .medium,
+                 color: row.selected ? .text : .secondary, width: 440 - trailing, into: c)
+        }
+        text(view.menuHint, 12, 242, size: 12, weight: .medium, color: .tertiary, width: 456, into: c)
+    }
+
+    private static func drawModGrid(_ view: PigmentsEditorView, into c: CGContext) {
+        text("Mod assign · " + (view.modTarget ?? "touch a knob first"), 12, 102, size: 14, weight: .semibold,
+             width: 340, into: c)
+        text(view.modPage == 0 ? "SHIFT: more sources" : "Page 2 · release SHIFT", 468, 102, size: 12, weight: .medium,
+             color: .tertiary, width: 130, align: .right, into: c)
+        for index in view.chips.indices {
+            // Pad 1 is bottom-left, so the first four chips go on the bottom row.
+            let col = index % 4, row = 3 - index / 4
+            let x = CGFloat(4 + col * 118), top = CGFloat(108 + row * 30)
+            let chip = view.chips[index]
+            guard !chip.label.isEmpty else { continue }
+            let color = sourceColor(chip.color)
+            fill(box(x, top, 114, 27), chip.routed ? color : color.mixed(into: .bg, 0.22), radius: 6, into: c)
+            if chip.active { stroke(box(x, top, 114, 27), .text, radius: 6, width: 2, into: c) }
+            let ink: RGB = chip.routed ? color.foreground : .text
+            text(chip.label, x + 8, top + 18, size: 12, weight: .semibold, color: ink,
+                 width: chip.amount.isEmpty ? 98 : 62, into: c)
+            if !chip.amount.isEmpty {
+                text(chip.amount, x + 106, top + 18, size: 12, weight: .semibold, color: ink, width: 40, align: .right, into: c)
+            }
+        }
+    }
+
+    private func renderPigmentsChanges(after previous: PanelFace?, into c: CGContext) -> [MK3DisplayProtocol.DirtyRect]? {
+        guard case let .pigmentsEditor(view, panel, status) = self,
+              case let .pigmentsEditor(old, priorPanel, priorStatus) = previous, panel == priorPanel,
+              status?.legend == nil else { return nil }
+        var comparableStatus = priorStatus
+        comparableStatus?.touchedKnobs = status?.touchedKnobs ?? []
+        guard Self.statusEqualForPanel(status, comparableStatus, panel: panel) else { return nil }
+
+        var comparable = old
+        comparable.tiles = view.tiles
+        comparable.visualization = view.visualization
+        guard comparable == view else { return nil }
+        let accent = RGB.live(status?.trackColor)
+        if panel == 0 {
+            guard view.menuTitle == nil, view.modTarget == nil, view.chips.isEmpty,
+                  view.visualization != old.visualization else { return [] }
+            let area = Self.pigmentsVisualizationRect
+            Self.fill(area, .bg, into: c)
+            Self.drawVisualization(view.visualization, accent: accent, into: c)
+            return [Self.dirty(area)]
+        }
+        guard view.tiles.count == old.tiles.count else { return nil }
+        var regions = [MK3DisplayProtocol.DirtyRect]()
+        for (i, tile) in view.tiles.prefix(8).enumerated() {
+            let touched = status?.touchedKnobs.contains(i) == true
+            guard tile != old.tiles[i] || touched != (priorStatus?.touchedKnobs.contains(i) == true) else { continue }
+            let col = i % 4, row = i / 4
+            let area = Self.box(CGFloat(4 + col * 118), CGFloat(36 + row * 90), 114, 86).insetBy(dx: -1, dy: -1)
+            Self.fill(area, .bg, into: c)
+            Self.drawEditorTile(tile, col: col, row: row, touched: touched, accent: accent, into: c)
+            regions.append(Self.dirty(area))
+        }
+        return regions
+    }
+
+    private func renderPigmentsEditor(view: PigmentsEditorView, panel: Int, status: StatusContext?, into c: CGContext) {
+        let accent = RGB.live(status?.trackColor)
+        let start = panel * 4
+        let labels = Array(view.buttonLabels.dropFirst(start).prefix(4))
+        var active: Set<Int> = view.activeButton.map { ($0 >= start && $0 < start + 4) ? [$0 - start] : [] } ?? []
+        if panel == 1 && view.d8Highlighted { active.insert(3) }
+        if let r = status?.noteRepeat {
+            // Note Repeat takes D1-D8 while it is on.
+            let buttons = Self.repeatButtons(r, panel: panel)
+            Self.drawButtons(buttons.0, active: buttons.1, into: c)
+        } else {
+            Self.drawButtons(labels, active: active, into: c)
+        }
+
+        if panel == 0 {
+            for (i, group) in view.groups.prefix(4).enumerated() {
+                let x = CGFloat(4 + i * 118)
+                if i == view.activeGroup {
+                    Self.fill(Self.box(x, 34, 114, 20), .high, radius: 5, into: c)
+                    Self.text(group, x + 57, 49, size: 12.5, weight: .semibold, width: 104, align: .center, into: c)
+                } else {
+                    Self.text(group, x + 57, 49, size: 12.5, weight: .medium, color: .tertiary, width: 104, align: .center, into: c)
+                }
+            }
+            let detail = Self.measure(view.sectionDetail, size: 13, weight: .medium)
+            Self.text(view.sectionDetail, 468, 80, size: 13, weight: .medium, color: .secondary, width: 230, align: .right, into: c)
+            Self.text(view.sectionTitle, 12, 80, size: 20, weight: .semibold, width: 440 - min(230, detail), into: c)
+            if view.modTarget != nil || !view.chips.isEmpty {
+                Self.drawModGrid(view, into: c)
+                Self.text(view.modRoutes, 12, 242, size: 12, weight: .medium, color: .secondary, width: 456, into: c)
+            } else if view.menuTitle != nil {
+                Self.drawEditorMenu(view, into: c)
+            } else {
+                Self.drawVisualization(view.visualization, accent: accent, into: c)
+            }
+        } else {
+            for (i, tile) in view.tiles.prefix(8).enumerated() {
+                Self.drawEditorTile(tile, col: i % 4, row: i / 4, touched: status?.touchedKnobs.contains(i) == true,
+                                    accent: accent, into: c)
+            }
+            if let blend = view.blend {
+                Self.fill(Self.box(12, 217, 456, 6), .high, radius: 3, into: c)
+                Self.fill(Self.box(12, 217, max(6, 456 * CGFloat(max(0, min(1, blend.fraction)))), 6), accent, radius: 3, into: c)
+                Self.text(blend.label, 240, 240, size: 13, weight: .semibold, width: 456, align: .center, into: c)
+            } else {
+                Self.text(view.footer, 12, 240, size: 13, weight: .medium,
+                          color: view.footerWarning ? .mute : .secondary, width: 456, into: c)
+            }
+        }
+        Self.drawStatus(status, panel: panel, into: c)
     }
 }

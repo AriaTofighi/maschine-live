@@ -141,8 +141,14 @@ final class PageControls: NSObject {
 
     private func updatePadRouting() {
         let drumModifierPad = (page?.mode == "Drum" || host.activePadMode == "Drum") && (muteHeld || soloHeld || selectHeld || eraseHeld)
-        host.input.setControlPage(pendingMode != nil || !controlPads.isEmpty || page?.mode == "Step" || page?.mode == "Session" || drumModifierPad || host.noteRepeater.isEnabled)
+        host.input.setControlPage(pendingMode != nil || !controlPads.isEmpty || page?.mode == "Step" || page?.mode == "Session" || drumModifierPad || host.noteRepeater.isEnabled || host.pigmentsEditor.modAssignActive)
     }
+
+    /// Pads held as mod sources while SAMPLING is held in the Pigments editor.
+    private var modPads = Set<Int>()
+
+    /// The Device page is showing the Pigments editor.
+    var editorOn: Bool { page?.mode == "Device" && pendingMode == nil && host.pigmentsEditor.isActive }
 
     private var lastHeartbeat = 0.0
     private var lastStrumPitch: UInt8?
@@ -176,6 +182,7 @@ final class PageControls: NSObject {
         pendingPadReleases.removeAll()
         controlPadPeaks.removeAll()
         padGate.reset()
+        modPads.removeAll()
         tokens.removeAll()
         blockedTouches = touched
         remainder = Array(repeating: 0, count: 8)
@@ -279,7 +286,7 @@ final class PageControls: NSObject {
         if down && mapped(button.identifier) { return true }
         defer {
             if [.select, .erase, .swing, .rec, .mute, .solo, .volume, .tempo, .noteRepeat,
-                .pitch, .mod, .performFX, .notes, .pattern, .events].contains(button) {
+                .pitch, .mod, .performFX, .notes, .pattern, .events, .sampling, .fileSave].contains(button) {
                 updatePadRouting()
                 host.updateLEDs()
                 host.updateLiveFaces()
@@ -416,6 +423,13 @@ final class PageControls: NSObject {
         if button == .select { selectHeld = down; return false }
         if button == .erase { eraseHeld = down; return false }
 
+        // Pigments editor: sections, sub-pages, Structure/Apply, mod assign, snapshots, Save.
+        if let handled = pigmentsEditorButton(button, down: down) {
+            host.updateLiveFaces()
+            host.updateLEDs()
+            return handled
+        }
+
         // Group A–H: Direct Track Select (or Mute/Solo/Arm with modifier, or Shift+A-H bank)
         if let groupIdx = button.groupIndex {
             if down {
@@ -532,6 +546,10 @@ final class PageControls: NSObject {
             }
             host.updateLiveFaces(continuous: true)
             guard let page else { return false }
+            if down && pendingMode == nil && editorOn && host.pigmentsEditor.knobTouched(i, erase: eraseHeld) == .handled {
+                host.updateLiveFaces(continuous: true)
+                return true
+            }
             if down && pendingMode == nil && (["Mixer", "Device", "Channel"].contains(page.mode) || soundPage) {
                 let token = UUID().uuidString
                 tokens[i] = token
@@ -598,6 +616,63 @@ final class PageControls: NSObject {
         default: return false
         }
         return true
+    }
+
+    /// What each button does while the Device page is the Pigments editor. Nil leaves the button to the normal handling.
+    private func pigmentsEditorButton(_ button: MK3Button, down: Bool) -> Bool? {
+        let editor = host.pigmentsEditor
+        if button == .sampling && !down { editor.setModAssign(false) }
+        guard editorOn else { return nil }
+        if button == .sampling {
+            editor.setModAssign(down)
+            return true
+        }
+        if editor.menuOpen {
+            switch button {
+            case .navPush, .navRight: if down { editor.menuPush() }; return true
+            case .navUp: if down { editor.menuMove(-1) }; return true
+            case .navDown: if down { editor.menuMove(1) }; return true
+            // Tilting left goes back a level, as in the Browser; it never reaches the device page (LOCK, device switch).
+            case .navLeft: if down { editor.menuBack() }; return true
+            // PLUG-IN closes the menu without switching Pigments off.
+            case .plugin: if down { editor.closeMenu() }; return true
+            case .d8, .shift, .erase, .select, .navTouch, .sampling, .play, .stop, .rec: break
+            default:
+                if down && button.knobTouchIndex == nil { editor.closeMenu() }
+            }
+        } else if button == .navPush && !host.shiftHeld {
+            // A plain push would drill into the Pigments Rack, which the editor doesn't show: it opens Structure instead.
+            if down { editor.encoderPush() }
+            return true
+        }
+        switch button {
+        case .arrowLeft, .arrowRight:
+            if down {
+                let delta = button == .arrowLeft ? -1 : 1
+                if host.shiftHeld { editor.stepGroup(delta) } else { editor.stepSection(delta) }
+            }
+            return true
+        case .d1, .d2, .d3, .d4, .d5, .d6, .d7:
+            if down, let i = button.displayButtonIndex { editor.selectSubpage(i) }
+            return true
+        case .d8:
+            if down { editor.d8(shift: host.shiftHeld) }
+            return true
+        case .fileSave:
+            guard host.shiftHeld else { return nil }
+            if down { editor.save() }
+            return true
+        case .macroSet:
+            guard editor.hasMK3State else { return nil }
+            if down { if host.shiftHeld { editor.storeSnapshot() } else { editor.recallSnapshot() } }
+            return true
+        case .variation:
+            guard editor.hasMK3State else { return nil }
+            if down { editor.randomizeSection() }
+            return true
+        default:
+            return nil
+        }
     }
 
     /// PATTERN + D1–D8 picks loop length/position in Arrangement or Session record length/overdub.
@@ -747,6 +822,36 @@ final class PageControls: NSObject {
         let hardwareNoteOn = hardware && flags == 0x1 && pressure >= pressLimit
         let hardwareNoteOff = hardware && (flags == 0x2 || flags == 0x3)
 
+        // SAMPLING held in the Pigments editor: the pads are mod sources and play nothing.
+        if (host.pigmentsEditor.modAssignActive && (controlPads.contains(index) || !bank.isDown(index))) || modPads.contains(index) {
+            if controlPads.contains(index) {
+                if hardwareNoteOff || pressure <= releaseLimit {
+                    handleControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
+                                            hardware: hardware, hardwareNoteOff: hardwareNoteOff, nowNS: nowNS) { [weak self] in
+                        self?.modPads.remove(index)
+                        self?.host.schedulePadFeedback()
+                    }
+                    return true
+                }
+                cancelPendingPadRelease(index)
+                controlPadPeaks[index] = max(controlPadPeaks[index] ?? 0, pressure)
+                return true
+            }
+            if hardwareNoteOff {
+                padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
+                return true
+            }
+            if acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
+                                      hardware: hardware, hardwareNoteOn: hardwareNoteOn, nowNS: nowNS) {
+                controlPads.insert(index)
+                modPads.insert(index)
+                controlPadPeaks[index] = pressure
+                host.pigmentsEditor.modPad(printed: PadBank.printedIndex(index), erase: eraseHeld, page: host.shiftHeld ? 1 : 0)
+                host.schedulePadFeedback()
+            }
+            return true
+        }
+
         // Keep a performance press and its release on the same input path even when SHIFT changes.
         if !controlPads.contains(index) && (host.shiftHeld || bank.isDown(index)) {
             if hardwareNoteOff && bank.isDown(index) {
@@ -868,6 +973,8 @@ final class PageControls: NSObject {
         padGate.reset()
         for i in controlPads { send("padUp", ["index": i]) }
         controlPads.removeAll()
+        modPads.removeAll()
+        host.pigmentsEditor.setModAssign(false)
         selectHeld = false
         recordHeld = false
         eraseHeld = false
@@ -880,6 +987,11 @@ final class PageControls: NSObject {
         if patternHeld && host.arranger {
             menuUsed = true
             host.bridge?.command("loop.move", session: host.session, fields: ["delta": step, "fine": host.shiftHeld])
+            return
+        }
+        if editorOn && host.pigmentsEditor.menuOpen {
+            host.pigmentsEditor.menuMove(step)
+            host.updateLiveFaces()
             return
         }
         if masterMode == .volume {
@@ -1019,6 +1131,10 @@ final class PageControls: NSObject {
     func turn(_ index: Int, delta: Int, span: Int) -> Bool {
         if patternHeld && host.arranger {
             turnLoopBrace(index, delta: delta, span: span)
+            return true
+        }
+        if editorOn, host.pigmentsEditor.knobTurned(index, delta: delta, span: span, fine: host.shiftHeld) {
+            host.updateLiveFaces(continuous: true)
             return true
         }
         guard allowsHardwareTurn(index) else { return true }

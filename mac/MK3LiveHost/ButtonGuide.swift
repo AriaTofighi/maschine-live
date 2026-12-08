@@ -12,12 +12,21 @@ enum ButtonGuide {
         /// What it does, by page. "*" applies to pages without their own text.
         let action: [String: String]
         let shift: String?
+        /// SHIFT text for a page that differs from `shift`; an empty string means SHIFT does nothing there.
+        let shiftOn: [String: String]
 
-        init(_ name: String, _ controls: [HardwareControl], _ action: [String: String], shift: String? = nil) {
+        init(_ name: String, _ controls: [HardwareControl], _ action: [String: String], shift: String? = nil,
+             shiftOn: [String: String] = [:]) {
             self.name = name
             self.controls = controls
             self.action = action
             self.shift = shift
+            self.shiftOn = shiftOn
+        }
+
+        func shiftText(on page: String) -> String? {
+            if let text = shiftOn[page] { return text.isEmpty ? nil : text }
+            return shift
         }
 
         func text(on page: String) -> String? { action[page] ?? action["*"] }
@@ -36,26 +45,39 @@ enum ButtonGuide {
                   .merging(["Arrange": "Loop position, start, end, playhead, zoom and scroll", "Mixer": "Track volume, pan or send", "Device": "Edit the device",
                             "Channel": "Edit the selected track",
                             "Step": "Velocity, length, chance and swing of the step",
-                            "Browser": "Pigments: type, character, bank, preset"]) { $1 },
+                            "Browser": "Pigments: type, character, bank, preset",
+                            "Pigments": "Edit the section’s 8 knobs · hold ERASE + touch: back to the preset"]) { $1 },
               shift: "Fine adjustment"),
         Entry("◀ ▶", [.button(.arrowLeft), .button(.arrowRight)],
               ["Arrange": "Scroll half a screen", "Drum": "Drum Rack bank", "Keys": "Octave", "Chords": "Octave", "Mixer": "Previous or next 8 tracks",
                "Device": "Parameter bank", "Channel": "Previous or next track", "Session": "Move 4 tracks",
-               "Step": "Step page", "Browser": "Up a folder or open it · Pigments: 8 presets"],
-              shift: "Drum, Keys, Chords: previous or next knob bank"),
+               "Step": "Step page", "Browser": "Up a folder or open it · Pigments: 8 presets",
+               "Pigments": "Previous or next section"],
+              shift: "Drum, Keys, Chords: previous or next knob bank",
+              shiftOn: ["Pigments": "Previous or next group"]),
         Entry("Encoder", [.encoder, .button(.navLeft), .button(.navRight), .button(.navUp), .button(.navDown)],
               ["Arrange": "Scroll bars or select track", "Keys": "Turn: root note · Up/down: scale", "Chords": "Turn: root note · Up/down: scale",
                "Mixer": "Turn: Volume, Pan, Send · Up/down: send", "Device": "Turn: device · Up/down: bank",
                "Channel": "Select track", "Session": "Move the 4 × 4 block", "Step": "Step page",
                "Browser": "Scroll the list", "Drum": "Volume, swing or tempo when latched",
+               "Pigments": "Structure menu (D8) open: turn to choose",
                "*": "Volume, swing or tempo when latched"]),
         Entry("Encoder push", [.button(.navPush)],
               ["Arrange": "Toggle follow", "Device": "Enter the Rack", "Mixer": "Show returns", "Browser": "Open the folder or load",
-               "*": "—"], shift: "Device: leave the Rack"),
+               "Pigments": "Structure menu open: stage the choice", "*": "—"],
+              shift: "Device: leave the Rack", shiftOn: ["Pigments": ""]),
         Entry("Pads", (0..<16).map { .pad($0) },
               ["Drum": "Play the Drum Rack", "Keys": "Play notes in the shared key (synced with Live’s scale by default)", "Chords": "Play chords",
-               "Session": "Launch clips", "Step": "Add or select steps", "*": "Keep playing the last pad mode"],
-              shift: "1–4 Undo/Redo · 5–8 Quant/Nudge · 9–12 Clear/Copy/Paste · 13–16 Semi/Oct"),
+               "Session": "Launch clips", "Step": "Add or select steps", "*": "Keep playing the last pad mode",
+               "Pigments": "Hold SAMPLING: pads are mod sources · tap routes the knob you touched · ERASE + pad removes it"],
+              shift: "1–4 Undo/Redo · 5–8 Quant/Nudge · 9–12 Clear/Copy/Paste · 13–16 Semi/Oct",
+              shiftOn: ["Pigments": "With SAMPLING held: the second page of sources"]),
+        Entry("D1 – D7", [.d1, .d2, .d3, .d4, .d5, .d6, .d7].map { HardwareControl.button($0) },
+              ["Pigments": "Sub-pages of the section"]),
+        Entry("D8", [.button(.d8)], ["Pigments": "Structure menu · then Apply the staged edits, or Make editable"],
+              shiftOn: ["Pigments": "Discard the staged edits"]),
+        Entry("SAMPLING", [.button(.sampling)], ["Pigments": "Hold: mod assign. Touch a knob, tap a pad, turn the knob for the amount"]),
+        Entry("FILE", [.button(.fileSave)], ["Pigments": "With SHIFT: save the patch to your User Library"]),
 
         Entry("Buttons 5 · 6", [], ["Browser": "Pigments: preview, auto-preview"],
               shift: "Star the preset · show favorites, recent, all"),
@@ -72,6 +94,7 @@ enum ButtonGuide {
               ["Session": "Hold + pad: delete the clip",
                "Step": "Hold + pad: delete the step",
                "Device": "Hold + PLUG-IN: delete the device",
+               "Pigments": "Hold + knob touch: back to the preset · hold SAMPLING + pad: remove the route",
                "*": "Hold + REC or DUPLICATE: delete active clip"]),
         Entry("TAP", [.button(.tap)], ["*": "Tap tempo"], shift: "Metronome on or off"),
         Entry("FOLLOW", [.button(.follow)], ["*": "Follow on or off"]),
@@ -85,8 +108,9 @@ enum ButtonGuide {
         Entry("NOTE REPEAT", [.button(.noteRepeat)], ["*": "Hold and play pads to repeat. D1–D8: rate"], shift: "Latch"),
         Entry("VOLUME · SWING · TEMPO", [.button(.volume), .button(.swing), .button(.tempo)],
               ["*": "Encoder sets it. Press again to release"]),
-        Entry("MACRO", [.button(.macroSet)], ["*": "Next Rack macro variation"], shift: "Store a variation"),
-        Entry("VARIATION", [.button(.variation)], ["*": "Randomize the Rack’s macros"]),
+        Entry("MACRO", [.button(.macroSet)], ["*": "Next Rack macro variation", "Pigments": "Recall snapshot A or B · knob 8 blends"],
+              shift: "Store a variation", shiftOn: ["Pigments": "Store snapshot A, then B"]),
+        Entry("VARIATION", [.button(.variation)], ["*": "Randomize the Rack’s macros", "Pigments": "Randomize this section"]),
         Entry("LOCK", [.button(.lock)], ["*": "Keep the Device page on this device"]),
         Entry("AUTO", [.button(.auto)], ["*": "Automation arm"]),
         Entry("ARRANGER", [.button(.arranger)], ["*": "Open Arrangement"], shift: "Switch Live’s desktop view"),
@@ -116,9 +140,13 @@ enum ButtonGuide {
         let lines = entries.compactMap { entry -> LegendLine? in
             guard let base = entry.text(on: page), base != "—" else { return nil }
             let text = arranger && page != "Session" ? arrangement[entry.name] ?? base : base
-            return LegendLine(entry.name, entry.shift.map { "⇧ " + $0 + " · " + text } ?? text)
+            return LegendLine(entry.name, entry.shiftText(on: page).map { "⇧ " + $0 + " · " + text } ?? text)
         }
-        return Array(lines.prefix(22))
+        guard page == "Pigments" else { return Array(lines.prefix(22)) }
+        // The editor's own controls lead; the generic ones follow until the 22 lines run out.
+        let lead = ["Knobs", "◀ ▶", "Encoder", "Encoder push", "D1 – D7", "D8", "SAMPLING", "FILE", "MACRO", "VARIATION", "ERASE", "Pads"]
+        let rank = { (line: LegendLine) in lead.firstIndex(of: line.button) ?? lead.count }
+        return Array(lines.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element).prefix(22))
     }
 
     /// Faceplate tooltip for a control on this page, or nil for D1–D8 and unlisted controls.
@@ -129,6 +157,6 @@ enum ButtonGuide {
         if case let .pad(hid) = control, let shortcut = PadShortcut.forHIDPad(hid) {
             return text + "\nSHIFT: " + shortcut.title
         }
-        return entry.shift.map { text + "\nSHIFT: " + $0 } ?? text
+        return entry.shiftText(on: page).map { text + "\nSHIFT: " + $0 } ?? text
     }
 }

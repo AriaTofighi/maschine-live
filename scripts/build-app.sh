@@ -13,21 +13,11 @@ cp vendor/MK3Kit/LICENSE "$resources/MK3Kit-LICENSE.txt"
 cp live/MK3Live/*.py "$resources/Remote Scripts/MK3Live/"
 cp README.md "$resources/Controller Guide.md"
 cp scripts/export-pigments-racks.py "$resources/export-pigments-racks.py"
+# PigmentsKit's ADGWriter patches the template at run time (state, compiled ParameterSettings, chain name id), so it is copied as-is.
 if [ -f "dist/MK3 Studio Bench Project/MK3 Pigments.adg" ]; then
-python3 -B - <<PY
-import gzip
-from pathlib import Path
-import sys
-sys.path.insert(0, "scripts")
-import importlib.util
-spec = importlib.util.spec_from_file_location("exp", "scripts/export-pigments-racks.py")
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-xml_bytes = mod.build_template_xml(Path("dist/MK3 Studio Bench Project/MK3 Pigments.adg"))
-with gzip.open("$resources/MK3PigmentsTemplate.adg", "wb", compresslevel=1) as f:
-    f.write(xml_bytes)
-PY
+    cp "dist/MK3 Studio Bench Project/MK3 Pigments.adg" "$resources/MK3PigmentsTemplate.adg"
 fi
+cp mac/PigmentsKit/Resources/catalog.json "$resources/PigmentsCatalog.json"
 cp "$bin/MK3LiveHost" "$app/Contents/MacOS/"
 cp mac/Info.plist "$app/Contents/Info.plist"
 cp mac/AppIcon.icns "$resources/AppIcon.icns"

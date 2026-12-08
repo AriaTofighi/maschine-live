@@ -55,6 +55,28 @@ On Drum, Keys and Chords the knobs edit the sound the pads play: the hit drum, t
 
 TAP sets tempo, SHIFT + TAP toggles the metronome. RESTART plays from the start, SHIFT + RESTART toggles the loop. MACRO recalls the next Rack macro variation, SHIFT + MACRO stores one. VARIATION randomizes the Rack's macros.
 
+## Build sounds in Pigments
+
+On the Device page, a selected Pigments opens the Pigments editor. Its pages follow Pigments' own window. The pads keep playing the sound, and the 4-way knob still picks devices and enters Racks.
+
+| Control | What it does |
+| --- | --- |
+| ◀ ▶ | Previous or next section: engines, Utility, filters, routing, envelopes, LFOs, Functions, Random, Combinate, each FX slot, Arp and Global |
+| SHIFT + ◀ ▶ | Jump between Synth, Modulators, FX and Global |
+| D1–D7 | Pages of the section |
+| D8 | Opens the section's structure menu, where you choose the engine, filter, FX or Random type, a wavetable, a sample (Sample engine, slot 1), or bypass. Turn or push the 4-way knob to pick. You can keep staging changes in any section; once changes are waiting, the menu's first row is **Apply**. In a section without structure choices, D8 applies directly. SHIFT + D8 discards everything staged. |
+| Knobs | Edit the parameters. SHIFT for fine moves. ERASE + touch resets a knob to its value at load. |
+| Hold SAMPLING | Touch a knob, then tap a pad to modulate it from that source. Turn the knob for the amount. ERASE + pad removes the source. SHIFT shows the second page of sources. Pads don't play while SAMPLING is held. |
+| MACRO / SHIFT + MACRO | Recall or store snapshots A and B. With both stored, knob 8 blends from A to B. |
+| VARIATION | Randomizes the current section |
+| SHIFT + FILE | Saves the sound to `MK3Live Pigments/User`. The Mac asks for a name (the Rack's name is filled in). Saved sounds appear in the Pigments browser under the User bank, tagged with the types of the preset they started from. With changes staged, the first press warns; press again within 8 seconds to save the sound as it plays, without them. |
+
+Live shows at most 128 of Pigments' parameters at once, so MK3Live picks the 128 that matter for the loaded sound. Anything left out shows as **Not in window**. Touch it and press D8, then **Add to window**, to rebuild with that section included (SHIFT + D8 forgets the request).
+
+Applying a change rebuilds the Pigments device in place, keeping its position on the track. It works on any Pigments MK3Live has loaded or rebuilt. For any other Pigments, D8 offers **Make editable** first, which rebuilds it from the matching factory preset, or from an Init sound if there's no match. To start from scratch, browse to the **Init** bank: Init Analog, Wavetable, Sample, Harmonic and Modal are plain patches that can switch to every engine, filter and FX type. Changes you make in Pigments' own window, and Live automation on the device, are lost when it rebuilds. The display warns you before it applies.
+
+**Controller › Regenerate Pigments Racks…** rewrites the exported Racks in your User Library in the new format.
+
 ## Record
 
 REC works the same on every page except Session. It records on the track the pads play, in the scene selected in Live. On an empty slot, REC records a 2-bar loop, then keeps looping and overdubs so you can layer more. Press REC again to stop overdubbing. While recording, the right display shows the bar, for example "REC · bar 2 / 2". SHIFT + REC captures MIDI you just played. If no MIDI track receives the MK3, REC records on the selected track.

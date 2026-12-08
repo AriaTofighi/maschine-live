@@ -102,8 +102,8 @@ final class Host: NSObject, NSApplicationDelegate {
     private var timelineTimer: Timer?
     var clipView: ClipViewData?
     var arranger = false
-    /// Macro names of the Pigments preset last loaded from the MK3, keyed by track name, for the knob labels.
-    var pigmentsMacros = [String: [String]]()
+    /// The Pigments sound-design editor behind the Device page and the Sound Knobs. Macro names come from its state by id.
+    let pigmentsEditor = PigmentsEditor()
     private var pigmentsLoadToken = 0
     private var lastLoadNoticeID = 0
     var canMakePlayable = false
@@ -170,6 +170,13 @@ final class Host: NSObject, NSApplicationDelegate {
 
     /// Live hasn't indexed a freshly exported preset yet: try again for about three seconds.
     func handleResult(_ result: CommandResult) {
+        if result.action.hasPrefix("pigments.") {
+            pigmentsEditor.commandResult(result)
+            if !result.ok, let message = result.message, !message.isEmpty { showToast(message) }
+            updateLiveFaces()
+            updateLEDs()
+            return
+        }
         if result.retry, result.action == "browser.load_file" {
             let token = result.fields["loadToken"] as? Int
             if let token, token != pigmentsLoadToken { return }
@@ -193,6 +200,8 @@ final class Host: NSObject, NSApplicationDelegate {
                     }
                     var fields: [String: Any] = ["parts": parts, "attempt": attempt, "loadToken": expectedToken]
                     if let targetTrack, !targetTrack.isEmpty { fields["targetTrack"] = targetTrack }
+                    if let replaceId = result.fields["replaceId"] as? String { fields["replaceId"] = replaceId }
+                    if let rackName = result.fields["rackName"] as? String { fields["rackName"] = rackName }
                     self.bridge?.command("browser.load_file", session: self.session, fields: fields)
                 }
                 return
@@ -301,7 +310,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.looper = LoopSettings()
                 self.sound = nil
                 self.take = nil
-                self.pigmentsMacros.removeAll()
+                self.pigmentsEditor.reset()
                 self.pigmentsLoadToken += 1
                 self.toastTimer?.invalidate()
                 self.toastTimer = nil
@@ -349,6 +358,21 @@ final class Host: NSObject, NSApplicationDelegate {
             bridge = server
         } catch { bridgeError = error.localizedDescription }
         buildInterface()
+        pigmentsEditor.backend = pigments
+        pigmentsEditor.libraryRoot = abletonUserLibraryURL
+        pigmentsEditor.send = { [weak self] action, fields in
+            guard let self else { return }
+            self.bridge?.command(action, session: self.session, fields: fields)
+        }
+        pigmentsEditor.askName = { [weak self] suggested, answer in
+            self?.askPatchName(suggested: suggested, answer: answer) ?? answer(nil)
+        }
+        pigments.onStateIndexReady = { [weak self] in self?.pigmentsEditor.stateIndexBecameReady() }
+        if pigments.isAvailable { pigments.prewarmIndex() }
+        pigmentsEditor.onChange = { [weak self] in
+            self?.updateLiveFaces()
+            self?.updateLEDs()
+        }
         pigments.onChange = { [weak self] in
             self?.updateLiveFaces()
             self?.updateLEDs()
@@ -513,13 +537,14 @@ final class Host: NSObject, NSApplicationDelegate {
     /// other control while SHIFT is down means a SHIFT combination, so the legend gets out of the way.
     private func shiftChanged() {
         device.setShiftHighlight(shiftHeld)
+        if pigmentsEditor.modAssignActive { updateLiveFaces(); updateLEDs() }
         shiftLegendTimer?.invalidate()
         shiftLegendTimer = nil
         if shiftHeld {
             shiftUsed = false
             let timer = Timer(timeInterval: 0.25, repeats: false) { [weak self] _ in
-                guard let self, self.shiftHeld, !self.shiftUsed else { return }
-                self.controls.legend = ButtonGuide.legend(page: self.controls.page?.mode ?? "Drum", arranger: self.arranger)
+                guard let self, self.shiftHeld, !self.shiftUsed, !self.pigmentsEditor.modAssignActive else { return }
+                self.controls.legend = ButtonGuide.legend(page: self.guidePage, arranger: self.arranger)
                 self.updateLiveFaces()
             }
             RunLoop.main.add(timer, forMode: .common)
@@ -676,13 +701,16 @@ final class Host: NSObject, NSApplicationDelegate {
         if let notice = state.loadNotice, notice.id != lastLoadNoticeID {
             lastLoadNoticeID = notice.id
             if controls.pigmentsBrowserActive { pigments.status = notice.text }
+            pigmentsEditor.loadNotice(notice.text)
             showToast(notice.text)
         }
+        pigmentsEditor.receive(device: state.pigments, read: state.pigmentsRead, rebuild: state.pigmentsRebuild)
         controls.receiveSound(state.sound)
         decoupledPadNotes = state.padNotes
         decoupledPadChords = state.padChords
         nextLayout = state.drums
         if let page = state.page, controls.page != page || controls.waitingForMode { controls.receive(page) }
+        pigmentsEditor.receive(page: controls.page)
         applyLayout()
         updateDesktopControls()
         updateLiveFaces()
@@ -793,7 +821,9 @@ final class Host: NSObject, NSApplicationDelegate {
             status.canMakePlayable ? "Make playable" : ""
         ]
         if !continuous {
-            device.updateTooltips(page: mode, softLabels: mode == "Drum" ? drumLabels : controls.page?.softLabels ?? [],
+            let soft = mode == "Drum" ? drumLabels
+                : mode == "Device" && pigmentsEditor.isActive ? pigmentsEditor.buttonLabels() : controls.page?.softLabels ?? []
+            device.updateTooltips(page: guidePage, softLabels: soft,
                                   arranger: arranger)
         }
         if let layout, !layout.target.isEmpty || layout.hasRack {
@@ -839,6 +869,10 @@ final class Host: NSObject, NSApplicationDelegate {
                 var page = pigmentsLabels(page)
                 page.arrangementColumn = page.arrange?.column(at: DispatchTime.now().uptimeNanoseconds, offset: controls.clockOffset)
                 liveFaces = [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)]
+                if page.mode == "Device", pigmentsEditor.isActive {
+                    let view = pigmentsEditor.view(rows: page.rows ?? [], touched: controls.touched, shift: shiftHeld)
+                    liveFaces = [.pigmentsEditor(view, panel: 0, status: status), .pigmentsEditor(view, panel: 1, status: status)]
+                }
             }
         }
         let showClip = mode == "Drum" ? showClipOnDrum && status.drumClipAvailable :
@@ -1102,46 +1136,79 @@ final class Host: NSObject, NSApplicationDelegate {
         return FileManager.default.fileExists(atPath: dev.path) ? dev : nil
     }
 
-    /// On a Pigments device, show the loaded preset's macro names instead of "Macro 1–4".
+    /// The page name the button guide uses: "Pigments" while the editor replaces the Device page.
+    var guidePage: String {
+        let mode = controls.page?.mode ?? "Drum"
+        return mode == "Device" && pigmentsEditor.isActive ? "Pigments" : mode
+    }
+
+    /// On a Pigments device, show the preset's macro names (from its state, by id) instead of "Macro 1–4".
     func pigmentsLabels(_ page: ControlPage) -> ControlPage {
-        let trackKey = page.track ?? selectedTrack
-        guard let macros = pigmentsMacros[trackKey],
-              (page.title ?? "").localizedCaseInsensitiveContains("Pigments") else { return page }
-        let names = Dictionary(uniqueKeysWithValues: macros.prefix(8).enumerated().map { ("Macro \($0 + 1)", $1) })
+        guard pigmentsEditor.hasDevice, let macros = pigmentsEditor.macroNames() else { return page }
+        let names = Dictionary(uniqueKeysWithValues: macros.prefix(4).enumerated().map { ("Macro \($0 + 1)", $1) })
         return page.relabeled(names)
+    }
+
+    /// The Pigments Save naming sheet: the suggestion selected, Return saves, Escape cancels. Non-blocking, so the
+    /// hardware keeps running while it is up.
+    func askPatchName(suggested: String, answer: @escaping (String?) -> Void) {
+        // One sheet at a time: a second SHIFT + FILE while it is up just brings it forward.
+        if let sheet = window.attachedSheet {
+            NSApp.activate(ignoringOtherApps: true)
+            sheet.makeKeyAndOrderFront(nil)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Save Pigments patch"
+        alert.informativeText = "Saved to MK3Live Pigments › User in your User Library. A patch with the same name is replaced."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(string: suggested)
+        field.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        if !window.isVisible { window.makeKeyAndOrderFront(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        alert.beginSheetModal(for: window) { response in
+            answer(response == .alertFirstButtonReturn ? field.stringValue : nil)
+        }
+        // Selecting before the sheet is on screen doesn't take; wait for it.
+        DispatchQueue.main.async { field.selectText(nil) }
     }
 
     func loadCurrentPigmentsPreset() {
         guard let preset = pigments.currentPreset else { return }
-        guard let template = pigmentsTemplateURL else {
-            pigments.status = "Missing Pigments template"
-            updateLiveFaces()
-            return
-        }
         pigmentsLoadToken += 1
         let loadToken = pigmentsLoadToken
         let targetTrack = selectedTrack
         let expectedSession = session
         pigments.stopPreview()
+        guard let archive = try? pigments.archive(for: preset) else {
+            pigments.status = "Couldn’t read \(preset.name)"
+            updateLiveFaces()
+            return
+        }
         pigments.status = "Loading \(preset.name)…"
         updateLiveFaces()
-        pigments.ensureExportedADG(for: preset, libraryRoot: abletonUserLibraryURL, templateADG: template) { [weak self] parts in
+        pigments.writeScratch(archive: archive, libraryRoot: abletonUserLibraryURL, boost: []) { [weak self] result in
             guard let self, self.pigmentsLoadToken == loadToken, self.session == expectedSession else { return }
             guard targetTrack.isEmpty || self.selectedTrack == targetTrack else {
                 self.pigments.status = "Track changed · load cancelled"
                 self.updateLiveFaces()
                 return
             }
-            guard let parts else {
+            guard case let .success(built) = result else {
                 self.pigments.status = "Export failed"
                 self.updateLiveFaces()
                 return
             }
-            var fields: [String: Any] = ["parts": parts, "loadToken": loadToken]
+            // The scratch Rack file is "MK3 Pigments A/B"; Live names the loaded Rack after the preset instead.
+            var fields: [String: Any] = ["parts": built.parts, "loadToken": loadToken, "rackName": preset.name]
             if !targetTrack.isEmpty { fields["targetTrack"] = targetTrack }
+            if let replaceId = self.pigmentsEditor.focusedID(onTrack: targetTrack) { fields["replaceId"] = replaceId }
             self.bridge?.command("browser.load_file", session: self.session, fields: fields)
             self.pigments.markLoaded(preset)
-            self.pigmentsMacros[targetTrack] = preset.macroNames
+            self.pigmentsEditor.cacheMacroNames(preset.macroNames, forID: built.id)
             self.pigments.status = "Sent \(preset.name) → \(targetTrack)"
             self.updateLiveFaces()
         }
@@ -1202,8 +1269,13 @@ final class Host: NSObject, NSApplicationDelegate {
                                                       "playing": .green, "record": .red, "queued": .warmYellow]
         let activeBank = currentBank ?? bank
         let held = activeBank.held.union(peaking ?? peakingPads).union(controls.controlPads)
+        let modAssign = pigmentsEditor.modAssignActive
         for i in 0..<16 {
-            if shiftHeld, let shortcut = PadShortcut.forHIDPad(i) {
+            if modAssign {
+                let (color, level) = pigmentsEditor.padLight(printed: PadBank.printedIndex(i), page: shiftHeld ? 1 : 0)
+                lights.setPad(i, color: controls.controlPads.contains(i) ? .white : color,
+                              brightness: controls.controlPads.contains(i) ? .flash : level)
+            } else if shiftHeld, let shortcut = PadShortcut.forHIDPad(i) {
                 let pressed = activeBank.isDown(i) || held.contains(i)
                 lights.setPad(i, color: pressed ? .white : shortcut.color, brightness: pressed ? .flash : .bright)
             } else if controls.playhead == i || held.contains(i) {
@@ -1248,6 +1320,11 @@ final class Host: NSObject, NSApplicationDelegate {
             lights.setWhiteButton(.duplicate, brightness: 14)
             lights.setWhiteButton(.macroSet, brightness: 14)
             lights.setWhiteButton(.variation, brightness: 14)
+            // Pigments editor: SAMPLING holds mod assign, SHIFT + FILE saves.
+            let editing = pigmentsEditor.isActive
+            lights.setIndexedButton(.sampling, color: editing ? .white : .off,
+                                    brightness: pigmentsEditor.modAssignActive ? .bright : .dim)
+            lights.setWhiteButton(.fileSave, brightness: editing ? (shiftHeld ? 40 : 14) : 0)
             // Group A–H RGB LEDs lit with each Ableton track's color!
             let groups: [MK3Button] = [.g1, .g2, .g3, .g4, .g5, .g6, .g7, .g8]
             for (i, button) in groups.enumerated() {
@@ -1306,6 +1383,10 @@ final class Host: NSObject, NSApplicationDelegate {
                 case "Mixer", "Channel", "Arrange":
                     enabled = page?.softLabels?.indices.contains(i) == true && page?.softLabels?[i].isEmpty == false
                     highlighted = page?.softActive?.contains(i) == true
+                case "Device" where pigmentsEditor.isActive:
+                    let soft = pigmentsEditor.softLights()
+                    enabled = soft.enabled.contains(i)
+                    highlighted = i == 7 ? pigmentsEditor.d8Highlighted : soft.active == i
                 case "Device":
                     enabled = page?.softKeys?.contains(i) == true
                     highlighted = (page?.activeBank ?? -1) % 8 == i && enabled
@@ -1518,6 +1599,11 @@ final class Host: NSObject, NSApplicationDelegate {
         midi = nil
         if lockFD >= 0 { close(lockFD) }
     }
+}
+
+if CommandLine.arguments.dropFirst().first == "--pigments-tool" {
+    PigmentsCLI.run(Array(CommandLine.arguments.dropFirst()))
+    exit(0)
 }
 
 let app = NSApplication.shared

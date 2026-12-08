@@ -51,6 +51,27 @@ final class PanelTests: XCTestCase {
         XCTAssertFalse(MK3DisplayProtocol.rgb565(from: drum.render()) == MK3DisplayProtocol.rgb565(from: melodic.render()))
     }
 
+    func testPigmentsDirtyRegionsMatchFullFrames() {
+        var before = PigmentsEditorView()
+        before.tiles[2] = .init(state: .live, label: "Resonance", value: "25%", norm: 0.25)
+        var after = before
+        after.tiles[2].norm = 0.9
+        after.tiles[2].value = "90%"
+        after.visualization = .init(title: "Filter", detail: "Resonance")
+        for panel in 0...1 {
+            let old = PanelFace.pigmentsEditor(before, panel: panel, status: nil)
+            let new = PanelFace.pigmentsEditor(after, panel: panel, status: nil)
+            let canvas = old.render()
+            for (prior, next) in [(old, new), (new, old)] {
+                let regions = next.renderDirtyRegions(into: canvas, replacing: prior)
+                XCTAssertEqual(regions.count, 1)
+                XCTAssertEqual(regions.first?.x, panel == 0 ? 4..<476 : 238..<356)
+                XCTAssertEqual(regions.first?.y, panel == 0 ? 92..<240 : 35..<123)
+                XCTAssertTrue(MK3DisplayProtocol.rgb565(from: canvas) == MK3DisplayProtocol.rgb565(from: next.render()))
+            }
+        }
+    }
+
     func testDrumLaneLabelsAreCenteredInTallRows() throws {
         func pixels(_ laneNames: [String]) throws -> [UInt8] {
             let view = try clipView(drum: true, laneNames: laneNames)

@@ -45,28 +45,40 @@ def create_identity(keychain):
         ], cwd=scratch, check=True)
 
 
-def sign(app):
-    args = ["codesign", "--force", "--identifier", IDENTIFIER]
+def resolve_identity():
+    """The signing identity and the keychain it lives in (None when MK3_SIGN_IDENTITY names it)."""
     identity = os.environ.get("MK3_SIGN_IDENTITY")
-    if not identity:
-        keychain = Path(subprocess.check_output(
-            ["security", "default-keychain", "-d", "user"], text=True
-        ).strip().strip('"'))
-        # Concurrent first builds must pick the same certificate.
-        directory = os.open(keychain.parent, os.O_RDONLY)
-        try:
-            fcntl.flock(directory, fcntl.LOCK_EX)
+    if identity:
+        return identity, None
+    keychain = Path(subprocess.check_output(
+        ["security", "default-keychain", "-d", "user"], text=True
+    ).strip().strip('"'))
+    # Concurrent first builds must pick the same certificate.
+    directory = os.open(keychain.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        identity = certificate_hash(keychain)
+        if not identity:
+            create_identity(keychain)
             identity = certificate_hash(keychain)
             if not identity:
-                create_identity(keychain)
-                identity = certificate_hash(keychain)
-                if not identity:
-                    sys.exit("The imported MK3Live signing certificate could not be found.")
-        finally:
-            os.close(directory)
-        requirement = f'designated => identifier "{IDENTIFIER}" and certificate leaf = H"{identity}"'
+                sys.exit("The imported MK3Live signing certificate could not be found.")
+    finally:
+        os.close(directory)
+    return identity, keychain
+
+
+def sign_code(path, identifier, identity, keychain):
+    args = ["codesign", "--force", "--identifier", identifier]
+    if keychain is not None:
+        requirement = f'designated => identifier "{identifier}" and certificate leaf = H"{identity}"'
         args.extend(["--keychain", str(keychain), "-r=" + requirement])
-    subprocess.run([*args, "--sign", identity, app], check=True)
+    subprocess.run([*args, "--sign", identity, str(path)], check=True)
+
+
+def sign(app):
+    identity, keychain = resolve_identity()
+    sign_code(app, IDENTIFIER, identity, keychain)
 
 
 if __name__ == "__main__":

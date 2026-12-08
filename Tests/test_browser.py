@@ -164,6 +164,7 @@ class BrowserTests(TestCase):
                 self.user_library = root
                 self._hotswap = object()
                 self.loaded = []
+                self.devices = None   # The selected track's device list: Live adds what it loads.
 
             @property
             def hotswap_target(self):
@@ -174,6 +175,8 @@ class BrowserTests(TestCase):
 
             def load_item(self, item):
                 self.loaded.append(item)
+                if self.devices is not None:
+                    self.devices.append(item)
 
         preset = Obj(name="Warm Pad.adg", is_folder=False, is_loadable=True)
         root = Obj(name="User Library", iter_children=[Obj(name="Presets", iter_children=[preset])])
@@ -198,6 +201,7 @@ class BrowserTests(TestCase):
         )
         old_pigments = Obj(name="MK3 Pigments", can_have_chains=False)
         track2.devices = [old_pigments]
+        browser.devices = track2.devices
         deleted = []
         track2.delete_device = lambda idx: deleted.append(track2.devices.pop(idx))
         places = Pages(browser=lambda: browser, application=lambda: Obj(view=app_view)).places

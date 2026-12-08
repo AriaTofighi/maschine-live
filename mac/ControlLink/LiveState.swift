@@ -93,6 +93,95 @@ public struct LoadNotice: Decodable, Equatable {
     public let text: String
 }
 
+/// The Pigments instance the Device page (scope "device") or the pads' sound (scope "sound") is on.
+/// `id` is the 12-hex state id in the Rack chain name; nil for a Pigments the MK3 did not build.
+public struct PigmentsDevice: Decodable, Equatable {
+    public var id: String?
+    public var chain: String
+    public var rack: String
+    public var track: String
+    public var locked: Bool
+    public var nested: Bool
+    /// Parameters including Device On, so the window holds `count - 1`.
+    public var count: Int
+    /// Parameter names from index 1 (at most 128).
+    public var names: [String]
+    public var layout: String?
+    public var automated: Bool
+    public var scope: String
+    /// Where the Pigments' top-level device sits on its track (-1 unknown): tells two copies of one preset apart.
+    public var position: Int
+
+    public init(id: String? = nil, chain: String = "", rack: String = "", track: String = "", locked: Bool = false,
+                nested: Bool = false, count: Int = 0, names: [String] = [], automated: Bool = false, scope: String = "device",
+                position: Int = -1) {
+        self.id = id
+        self.chain = chain
+        self.rack = rack
+        self.track = track
+        self.locked = locked
+        self.nested = nested
+        self.count = count
+        self.names = names
+        self.automated = automated
+        self.scope = scope
+        self.position = position
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+        chain = try c.decodeIfPresent(String.self, forKey: .chain) ?? ""
+        rack = try c.decodeIfPresent(String.self, forKey: .rack) ?? ""
+        track = try c.decodeIfPresent(String.self, forKey: .track) ?? ""
+        locked = try c.decodeIfPresent(Bool.self, forKey: .locked) ?? false
+        nested = try c.decodeIfPresent(Bool.self, forKey: .nested) ?? false
+        count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 0
+        names = try c.decodeIfPresent([String].self, forKey: .names) ?? []
+        layout = try c.decodeIfPresent(String.self, forKey: .layout)
+        automated = try c.decodeIfPresent(Bool.self, forKey: .automated) ?? false
+        scope = try c.decodeIfPresent(String.self, forKey: .scope) ?? "device"
+        position = try c.decodeIfPresent(Int.self, forKey: .position) ?? -1
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, chain, rack, track, locked, nested, count, names, layout, automated, scope, position }
+}
+
+/// One answer to `pigments.read`: normalised values of `count` parameters from `start`.
+public struct PigmentsReadResult: Decodable, Equatable {
+    public var token: Int
+    public var start: Int
+    public var values: [Double]
+
+    public init(token: Int, start: Int, values: [Double]) {
+        self.token = token
+        self.start = start
+        self.values = values
+    }
+}
+
+/// Where a `pigments.rebuild` stands: "pending", "done" or "failed".
+public struct PigmentsRebuildStatus: Decodable, Equatable {
+    public var token: Int
+    public var status: String
+    public var message: String
+
+    public init(token: Int, status: String, message: String = "") {
+        self.token = token
+        self.status = status
+        self.message = message
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        token = try c.decode(Int.self, forKey: .token)
+        status = try c.decode(String.self, forKey: .status)
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+    }
+
+    private enum CodingKeys: String, CodingKey { case token, status, message }
+}
+
 /// State fields shared by full snapshots and partial revisions.
 public struct LiveState: Decodable {
     public var selected: String?
@@ -125,10 +214,15 @@ public struct LiveState: Decodable {
     public var padChords: [[Int]]?
     public var clock: SongClock?
     public var loadNotice: LoadNotice?
+    /// Nil when the focused device holds no Pigments. A delta that carries `null` clears it.
+    public var pigments: PigmentsDevice?
+    public var pigmentsRead: PigmentsReadResult?
+    public var pigmentsRebuild: PigmentsRebuildStatus?
 
     mutating func apply(_ patch: Self, drumsChanged: Bool, pageChanged: Bool,
                         padNotesChanged: Bool = false, padChordsChanged: Bool = false, takeChanged: Bool = false,
-                        soundChanged: Bool = false, clipViewChanged: Bool = false) {
+                        soundChanged: Bool = false, clipViewChanged: Bool = false,
+                        pigmentsChanged: Bool = false, pigmentsReadChanged: Bool = false, pigmentsRebuildChanged: Bool = false) {
         if let value = patch.selected { selected = value }
         if let value = patch.playing { playing = value }
         if let value = patch.tempo { tempo = value }
@@ -155,6 +249,9 @@ public struct LiveState: Decodable {
         if soundChanged { sound = patch.sound }
         if let value = patch.clock { clock = value }
         if let value = patch.loadNotice { loadNotice = value }
+        if pigmentsChanged { pigments = patch.pigments }
+        if pigmentsReadChanged { pigmentsRead = patch.pigmentsRead }
+        if pigmentsRebuildChanged { pigmentsRebuild = patch.pigmentsRebuild }
         if padNotesChanged { padNotes = patch.padNotes }
         if padChordsChanged { padChords = patch.padChords }
     }
@@ -171,10 +268,12 @@ struct WireMessage: Decodable {
     let levels: [Int]?
     let fields: LiveState?
     let drumsChanged, pageChanged, padNotesChanged, padChordsChanged, takeChanged, clipViewChanged, soundChanged: Bool
+    let pigmentsChanged, pigmentsReadChanged, pigmentsRebuildChanged: Bool
 
     private enum Keys: String, CodingKey {
         case v, kind, session, nonce, proof, start, ns, arrivedNs, applyNs, finishNs
         case generation, revision, base, id, depth, ok, retry, message, levels, drums, page, changes, padNotes, padChords, take, sound, clipView
+        case pigments, pigmentsRead, pigmentsRebuild
     }
 
     init(from decoder: Decoder) throws {
@@ -207,6 +306,9 @@ struct WireMessage: Decodable {
             takeChanged = true
             clipViewChanged = true
             soundChanged = true
+            pigmentsChanged = true
+            pigmentsReadChanged = true
+            pigmentsRebuildChanged = true
         } else if kind == "delta", c.contains(.changes), !(try c.decodeNil(forKey: .changes)) {
             let patch = try c.superDecoder(forKey: .changes)
             fields = try LiveState(from: patch)
@@ -218,6 +320,9 @@ struct WireMessage: Decodable {
             takeChanged = keys.contains(.take)
             clipViewChanged = keys.contains(.clipView)
             soundChanged = keys.contains(.sound)
+            pigmentsChanged = keys.contains(.pigments)
+            pigmentsReadChanged = keys.contains(.pigmentsRead)
+            pigmentsRebuildChanged = keys.contains(.pigmentsRebuild)
         } else {
             fields = nil
             drumsChanged = false
@@ -227,6 +332,9 @@ struct WireMessage: Decodable {
             takeChanged = false
             clipViewChanged = false
             soundChanged = false
+            pigmentsChanged = false
+            pigmentsReadChanged = false
+            pigmentsRebuildChanged = false
         }
     }
 }

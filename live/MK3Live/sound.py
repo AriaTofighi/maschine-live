@@ -31,6 +31,7 @@ class Sound:
         self.params = []
         self.device = None
         self.bank_cache = None
+        self.pigments = None  # PigmentsControl: a bank of host-chosen Pigments indices replaces the normal banks
         self.last_param = None  # (param, monotonic time) of the last knob touched or turned
 
     def target(self, song, pad_mode, reference=None):
@@ -77,6 +78,13 @@ class Sound:
     def _banks(self, device):
         if device is None:
             return []
+        bound = self.pigments.banks_for(device, "sound") if self.pigments is not None else None
+        if bound is not None:
+            # The host's Macros bank leads; Live's own banks follow so SHIFT + ◀ ▶ still reaches the rest.
+            return list(bound) + list(self._plain_banks(device))
+        return self._plain_banks(device)
+
+    def _plain_banks(self, device):
         try:
             key = (device, len(getattr(device, "parameters", ()) or ()), int(getattr(device, "visible_macro_count", 0) or 0))
             if self.bank_cache is not None and self.bank_cache[0] == key:

@@ -195,7 +195,9 @@ public final class LiveBridge {
                 }
                 decoded?.apply(changes, drumsChanged: msg.drumsChanged, pageChanged: msg.pageChanged,
                                padNotesChanged: msg.padNotesChanged, padChordsChanged: msg.padChordsChanged,
-                               takeChanged: msg.takeChanged, soundChanged: msg.soundChanged, clipViewChanged: msg.clipViewChanged)
+                               takeChanged: msg.takeChanged, soundChanged: msg.soundChanged, clipViewChanged: msg.clipViewChanged,
+                               pigmentsChanged: msg.pigmentsChanged, pigmentsReadChanged: msg.pigmentsReadChanged,
+                               pigmentsRebuildChanged: msg.pigmentsRebuildChanged)
                 self.revision = revision
                 publish(msg, line: line)
             case "meter":

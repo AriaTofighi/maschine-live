@@ -1,5 +1,5 @@
 """Subscriptions owned by one control-surface session. All callbacks run on Live's thread."""
-from .banks import find_pigments_in_rack
+from .pigments import locate
 from .clip_view import can_show_clip_view, clip_view_target, performance_slot
 from .drums import visible_rack
 
@@ -43,6 +43,17 @@ class StateListeners:
                     self.subscriptions.append((remove, callback))
                 except (RuntimeError, TypeError, ValueError):
                     pass
+
+    def watch_pigments(self, device):
+        """A Rack's Pigments: its parameters and the chain name carrying the id both feed the `pigments` state."""
+        loc = locate(device)
+        if loc is None:
+            return
+        if loc.pigments is not device:    # A bare Pigments is already watched as the device itself.
+            self.watch(loc.pigments, "name")
+            self.watch(loc.pigments, "parameters", True)
+        if loc.chain is not None:
+            self.watch(loc.chain, "name", True)
 
     def bind(self, song, pages, drums):
         self.clear()
@@ -109,10 +120,7 @@ class StateListeners:
             device = pages.device(song)
             watch(device, "name")
             watch(device, "parameters visible_macro_count", True)
-            pigments = find_pigments_in_rack(device)
-            if pigments is not None:
-                watch(pigments, "name")
-                watch(pigments, "parameters", True)
+            self.watch_pigments(device)
             for param in pages.device_parameters(device):
                 watch(param, "name value is_enabled")
         elif mode == "Session":
@@ -137,6 +145,7 @@ class StateListeners:
         if mode in ("Drum", "Keys", "Chords") and pages.sound.binding:
             # The knobs follow the sound: refresh when its values or the focused drum pad change.
             watch(pages.sound.device, "parameters", True)
+            self.watch_pigments(pages.sound.device)
             for param in pages.sound.params:
                 watch(param, "value is_enabled")
         if mode in ("Drum", "Step") or (pages.pad_mode == "Drum" and mode not in ("Keys", "Chords")):

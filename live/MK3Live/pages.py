@@ -4,6 +4,7 @@ from .banks import device_banks, is_unconfigured_pigments, param_bipolar, param_
 from .arrange_page import ArrangePage
 from .step import Steps
 from .browser import Places
+from .pigments import PigmentsControl, same
 from .session_pages import Chords, KeyState, Keys, Launcher
 from .sound import Sound
 
@@ -65,6 +66,9 @@ class Pages:
         self.formatted = []
         self.bank_cache = None
         self.sound = Sound()
+        self.pigments = PigmentsControl()
+        self.sound.pigments = self.pigments
+        self.places.swapper = self
         self.last_param = None  # (param, monotonic time) of the last Device/Mixer/Channel knob used
         self.arranger = False
         self.route_track = None
@@ -187,7 +191,41 @@ class Pages:
         self.locked_device = dev
         return True
 
+    def swap_prepare(self, old):
+        """A device is about to be deleted: let go of its parameters, and note whether LOCK was on it."""
+        for index in list(self.gestures):
+            self.end(index)
+        self.sound.close()
+        node = self.locked_device
+        for _ in range(8):
+            if node is None:
+                return False
+            if same(node, old):
+                return True
+            try:
+                node = getattr(node, "canonical_parent", None)
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                return False
+        return False
+
+    def swap_done(self, old, new, was_locked):
+        """`new` replaced `old`: drop every cache that can still point at the deleted device."""
+        if was_locked:
+            self.locked_device = new
+        self.rack_stack.clear()
+        self.gestures.clear()
+        self.last_param = None
+        self.bank_cache = None
+        self.formatted.clear()
+        self.binding = None
+        self.device_bank = 0
+        self.sound.reset()
+        self.pigments.after_swap()
+
     def device_bank_list(self, device):
+        bound = self.pigments.banks_for(device, "device")
+        if bound is not None:
+            return bound
         # Resolving banks walks every plug-in parameter, and a snapshot asks several times.
         # Reuse the last result until the device or its parameter list changes.
         try:

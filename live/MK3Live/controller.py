@@ -94,6 +94,7 @@ class Transport:
             self.pages.places.pending_load = None
             self.pages.places.load_notice = None
             self.pages.sound.reset()
+            self.pages.pigments.reset()
             self.pages.last_param = None
             self.pages.mode = "Drum"
             self.pages.pad_mode = "Drum"
@@ -379,6 +380,24 @@ class Transport:
         except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
             return None
 
+    def _log_page_error(self, error):
+        """Log why a page fell back to "<Mode> unavailable" (once per distinct error) so it can be traced in Log.txt."""
+        log = getattr(self.pages.places, "log", None)
+        text = "%s: %s" % (type(error).__name__, error)
+        if not callable(log) or text == getattr(self, "last_page_error", None):
+            return
+        self.last_page_error = text
+        import traceback
+        log("MK3Live %s page unavailable: %s" % (self.pages.mode, "".join(traceback.format_exception(type(error), error, error.__traceback__))[-1500:]))
+
+    def _pigments(self, song, refresh):
+        if self.pages.mode not in PAD_PAGES and self.pages.mode != "Device":
+            return None
+        try:
+            return self.pages.pigments.snapshot(song, self.pages, self.drum_controls.reference, refresh)
+        except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+            return None
+
     def offers_playable(self, mode):
         """Keys and Chords swap D8 (Device) for Make playable while no track receives the pads."""
         return mode in ("Keys", "Chords") and self.route_broken and self.can_make_playable
@@ -625,6 +644,10 @@ class Transport:
             if index is not None and type(index) is not int:
                 return False
             return self._toggle_track_flag(song, action.split(".")[1], index)
+        if isinstance(action, str) and action.startswith("pigments."):
+            ok, self.message = self.pages.pigments.apply(cmd, song, self.pages, self.drum_controls.reference)
+            self.retry = not ok and self.message == NOT_INDEXED
+            return ok
         if action == "browser.load_file":
             parts = cmd.get("parts")
             if not isinstance(parts, list) or not all(isinstance(p, str) for p in parts):
@@ -633,7 +656,10 @@ class Transport:
             target_track = cmd.get("targetTrack")
             if target_track is not None and not isinstance(target_track, str):
                 target_track = None
-            ok = places.load_user_library_path(parts, song, target_track=target_track)
+            replace_id = cmd.get("replaceId") if isinstance(cmd.get("replaceId"), str) else None
+            rack_name = cmd.get("rackName") if isinstance(cmd.get("rackName"), str) else None
+            ok = places.load_user_library_path(parts, song, target_track=target_track, replace_id=replace_id,
+                                               prefer=self.pages.device(song), rack_name=rack_name)
             if ok:
                 self.message = places.status or None
             else:
@@ -720,6 +746,7 @@ class Transport:
         if self.listeners.rebind:
             self.pages.bank_cache = None  # A device or its parameter list changed.
             self.pages.sound.bank_cache = None
+            self.pages.pigments.invalidate()
         if self.touch is not None and time.monotonic() >= self.touch_deadline:
             self.end_touch()
         deadline = time.monotonic() + 0.002
@@ -764,7 +791,8 @@ class Transport:
                 changed = True
                 act = str(cmd.get("action"))
                 if act in ("page.mode", "page.padMode", "edit.drums", "device.lock", "track.select", "track.bank",
-                           "track.make_playable", "track.new_midi", "sound.kit", "sound.bank", "device.delete") or act.startswith("drum."):
+                           "track.make_playable", "track.new_midi", "sound.kit", "sound.bank", "device.delete",
+                           "pigments.bank", "pigments.rebuild", "browser.load_file") or act.startswith("drum."):
                     self.listeners.structure()
         now = time.monotonic()
         resync = session.resync.is_set()
@@ -850,6 +878,7 @@ class Transport:
             page = self.pages.snapshot(song)
         except (AttributeError, RuntimeError, IndexError, TypeError, ValueError) as error:
             # A missing optional browser binding or invalidated Live object leaves transport usable.
+            self._log_page_error(error)
             self.pages.bind(("unavailable", self.pages.mode))
             page = dict(mode=self.pages.mode, generation=self.pages.generation,
                         title=self.pages.mode + " unavailable", footer=str(error)[:100])
@@ -894,6 +923,9 @@ class Transport:
             arranger=self.pages.arranger,
             clock=self._song_clock(song),
             loadNotice=self.pages.places.load_notice,
+            pigments=self._pigments(song, reconcile),
+            pigmentsRead=self.pages.pigments.read_state,
+            pigmentsRebuild=self.pages.pigments.rebuild_state,
         )
         # Keep pad note/chord maps live when screens show Device/Mixer/Channel/Browser while pads are in Keys/Chords!
         if pad_mode == "Keys" and mode != "Keys":

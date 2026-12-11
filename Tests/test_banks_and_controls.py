@@ -160,6 +160,10 @@ class BankAndSongwritingTests(unittest.TestCase):
         deltas = [f for k, f in replies if k == "delta"]
         self.assertTrue(any("padChords" in d["changes"] for d in deltas))
         self.assertTrue(any("padNotes" in d["changes"] for d in deltas))
+        # The faceplate names what the pads play on the other page too.
+        labels = [d["changes"]["padLabels"] for d in deltas if d["changes"].get("padLabels")]
+        self.assertTrue(labels)
+        self.assertTrue(all(len(names) == 16 and all(isinstance(n, str) for n in names) for names in labels))
 
     def test_pigments_default_appc_schema_and_45_params(self):
         import importlib.util

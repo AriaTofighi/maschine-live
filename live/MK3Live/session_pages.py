@@ -2,6 +2,11 @@
 
 
 NOTE_NAMES = ("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B")
+
+
+def note_label(n):
+    """A pad's note name as Live writes it (MIDI 60 is C3), or a dash for an unplayable pad."""
+    return NOTE_NAMES[n % 12] + str(n // 12 - 2) if n >= 0 else "—"
 CHROMATIC = "Chromatic"
 MAJOR = [0, 2, 4, 5, 7, 9, 11]
 # Used only when Live.Song.get_all_scales_ordered() is unavailable (tests, older Live).
@@ -256,7 +261,7 @@ class Keys:
         pages.bind(("Keys", tuple(notes), mode, self.key.sync))
         return dict(mode="Keys", title="%s %s" % (NOTE_NAMES[root], mode), subtitle="Octave %d" % self.octave,
                     generation=pages.generation, notes=notes,
-                    pads=[NOTE_NAMES[n % 12] + str(n // 12 - 2) if n >= 0 else "—" for n in notes],
+                    pads=[note_label(n) for n in notes],
                     lights=["off" if n < 0 else "root" if n % 12 == root else "key" for n in notes],
                     softLabels=["Octave −", "Octave +", "Root −", "Root +", "Scale −", "Scale +", "Chords", "Sync Live"],
                     softActive=[7] if self.key.sync else [],

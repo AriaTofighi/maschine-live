@@ -13,6 +13,7 @@ from .drums import DrumControls, can_make_playable, create_playable_midi_track, 
 from .pages import Pages, nudge
 from .listeners import StateListeners
 from .pigments import same
+from .session_pages import note_label
 from . import __version__
 
 
@@ -1016,6 +1017,7 @@ class Transport:
             padMode=pad_mode,
             padNotes=None,
             padChords=None,
+            padLabels=None,
             tracks=self._track_strip_snapshot(song),
             selectedColor=int(getattr(self.track, "color", 0) or 0),
             metronome=bool(getattr(song, "metronome", False)),
@@ -1040,10 +1042,12 @@ class Transport:
         if pad_mode == "Keys" and mode != "Keys":
             _, _, k_notes = self.pages.keys.compute(song)
             state["padNotes"] = k_notes
+            state["padLabels"] = [note_label(n) for n in k_notes]
         elif pad_mode == "Chords" and mode != "Chords":
-            _, _, _, ch_chords, ch_roots, _, _ = self.pages.chords.compute(song)
+            _, _, _, ch_chords, ch_roots, ch_labels, _ = self.pages.chords.compute(song)
             state["padNotes"] = ch_roots
             state["padChords"] = ch_chords
+            state["padLabels"] = ch_labels
         binding = (self.clip_reader.slot, self.clip_reader.clip, self.track, self.pages.generation,
                    self.drum_controls.generation, self.track_offset, self.pages.sound.generation)
         try:

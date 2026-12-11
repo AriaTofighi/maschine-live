@@ -195,6 +195,7 @@ public final class LiveBridge {
                 }
                 decoded?.apply(changes, drumsChanged: msg.drumsChanged, pageChanged: msg.pageChanged,
                                padNotesChanged: msg.padNotesChanged, padChordsChanged: msg.padChordsChanged,
+                               padLabelsChanged: msg.padLabelsChanged,
                                takeChanged: msg.takeChanged, soundChanged: msg.soundChanged, clipViewChanged: msg.clipViewChanged,
                                pigmentsChanged: msg.pigmentsChanged, pigmentsReadChanged: msg.pigmentsReadChanged,
                                pigmentsRebuildChanged: msg.pigmentsRebuildChanged)

@@ -42,17 +42,23 @@ public final class WaitingAnimation {
     public static func decode() -> WaitingAnimation? {
         guard let url = Bundle.module.url(forResource: "WaitingForLive", withExtension: "gif"),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let width = MK3DisplayProtocol.width, height = MK3DisplayProtocol.height
+        let width = CGFloat(MK3DisplayProtocol.width), height = CGFloat(MK3DisplayProtocol.height)
+        // One canvas for every frame: each frame is drawn over the full display, so nothing carries over.
+        let canvas = MK3DisplayProtocol.makeCanvas(antialias: true)
+        canvas.interpolationQuality = .high
+        let bg = PanelFace.RGB.bg
         var frames: [CGImage] = []
         var ends: [TimeInterval] = []
         for index in 0..<CGImageSourceGetCount(source) {
-            guard let image = CGImageSourceCreateImageAtIndex(source, index, nil),
-                  let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                         bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-            // Scaled once here, so each displayed frame is a plain copy.
-            canvas.interpolationQuality = .high
-            canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            guard let image = CGImageSourceCreateImageAtIndex(source, index, nil), image.width > 0 else { return nil }
+            canvas.setFillColor(red: bg.r, green: bg.g, blue: bg.b, alpha: 1)
+            canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            // Aspect-fill across the width, centred vertically, and dimmed so the text over it stays readable.
+            let drawHeight = width * CGFloat(image.height) / CGFloat(image.width)
+            canvas.saveGState()
+            canvas.setAlpha(0.38)
+            canvas.draw(image, in: CGRect(x: 0, y: (height - drawHeight) / 2, width: width, height: drawHeight))
+            canvas.restoreGState()
             guard let scaled = canvas.makeImage() else { return nil }
             let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
             ends.append((ends.last ?? 0) + frameDelay(properties))

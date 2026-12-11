@@ -364,6 +364,24 @@ final class PigmentsEditorTests: XCTestCase {
         XCTAssertEqual(rig.editor.subpageIndex, 2)
     }
 
+    func testApplyKeepsTheEditorsPlace() throws {
+        let rig = try Rig()
+        rig.bind()
+        rig.go(to: "engine1")
+        rig.editor.selectSubpage(2)
+        rig.editor.stepSection(1)
+        let remembered = rig.editor.sectionID
+        let subpage = rig.editor.subpageIndex
+        // A rebuild gives the state a new id, and the MK3 Rack's chain is named after it.
+        var rebuilt = rig.device
+        let newID = "0123456789ab"
+        rebuilt.id = newID
+        rebuilt.chain = PigmentsID.chainName(id: newID)
+        rig.editor.receive(device: rebuilt)
+        XCTAssertEqual(rig.editor.sectionID, remembered)
+        XCTAssertEqual(rig.editor.subpageIndex, subpage)
+    }
+
     func testSectionsStepAndClamp() throws {
         let rig = try Rig()
         rig.bind()

@@ -218,6 +218,8 @@ public struct LiveState: Decodable {
     public var take: Take?
     public var padNotes: [Int]?
     public var padChords: [[Int]]?
+    /// What the pads play while another page is shown in Keys or Chords: note or chord names, HID order.
+    public var padLabels: [String]?
     public var clock: SongClock?
     public var loadNotice: LoadNotice?
     /// Nil when the focused device holds no Pigments. A delta that carries `null` clears it.
@@ -226,7 +228,8 @@ public struct LiveState: Decodable {
     public var pigmentsRebuild: PigmentsRebuildStatus?
 
     mutating func apply(_ patch: Self, drumsChanged: Bool, pageChanged: Bool,
-                        padNotesChanged: Bool = false, padChordsChanged: Bool = false, takeChanged: Bool = false,
+                        padNotesChanged: Bool = false, padChordsChanged: Bool = false, padLabelsChanged: Bool = false,
+                        takeChanged: Bool = false,
                         soundChanged: Bool = false, clipViewChanged: Bool = false,
                         pigmentsChanged: Bool = false, pigmentsReadChanged: Bool = false, pigmentsRebuildChanged: Bool = false) {
         if let value = patch.selected { selected = value }
@@ -260,6 +263,7 @@ public struct LiveState: Decodable {
         if pigmentsRebuildChanged { pigmentsRebuild = patch.pigmentsRebuild }
         if padNotesChanged { padNotes = patch.padNotes }
         if padChordsChanged { padChords = patch.padChords }
+        if padLabelsChanged { padLabels = patch.padLabels }
     }
 }
 
@@ -273,12 +277,12 @@ struct WireMessage: Decodable {
     let message: String?
     let levels: [Int]?
     let fields: LiveState?
-    let drumsChanged, pageChanged, padNotesChanged, padChordsChanged, takeChanged, clipViewChanged, soundChanged: Bool
+    let drumsChanged, pageChanged, padNotesChanged, padChordsChanged, padLabelsChanged, takeChanged, clipViewChanged, soundChanged: Bool
     let pigmentsChanged, pigmentsReadChanged, pigmentsRebuildChanged: Bool
 
     private enum Keys: String, CodingKey {
         case v, kind, session, nonce, proof, start, ns, arrivedNs, applyNs, finishNs
-        case generation, revision, base, id, depth, ok, retry, message, levels, drums, page, changes, padNotes, padChords, take, sound, clipView
+        case generation, revision, base, id, depth, ok, retry, message, levels, drums, page, changes, padNotes, padChords, padLabels, take, sound, clipView
         case pigments, pigmentsRead, pigmentsRebuild
     }
 
@@ -309,6 +313,7 @@ struct WireMessage: Decodable {
             pageChanged = true
             padNotesChanged = true
             padChordsChanged = true
+            padLabelsChanged = true
             takeChanged = true
             clipViewChanged = true
             soundChanged = true
@@ -323,6 +328,7 @@ struct WireMessage: Decodable {
             pageChanged = keys.contains(.page)
             padNotesChanged = keys.contains(.padNotes)
             padChordsChanged = keys.contains(.padChords)
+            padLabelsChanged = keys.contains(.padLabels)
             takeChanged = keys.contains(.take)
             clipViewChanged = keys.contains(.clipView)
             soundChanged = keys.contains(.sound)
@@ -335,6 +341,7 @@ struct WireMessage: Decodable {
             pageChanged = false
             padNotesChanged = false
             padChordsChanged = false
+            padLabelsChanged = false
             takeChanged = false
             clipViewChanged = false
             soundChanged = false

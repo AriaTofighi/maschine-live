@@ -319,7 +319,9 @@ final class PigmentsEditor {
     }
 
     private static func navigationKey(of device: PigmentsDevice) -> String {
-        [device.track, device.chain, String(device.position)].joined(separator: "\u{1}")
+        // An MK3-built Rack's chain is named after the state's id (`Pigments · <id>`), which every Apply changes.
+        let chain = PigmentsID.parse(chainName: device.chain) == nil ? device.chain : PigmentsID.chainPrefix
+        return [device.track, chain, String(device.position)].joined(separator: "\u{1}")
     }
 
     private static func key(of device: PigmentsDevice?) -> String {

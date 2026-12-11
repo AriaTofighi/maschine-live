@@ -114,8 +114,8 @@ final class Host: NSObject, NSApplicationDelegate {
     private var recordCuePosition = ""
     /// Redraws the count-in on the next beat, or clears the Recording cue when it expires.
     private var takeTick: DispatchWorkItem?
-    /// The Keys or Chords pad names, kept while another page is shown: the pads still play them.
-    private var playablePadLabels: [String]?
+    /// The Keys or Chords pad names Live sends while another page is shown: the pads still play them.
+    private var decoupledPadLabels: [String]?
     var take: Take?
     /// Shown on the right display's bottom line for a moment after an action.
     private(set) var toast: String?
@@ -321,7 +321,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.recordCuePosition = ""
                 self.takeTick?.cancel()
                 self.takeTick = nil
-                self.playablePadLabels = nil
+                self.decoupledPadLabels = nil
                 self.device.setPadLabels([])
                 self.pigmentsEditor.reset()
                 self.pigmentsLoadToken += 1
@@ -739,6 +739,7 @@ final class Host: NSObject, NSApplicationDelegate {
         controls.receiveSound(state.sound)
         decoupledPadNotes = state.padNotes
         decoupledPadChords = state.padChords
+        decoupledPadLabels = state.padLabels
         nextLayout = state.drums
         if let page = state.page, controls.page != page || controls.waitingForMode { controls.receive(page) }
         pigmentsEditor.receive(page: controls.page)
@@ -855,9 +856,8 @@ final class Host: NSObject, NSApplicationDelegate {
             let soft = mode == "Drum" ? drumLabels
                 : mode == "Device" && pigmentsEditor.isActive ? pigmentsEditor.buttonLabels() : controls.page?.softLabels ?? []
             if let pads = controls.page?.pads, pads.count == 16 {
-                if ["Keys", "Chords"].contains(controls.page?.mode ?? "") { playablePadLabels = pads }
                 device.setPadLabels(pads)
-            } else if ["Keys", "Chords"].contains(activePadMode), let labels = playablePadLabels {
+            } else if ["Keys", "Chords"].contains(activePadMode), let labels = decoupledPadLabels, labels.count == 16 {
                 device.setPadLabels(labels)
             } else if activePadMode == "Drum", let layout, layout.hasRack {
                 device.setPadLabels((0..<16).map { layout.pads[PadBank.printedIndex($0)].name })
@@ -1537,7 +1537,8 @@ final class Host: NSObject, NSApplicationDelegate {
         if let next {
             let tick = DispatchWorkItem { [weak self] in
                 self?.takeTick = nil
-                self?.refreshPanels(continuous: true)
+                // Not continuous: the 33 ms render throttle must not hold back a beat change.
+                self?.refreshPanels(continuous: false)
             }
             takeTick = tick
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0.005, next), execute: tick)

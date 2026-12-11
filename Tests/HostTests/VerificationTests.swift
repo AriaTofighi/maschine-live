@@ -181,6 +181,55 @@ final class VerificationTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 4)
     }
 
+    func testFaceplateMenuSwitchingAndTakeover() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "test"
+        let device = host.device
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let keys = descendants(device.view).compactMap { $0 as? HardwareKey }
+        let pattern = try XCTUnwrap(keys.first { $0.control == .button(.pattern) })
+        let events = try XCTUnwrap(keys.first { $0.control == .button(.events) })
+        var now: UInt64 = 0
+        host.controls.clock = { now }
+        var sent = [String]()
+        host.controls.onCommand = { action, _ in sent.append(action) }
+        func click(_ key: HardwareKey, hold: Bool = false) {
+            device.began(key)
+            now += hold ? PageControls.menuTapThresholdNS : 50_000_000
+            device.ended(key)
+        }
+
+        click(pattern, hold: true)
+        XCTAssertTrue(pattern.pressed && host.controls.patternHeld)
+        click(events, hold: true)
+        XCTAssertFalse(pattern.pressed)
+        XCTAssertFalse(host.controls.patternHeld)
+        XCTAssertTrue(events.pressed && host.controls.eventsHeld)
+        click(events)
+        XCTAssertFalse(events.pressed)
+        XCTAssertFalse(host.controls.eventsHeld)
+        XCTAssertTrue(sent.isEmpty)
+
+        click(pattern, hold: true)
+        host.controls.reset()
+        XCTAssertFalse(pattern.pressed)
+        XCTAssertFalse(host.controls.patternHeld)
+        click(pattern)
+        XCTAssertEqual(sent, ["clip.create"])
+
+        click(events, hold: true)
+        for down in [true, false] {
+            device.press(.button(.events), down: down)
+            host.handleButton(.events, down: down)
+            now += PageControls.menuTapThresholdNS
+        }
+        XCTAssertFalse(events.pressed)
+        XCTAssertFalse(host.controls.eventsHeld)
+        click(events)
+        XCTAssertEqual(sent, ["clip.create", "clip.quantize"])
+    }
+
     func testFaceplateLatchesModifiersAndMirrorsLights() throws {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()

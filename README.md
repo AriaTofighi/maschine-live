@@ -175,6 +175,12 @@ Group A–H select tracks 1–8. Group buttons can also run your own shortcuts. 
 
 The app works without the hardware. Click or drag the pads, knobs and buttons in the main window to play it. **Test Pad** plays the bottom-left pad.
 
+### On-screen performance controls
+
+Press **SETTINGS** to bring the controller window forward or restore it from the Dock.
+
+On the Mac faceplate, hold **PATTERN** or **EVENTS** for at least 350 ms and release. The menu stays open while you turn knobs or use the screen buttons. Click the same button again to close it. A short click on **PATTERN** creates a clip, and a short click on **EVENTS** quantizes it. On hardware, keep the button held while using the menu.
+
 ## Measure pad response
 
 **View › Check Controls** (⌘K) opens an inspector beside the controller. On **Input**, click **Start Capture** once. Press and release the highlighted button on the MK3, or follow the displayed gesture for a pad, knob, encoder or strip. The highlight advances to the next unchecked control. You can also use controls in any order. Capture stops and saves when all inputs are verified. To take a break, click **Stop Capture** and the next session will skip your completed checks.

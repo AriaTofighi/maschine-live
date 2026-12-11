@@ -188,6 +188,7 @@ final class PageControls: NSObject {
     }
 
     func reset() {
+        host.device.releaseLatches()
         selectWaveformFile(nil)
         selectClipWaveformFile(nil)
         pigmentsBrowserActive = false
@@ -329,6 +330,12 @@ final class PageControls: NSObject {
         .scene: "Session", .keyboard: "Keys", .chords: "Chords", .step: "Step", .browser: "Browser"
     ]
 
+    func canLatchMenu(_ button: MK3Button) -> Bool {
+        guard (button == .pattern && patternHeld) || (button == .events && eventsHeld) else { return false }
+        let now = clock()
+        return now >= menuPressedAt && now - menuPressedAt >= Self.menuTapThresholdNS
+    }
+
     func button(_ button: MK3Button, down: Bool) -> Bool {
         if down && mapped(button.identifier) { return true }
         defer {
@@ -352,8 +359,7 @@ final class PageControls: NSObject {
                 menuPressedAt = clock()
                 loopRemainder = Array(repeating: 0.0, count: 4)
             } else if isPattern ? patternHeld : eventsHeld {
-                let elapsed = clock() >= menuPressedAt ? clock() - menuPressedAt : 0
-                let quickTap = !menuUsed && elapsed < Self.menuTapThresholdNS
+                let quickTap = !menuUsed && !canLatchMenu(button)
                 patternHeld = false
                 eventsHeld = false
                 loopRemainder = Array(repeating: 0.0, count: 4)

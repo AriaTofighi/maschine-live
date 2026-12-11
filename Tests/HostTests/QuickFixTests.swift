@@ -343,20 +343,27 @@ final class QuickFixTests: XCTestCase {
         // Quick tap of PATTERN in Arrangement View creates a clip and never sends loop.shift; long hold sends nothing.
         _ = host.controls.button(.pattern, down: true)
         now += 50_000_000
+        XCTAssertFalse(host.controls.canLatchMenu(.pattern))
         _ = host.controls.button(.pattern, down: false)
         XCTAssertFalse(host.controls.patternHeld)
         XCTAssertEqual(sent, ["clip.create"])
         sent.removeAll()
         _ = host.controls.button(.pattern, down: true)
         now += PageControls.menuTapThresholdNS + 50_000_000
+        XCTAssertTrue(host.controls.canLatchMenu(.pattern))
+        XCTAssertFalse(host.controls.canLatchMenu(.events))
         _ = host.controls.button(.pattern, down: false)
+        XCTAssertFalse(host.controls.canLatchMenu(.pattern))
         XCTAssertEqual(sent, [])
 
         // Quick tap of PATTERN in Session View DOES send clip.create; long hold does NOT.
         host.arranger = false
         _ = host.controls.button(.pattern, down: true)
         now += PageControls.menuTapThresholdNS + 50_000_000
+        XCTAssertTrue(host.controls.canLatchMenu(.pattern))
+        XCTAssertFalse(host.controls.canLatchMenu(.events))
         _ = host.controls.button(.pattern, down: false)
+        XCTAssertFalse(host.controls.canLatchMenu(.pattern))
         XCTAssertEqual(sent, [])
         _ = host.controls.button(.pattern, down: true)
         now += 50_000_000

@@ -660,6 +660,15 @@ final class Host: NSObject, NSApplicationDelegate {
             self.changeVelocity()
         }
         if self.controls.button(button, down: down) { return }
+        if button == .settings {
+            // Recall the faceplate even when Live has opened a floating plug-in editor.
+            if down {
+                NSApp.activate(ignoringOtherApps: true)
+                if let window, window.isMiniaturized { window.deminiaturize(nil) }
+                window?.makeKeyAndOrderFront(nil)
+            }
+            return
+        }
         if button == .shift { self.shiftHeld = down; self.updateLEDs() }
         if down && button == .arrowLeft { self.bankDown() }
         if down && button == .arrowRight { self.bankUp() }

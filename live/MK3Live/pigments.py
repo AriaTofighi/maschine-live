@@ -7,12 +7,12 @@ comparison and attribute read here tolerates a stale object.
 """
 import hashlib
 import json
-import math
 import re
 import time
 
 from .banks import is_pigments_device, param_norm
 from .devices import LIVE_ERRORS
+from .param_io import grouped, name_of, same, write
 
 PAD_PAGES = ("Drum", "Keys", "Chords")
 SCOPES = ("device", "sound")
@@ -28,23 +28,6 @@ ID_PATTERN = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{12})\s*$")
 def parse_chain_id(name):
     match = ID_PATTERN.search(str(name or ""))
     return match.group(1).lower() if match else None
-
-
-def same(a, b):
-    """Live wrappers compare by the object they stand for; a deleted one raises instead of answering."""
-    if a is None or b is None:
-        return a is b
-    try:
-        return a is b or bool(a == b)
-    except LIVE_ERRORS:
-        return False
-
-
-def name_of(obj, limit=64):
-    try:
-        return str(getattr(obj, "name", "") or "")[:limit]
-    except LIVE_ERRORS:
-        return ""
 
 
 def _contains(devices, device):
@@ -366,41 +349,9 @@ class PigmentsControl:
         if pigments is None:
             return False, "No Pigments here"
         params = list(pigments.parameters)
-        applied = 0
         # A snapshot recall or VARIATION writes many parameters at once: one Undo step for the lot.
-        begin_undo = getattr(song, "begin_undo_step", None) if len(values) > 1 else None
-        end_undo = getattr(song, "end_undo_step", None) if len(values) > 1 else None
-        grouped = callable(begin_undo) and callable(end_undo)
-        if grouped:
-            begin_undo()
-        try:
-            applied = self._write(params, values)
-        finally:
-            if grouped:
-                end_undo()
+        applied = grouped(song, lambda: write(params, values), enabled=len(values) > 1)
         return applied > 0 or not values, ""
-
-    @staticmethod
-    def _write(params, values):
-        applied = 0
-        for entry in values:
-            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
-                continue
-            index, norm = entry
-            if type(index) is not int or not 1 <= index < len(params):
-                continue    # Index 0 is Device On, which has its own command.
-            if isinstance(norm, bool) or not isinstance(norm, (int, float)) or not math.isfinite(norm):
-                continue
-            param = params[index]
-            try:
-                if not getattr(param, "is_enabled", True):
-                    continue
-                raw = param.min + max(0.0, min(1.0, float(norm))) * (param.max - param.min)
-                param.value = float(round(raw)) if getattr(param, "is_quantized", False) else raw
-                applied += 1
-            except LIVE_ERRORS:
-                continue
-        return applied
 
     def _rename(self, cmd, song, pages, reference):
         name = cmd.get("name")

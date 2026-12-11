@@ -107,6 +107,7 @@ class Transport:
             self.pages.places.load_notice = None
             self.pages.sound.reset()
             self.pages.pigments.reset()
+            self.pages.synth.reset()
             self.pages.last_param = None
             self.pages.mode = "Drum"
             self.pages.pad_mode = "Drum"
@@ -491,6 +492,23 @@ class Transport:
         except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
             return None
 
+    def _synth(self, song, refresh):
+        """The `synth*` state fields: the native synth in focus, its watched values, choices, matrix, reads and loads."""
+        fields = dict(synth=None, synthValues=None, synthOptions=None, synthMatrix=None,
+                      synthRead=self.pages.synth.read_state, synthLoad=self.pages.synth.load_state)
+        if self.pages.mode not in PAD_PAGES and self.pages.mode != "Device":
+            return fields
+        control, reference = self.pages.synth, self.drum_controls.reference
+        try:
+            fields["synth"] = control.snapshot(song, self.pages, reference, refresh)
+            if fields["synth"] is not None:
+                fields["synthValues"] = control.values(song, self.pages, reference)
+                fields["synthOptions"] = control.options(song, self.pages, reference)
+                fields["synthMatrix"] = control.matrix(song, self.pages, reference, refresh)
+        except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+            fields["synth"] = None
+        return fields
+
     def offers_playable(self, mode):
         """Keys and Chords swap D8 (Device) for Make playable while no track receives the pads."""
         return mode in ("Keys", "Chords") and self.route_broken and self.can_make_playable
@@ -872,6 +890,9 @@ class Transport:
             if index is not None and type(index) is not int:
                 return False
             return self._toggle_track_flag(song, action.split(".")[1], index)
+        if isinstance(action, str) and action.startswith("synth."):
+            ok, self.message = self.pages.synth.apply(cmd, song, self.pages, self.drum_controls.reference)
+            return ok
         if isinstance(action, str) and action.startswith("pigments."):
             ok, self.message = self.pages.pigments.apply(cmd, song, self.pages, self.drum_controls.reference)
             self.retry = not ok and self.message == NOT_INDEXED
@@ -975,6 +996,7 @@ class Transport:
             self.pages.bank_cache = None  # A device or its parameter list changed.
             self.pages.sound.bank_cache = None
             self.pages.pigments.invalidate()
+            self.pages.synth.invalidate()
         if self.touch is not None and time.monotonic() >= self.touch_deadline:
             self.end_touch()
         deadline = time.monotonic() + 0.002
@@ -1022,7 +1044,8 @@ class Transport:
                            "track.make_playable", "track.new_midi", "track.new_audio", "track.duplicate",
                            "arrange.stamp_scene", "view.back_to_arranger", "loop.punch", "loop.fit_clip",
                            "sound.kit", "sound.bank", "device.delete",
-                           "pigments.bank", "pigments.rebuild", "browser.load_file") or act.startswith("drum."):
+                           "pigments.bank", "pigments.rebuild", "browser.load_file", "synth.bind", "synth.insert",
+                           "synth.prop", "synth.action", "synth.matrix") or act.startswith("drum."):
                     self.listeners.structure()
         now = time.monotonic()
         resync = session.resync.is_set()
@@ -1164,6 +1187,7 @@ class Transport:
             pigments=self._pigments(song, reconcile),
             pigmentsRead=self.pages.pigments.read_state,
             pigmentsRebuild=self.pages.pigments.rebuild_state,
+            **self._synth(song, reconcile),
         )
         # Keep pad note/chord maps live when screens show Device/Mixer/Channel/Browser while pads are in Keys/Chords!
         if pad_mode == "Keys" and mode != "Keys":

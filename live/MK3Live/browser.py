@@ -295,11 +295,13 @@ class Places:
 
     @staticmethod
     def _fingerprint(device):
-        """What a device looks like (name, chain names): Live can replace an instrument in place behind a wrapper that
-        still compares equal to the old one, so identity alone can't tell the new device from the old."""
+        """What a device looks like (class, name, chain names, Live's object pointer): Live can replace an instrument in
+        place behind a wrapper that still compares equal to the old one, so identity alone can't tell the new device from
+        the old. Name and chains alone can't either when a fresh `Wavetable` replaces a `Wavetable`; `_live_ptr` can."""
         try:
             chains = tuple(str(getattr(c, "name", "") or "") for c in (getattr(device, "chains", None) or ()))
-            return (str(getattr(device, "name", "") or ""), chains)
+            return (str(getattr(device, "class_name", "") or ""), str(getattr(device, "name", "") or ""), chains,
+                    getattr(device, "_live_ptr", None))
         except LIVE_ERRORS:
             return None
 
@@ -422,7 +424,7 @@ class Places:
             except StopIteration:
                 old = None
             if old is None and replace is not None:
-                return self._abort("The Pigments changed · rebuild cancelled", replace)
+                return self._abort("The device changed · load cancelled", replace)
         begin_undo = getattr(song, "begin_undo_step", None)
         end_undo = getattr(song, "end_undo_step", None)
         undo_started = False
@@ -437,7 +439,8 @@ class Places:
             after = tuple(getattr(track, "devices", ()) or ())
             misdirected = self._misdirected_track(other_before)
             if old is None and misdirected is None:
-                self._rename(self._new_device(before, after, before_prints), replace)
+                new = self._new_device(before, after, before_prints)
+                self._rename(new, replace)
             if old is not None and misdirected is None:
                 new = self._new_device(before, after, before_prints)
                 if new is None:

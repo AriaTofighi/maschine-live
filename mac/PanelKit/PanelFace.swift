@@ -1531,8 +1531,10 @@ extension PanelFace {
     private static func drawModGrid(_ view: PigmentsEditorView, into c: CGContext) {
         text("Mod assign · " + (view.modTarget ?? "touch a knob first"), 12, 102, size: 14, weight: .semibold,
              width: 340, into: c)
-        text(view.modPage == 0 ? "SHIFT: more sources" : "Page 2 · release SHIFT", 468, 102, size: 12, weight: .medium,
-             color: .tertiary, width: 130, align: .right, into: c)
+        if view.modPages > 1 {
+            text(view.modPage == 0 ? "SHIFT: more sources" : "Page 2 · release SHIFT", 468, 102, size: 12, weight: .medium,
+                 color: .tertiary, width: 130, align: .right, into: c)
+        }
         for index in view.chips.indices {
             // Pad 1 is bottom-left, so the first four chips go on the bottom row.
             let col = index % 4, row = 3 - index / 4

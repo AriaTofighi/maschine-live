@@ -110,6 +110,12 @@ final class Host: NSObject, NSApplicationDelegate {
     var looper = LoopSettings()
     var sound: ControlPage?
     private var drumFocus: DispatchWorkItem?
+    private var recordCueUntil = 0.0
+    private var recordCuePosition = ""
+    /// Redraws the count-in on the next beat, or clears the Recording cue when it expires.
+    private var takeTick: DispatchWorkItem?
+    /// The Keys or Chords pad names, kept while another page is shown: the pads still play them.
+    private var playablePadLabels: [String]?
     var take: Take?
     /// Shown on the right display's bottom line for a moment after an action.
     private(set) var toast: String?
@@ -226,7 +232,8 @@ final class Host: NSObject, NSApplicationDelegate {
     private let ledQueue = DispatchQueue(label: "mk3live.led", qos: .userInteractive)
     private let renderQueue = DispatchQueue(label: "mk3live.render", qos: .userInitiated)
     let previews = [DisplayPreview(label: "Left display"), DisplayPreview(label: "Right display")]
-    var liveFaces: [PanelFace] = [.waiting("Waiting for Live"), .waiting("Waiting for Live")]
+    private var waitingTick: DispatchWorkItem?
+    var liveFaces: [PanelFace] = [.waiting("Waiting for Live", frame: 0), .waiting("Waiting for Live", frame: 0)]
     var wantedFaces: [PanelFace] = []
     var submittedFaces: [PanelFace?] = [nil, nil]
     private lazy var canvases = (0..<2).map { _ in MK3DisplayProtocol.makeCanvas(antialias: true) }
@@ -310,6 +317,12 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.looper = LoopSettings()
                 self.sound = nil
                 self.take = nil
+                self.recordCueUntil = 0
+                self.recordCuePosition = ""
+                self.takeTick?.cancel()
+                self.takeTick = nil
+                self.playablePadLabels = nil
+                self.device.setPadLabels([])
                 self.pigmentsEditor.reset()
                 self.pigmentsLoadToken += 1
                 self.toastTimer?.invalidate()
@@ -326,7 +339,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.bridgeError = nil
                 self.showVersions(script: nil)
                 self.liveStatus.stringValue = ""
-                self.liveFaces = Array(repeating: .waiting(id == nil ? "Waiting for Live" : "Waiting for state"), count: 2)
+                self.liveFaces = Array(repeating: id == nil ? .waiting("Waiting for Live", frame: 0) : .waiting("Waiting for state"), count: 2)
                 self.updateDesktopControls()
                 self.updateIndicators()
                 self.updateLEDs()
@@ -696,6 +709,24 @@ final class Host: NSObject, NSApplicationDelegate {
         if let p = state.canMakePlayable { self.canMakePlayable = p }
         if let l = state.looper { self.looper = l }
         self.clipView = state.clipView
+        if let previous = take, previous.state == "count-in",
+           let next = state.take, ["recording", "overdub"].contains(next.state) {
+            if previous.arranger == false {
+                // A Session take: the Arrangement position would name an unrelated place.
+                recordCuePosition = "REC"
+            } else {
+                let bar = max(0.01, previous.bar)
+                let numerator = max(1, previous.numerator ?? 4)
+                // A little slack so 3.99999 beats reads 2.1.1, not 1.4.4.
+                let position = max(0, previous.pos) + 1e-4
+                let inBar = position.truncatingRemainder(dividingBy: bar)
+                let unit = bar / Double(numerator)
+                recordCuePosition = "\(Int(position / bar) + 1).\(Int(inBar / unit) + 1).\(Int(inBar.truncatingRemainder(dividingBy: unit) * 4) + 1)"
+            }
+            recordCueUntil = ProcessInfo.processInfo.systemUptime + min(0.8, 60 / max(1, tempo))
+        } else if state.take == nil || state.take?.state == "count-in" {
+            recordCueUntil = 0
+        }
         self.take = state.take
         self.sound = state.sound
         if let notice = state.loadNotice, notice.id != lastLoadNoticeID {
@@ -823,6 +854,16 @@ final class Host: NSObject, NSApplicationDelegate {
         if !continuous {
             let soft = mode == "Drum" ? drumLabels
                 : mode == "Device" && pigmentsEditor.isActive ? pigmentsEditor.buttonLabels() : controls.page?.softLabels ?? []
+            if let pads = controls.page?.pads, pads.count == 16 {
+                if ["Keys", "Chords"].contains(controls.page?.mode ?? "") { playablePadLabels = pads }
+                device.setPadLabels(pads)
+            } else if ["Keys", "Chords"].contains(activePadMode), let labels = playablePadLabels {
+                device.setPadLabels(labels)
+            } else if activePadMode == "Drum", let layout, layout.hasRack {
+                device.setPadLabels((0..<16).map { layout.pads[PadBank.printedIndex($0)].name })
+            } else {
+                device.setPadLabels([])
+            }
             device.updateTooltips(page: guidePage, softLabels: soft,
                                   arranger: arranger)
         }
@@ -919,7 +960,7 @@ final class Host: NSObject, NSApplicationDelegate {
         } else if controls.showsSoundKnobs, let sound = sound.map(pigmentsLabels) {
             liveFaces = [.controls(sound, panel: 0, status: status), .controls(sound, panel: 1, status: status)]
         }
-        if let page = controls.page, ["Keys", "Chords"].contains(page.mode), let notice = page.routingNotice {
+        if let page = controls.page, let notice = page.routingNotice {
             if !notice.isEmpty { notes.append(notice) }
         } else {
             if let target = nextLayout?.target, !target.isEmpty && target != selectedTrack { notes.append("Pads play " + target) }
@@ -1474,10 +1515,65 @@ final class Host: NSObject, NSApplicationDelegate {
     func refreshPanels(continuous: Bool = false) {
         guard benchTimer == nil else { return }
         wantedFaces = liveFaces
+        takeTick?.cancel()
+        takeTick = nil
+        var next: TimeInterval?
+        if let take, take.state == "count-in", let anchor = take.anchorNs {
+            let elapsed = max(0, Double(DispatchTime.now().uptimeNanoseconds) - (Double(anchor) + (controls.clockOffset ?? 0))) / 1e9
+            let numerator = max(1, take.numerator ?? 4)
+            let rate = max(1, tempo) / 60 * Double(numerator) / max(0.01, take.bar)   // beats per second
+            let ticks = Int(elapsed * rate)
+            let beat = ticks % numerator + 1
+            wantedFaces[1] = .takeCue(title: "Count-in · Bar \(ticks / numerator + 1)", value: "\(beat) / \(numerator)",
+                                     recording: false, accentBeat: beat == numerator)
+            // Redraw right on the next beat instead of polling.
+            next = Double(ticks + 1) / rate - elapsed + 0.002
+        } else if recordCueUntil > ProcessInfo.processInfo.systemUptime {
+            wantedFaces[1] = .takeCue(title: "● Recording", value: recordCuePosition, recording: true, accentBeat: false)
+            next = recordCueUntil - ProcessInfo.processInfo.systemUptime + 0.002
+        } else {
+            recordCueUntil = 0
+        }
+        if let next {
+            let tick = DispatchWorkItem { [weak self] in
+                self?.takeTick = nil
+                self?.refreshPanels(continuous: true)
+            }
+            takeTick = tick
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0.005, next), execute: tick)
+        }
         renderPanels(continuous: continuous)
     }
 
     func renderPanels(continuous: Bool = false) {
+        let animating = (previewVisible || panelReady) && wantedFaces.contains(where: {
+            if case .waiting(_, .some) = $0 { return true }
+            return false
+        })
+        if !animating {
+            waitingTick?.cancel()
+            waitingTick = nil
+            // Live is connected: give back the decoded frames until it disconnects again.
+            WaitingAnimation.release()
+        } else if WaitingAnimation.current == nil {
+            WaitingAnimation.preload { [weak self] in self?.renderPanels(continuous: true) }
+        }
+        if animating, let animation = WaitingAnimation.current {
+            let sample = animation.sample(at: ProcessInfo.processInfo.systemUptime)
+            for panel in wantedFaces.indices {
+                if case let .waiting(message, .some) = wantedFaces[panel] {
+                    wantedFaces[panel] = .waiting(message, frame: sample.frame)
+                }
+            }
+            if waitingTick == nil {
+                let tick = DispatchWorkItem { [weak self] in
+                    self?.waitingTick = nil
+                    self?.renderPanels(continuous: true)
+                }
+                waitingTick = tick
+                DispatchQueue.main.asyncAfter(deadline: .now() + sample.remaining, execute: tick)
+            }
+        }
         let changed = wantedFaces.indices.filter { !wantedFaces[$0].rendersSame(as: submittedFaces[$0]) }
         guard !changed.isEmpty else { return }
         if !continuous { urgentRender = true }
@@ -1508,12 +1604,34 @@ final class Host: NSObject, NSApplicationDelegate {
         }
         renderQueue.async {
             var images = [(Int, CGImage)]()
+            // Both displays often show the same face (Waiting for Live): draw and convert it once.
+            let mirrored = changed == [0, 1] && faces[0] == faces[1]
+            let mirroredBefore = mirrored && self.drawnFaces[0] == self.drawnFaces[1] && self.pixelsValid[1]
+            var firstRegions: [MK3DisplayProtocol.DirtyRect]?
             for panel in changed {
                 let canvas = self.canvases[panel]
+                if mirrored, panel == 1, let source = self.canvases[0].data, let target = canvas.data {
+                    memcpy(target, source, canvas.bytesPerRow * canvas.height)
+                    self.drawnFaces[1] = faces[1]
+                    if sendToHardware {
+                        self.pixels[1] = self.pixels[0]
+                        self.pixelsValid[1] = true
+                        // Same dirty regions only if this display showed what the other did before.
+                        let regions = mirroredBefore ? firstRegions : nil
+                        if regions?.isEmpty != true {
+                            self.panels.send(display: 1, pixels565: self.pixels[1], dirtyRegions: regions)
+                        }
+                    } else {
+                        self.pixelsValid[1] = false
+                    }
+                    if preview, let image = images.first(where: { $0.0 == 0 })?.1 { images.append((1, image)) }
+                    continue
+                }
                 let dirtyRegions = faces[panel].renderDirtyRegions(into: canvas, replacing: self.drawnFaces[panel])
                 self.drawnFaces[panel] = faces[panel]
                 if sendToHardware {
                     let syncFull = !self.pixelsValid[panel]
+                    if panel == 0 { firstRegions = syncFull ? nil : dirtyRegions }
                     if syncFull {
                         MK3DisplayProtocol.rgb565(from: canvas, rows: 0..<canvas.height, into: &self.pixels[panel])
                         self.pixelsValid[panel] = true

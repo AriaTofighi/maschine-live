@@ -78,26 +78,26 @@ def make_playable(song):
     return True, message
 
 
+def group_slot(index):
+    letter = "ABCDEFGH"[index % 8]
+    return letter if index < 8 else "%d%s" % (index // 8 + 1, letter)
+
+
 def create_playable_midi_track(song):
-    """Create a new MIDI track right after the selected track, select it, and make it playable."""
+    """Create a new MIDI track at the end of the Set, select it, and make it playable."""
     creator = getattr(song, "create_midi_track", None)
     if not callable(creator):
         return False, "Live can't create a MIDI track here"
-    tracks = list(getattr(song, "tracks", ()) or ())
-    selected = getattr(song.view, "selected_track", None)
-    insert_at = tracks.index(selected) + 1 if selected in tracks else -1
     begin_undo = getattr(song, "begin_undo_step", None)
     end_undo = getattr(song, "end_undo_step", None)
     undo_started = callable(begin_undo) and callable(end_undo)
     if undo_started:
         begin_undo()
     try:
-        new_track = creator(insert_at)
+        new_track = creator(-1)
         if new_track is None:
             after = list(getattr(song, "tracks", ()) or ())
-            if insert_at >= 0 and insert_at < len(after):
-                new_track = after[insert_at]
-            elif after:
+            if after:
                 new_track = after[-1]
         if new_track is None:
             return False, "Couldn't find the new MIDI track"
@@ -127,7 +127,9 @@ def create_playable_midi_track(song):
     finally:
         if undo_started:
             end_undo()
-    return True, "New MIDI track · " + str(getattr(new_track, "name", "") or "MIDI")[:24]
+    visible = list(getattr(song, "visible_tracks", song.tracks))
+    slot = group_slot(visible.index(new_track)) if new_track in visible else "end"
+    return True, "New MIDI track · %s · " % slot + str(getattr(new_track, "name", "") or "MIDI")[:24]
 
 
 def visible_rack(devices):

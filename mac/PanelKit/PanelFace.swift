@@ -11,7 +11,8 @@ import PadKit
 /// playing, red for recording, amber for muted, blue for solo. The selected track's colour is the
 /// one accent, used for value arcs and bars.
 public enum PanelFace: Equatable {
-    case waiting(String)
+    case takeCue(title: String, value: String, recording: Bool, accentBeat: Bool)
+    case waiting(String, frame: Int? = nil)
     case track(name: String, tempo: Double, status: StatusContext? = nil)
     case transport(playing: Bool, volume: String, status: StatusContext? = nil)
     case clipView(ClipViewData?, playhead: Double?, heldPitches: [UInt8], softLabels: [String], softActive: Set<Int>, status: StatusContext?)
@@ -130,7 +131,7 @@ public enum PanelFace: Equatable {
 
     private var status: StatusContext? {
         switch self {
-        case .waiting, .marker: return nil
+        case .takeCue, .waiting, .marker: return nil
         case let .track(_, _, s), let .transport(_, _, s), let .controls(_, _, s), let .browser(_, _, _, s),
              let .pigmentsBrowser(_, _, _, s), let .drums(_, _, s), let .pigmentsEditor(_, _, s): return s
         case let .clipView(_, _, _, _, _, s), let .drumDetail(_, _, _, _, _, _, s): return s
@@ -141,7 +142,7 @@ public enum PanelFace: Equatable {
     private var panel: Int {
         switch self {
         case .track, .drums, .waiting: return 0
-        case .transport, .drumDetail, .clipView: return 1
+        case .takeCue, .transport, .drumDetail, .clipView: return 1
         case let .controls(_, panel, _), let .pigmentsEditor(_, panel, _): return panel
         case let .browser(_, detail, _, _), let .pigmentsBrowser(_, detail, _, _): return detail ? 1 : 0
         case let .marker(panel, _): return panel
@@ -320,8 +321,10 @@ public enum PanelFace: Equatable {
             let used = text(rightText, 470, 265, size: 13, weight: .medium, color: .secondary, width: 260, align: .right, into: c)
             text(s.trackName.isEmpty ? "Live" : s.trackName, 26, 265, size: 13, weight: .semibold, width: 430 - used, into: c)
         } else if let toast = s.toast, !toast.isEmpty {
+            // A toast is brief, so it wins over the take label; a red dot keeps recording visible meanwhile.
             fill(box(6, 251, 468, 19), .raised, radius: 5, into: c)
-            text(toast, 240, 265, size: 13, weight: .semibold, width: 456, align: .center, into: c)
+            if s.recordLabel != nil || s.recording { text("●", 12, 265, size: 11, weight: .semibold, color: .rec, into: c) }
+            text(toast, 240, 265, size: 13, weight: .semibold, width: 430, align: .center, into: c)
         } else {
             let state: (String, String, RGB) = s.recordLabel.map { ("●", $0, RGB.rec) } ?? (s.recording ? ("●", "Recording", .rec)
                 : s.playing ? ("▶", "Playing", .play) : ("■", "Stopped", .secondary))
@@ -557,7 +560,10 @@ public enum PanelFace: Equatable {
         }
 
         switch self {
-        case .waiting(let message):
+        case let .waiting(message, frame):
+            if let frame, let animation = WaitingAnimation.current, animation.frames.indices.contains(frame) {
+                c.draw(animation.frames[frame], in: bounds)
+            }
             Self.text("Maschine Live", 240, 120, size: 14, weight: .medium, color: .secondary, align: .center, into: c)
             Self.text(message, 240, 156, size: 26, weight: .bold, width: 440, align: .center, into: c)
 
@@ -621,6 +627,12 @@ public enum PanelFace: Equatable {
             }
             Self.drawStatus(status, panel: 1, into: c)
 
+        case let .takeCue(title, value, recording, accentBeat):
+            let accent: RGB = recording ? .rec : accentBeat ? .mute : .text
+            Self.fill(Self.box(12, 16, 456, 240), .surface, radius: 12, into: c)
+            Self.fill(Self.box(12, 16, 8, 240), accent, into: c)
+            Self.text(title, 240, 83, size: 26, weight: .semibold, color: accent, width: 422, align: .center, into: c)
+            Self.text(value, 240, 193, size: 80, weight: .bold, width: 430, align: .center, into: c)
         case let .marker(panel, frame):
             canvas.setFillColor(red: panel == 0 ? 0.4 : 0, green: 0.1, blue: panel == 1 ? 0.5 : 0, alpha: 1)
             canvas.fill(bounds)
@@ -711,7 +723,13 @@ public enum PanelFace: Equatable {
             }
             renderNotePads(page: page, panel: panel, into: c)
         }
-        Self.drawStatus(status, panel: panel, into: c)
+        if page.mode == "Arrange", panel == 0, let label = page.arrange?.targetLabel, var targetStatus = status {
+            // The track list already shows the selected track: the left slot names the target clip.
+            targetStatus.trackName = label
+            Self.drawStatus(targetStatus, panel: panel, into: c)
+        } else {
+            Self.drawStatus(status, panel: panel, into: c)
+        }
     }
 
     private static func drawChain(_ page: ControlPage, into c: CGContext) {
@@ -1074,11 +1092,15 @@ extension PanelFace {
                 let clipStart = x(clip.start), clipEnd = x(clip.end)
                 let start = max(left, clipStart), end = min(right, clipEnd)
                 guard end > start else { continue }
-                let color = RGB.live(clip.color).mixed(into: .bg, track.mute ? 0.42 : 1)
+                let color = RGB.live(clip.color).mixed(into: .bg, clip.muted ? 0.21 : track.mute ? 0.42 : 1)
                 fill(box(max(left - 4, clipStart), top, end - max(left - 4, clipStart) + min(4, clipEnd - end), height - (rows == 8 ? 4 : 6)),
                      color, radius: rows == 8 ? 3 : 4, into: c)
+                if clip.muted || clip.targeted, end - start > 3 {
+                    stroke(box(start+1, top+1, end-start-2, height - (rows == 8 ? 6 : 8)),
+                           clip.targeted ? .text : .tertiary, radius: 3, width: clip.targeted ? 2 : 1, into: c)
+                }
                 if end-start >= 26, panel == 0 || clipStart >= left {
-                    text(clip.name, start+4, top+height/2, size: rows == 8 ? 9.5 : 11, color: color.foreground, width: end-start-8, into: c)
+                    text((clip.muted ? "Off · " : "") + clip.name, start+4, top+height/2, size: rows == 8 ? 9.5 : 11, color: color.foreground, width: end-start-8, into: c)
                 }
             }
         }
@@ -1236,6 +1258,11 @@ extension PanelFace {
                      accent: accent, track: touched ? .ring : .high, width: 4, into: c)
             drawModRings(tile.rings, center: center, norm: tile.norm, into: c)
             text(tile.value, cx, top + 81, size: touched ? 15 : 14, weight: .semibold, width: 106, align: .center, into: c)
+        }
+        if tile.state != .empty {
+            fill(box(x + 5, top + 24, 18, 18), touched ? accent : .high, radius: 5, into: c)
+            text(String(row * 4 + col + 1), x + 14, top + 37, size: 12, weight: .bold,
+                 color: touched ? accent.foreground : .secondary, align: .center, into: c)
         }
     }
 

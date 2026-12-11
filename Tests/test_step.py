@@ -47,6 +47,53 @@ class StepTests(unittest.TestCase):
         frame = self.pages.snapshot(self.song)
         return self.pages.apply(dict(action="page."+action, generation=frame["generation"], **fields), self.song)
 
+    def test_create_arrangement_clip_from_empty_step_page(self):
+        made = []
+        self.track.name = "Kit"
+        self.track.arrangement_clips = []
+        self.track.create_midi_clip = lambda start, length: made.append((start, length))
+        self.song.is_playing = False
+        self.song.current_song_time = 7.5
+        self.song.loop = False
+        self.pages.arranger = True
+        frame = self.pages.snapshot(self.song)
+        self.assertEqual(frame["footer"], "Create a pattern at bar 3")
+        self.assertTrue(self.cmd("soft", index=2))
+        self.assertEqual(made, [(6, 12)])
+
+    def arranger_track(self):
+        self.track.name = "Kit"
+        self.track.arrangement_clips = []
+        self.song.is_playing = False
+        self.song.current_song_time = 7.5
+        self.song.loop = False
+        self.song.view.detail_clip = None
+        self.pages.arranger = True
+
+    def test_new_arrangement_clip_is_selected_and_a_blocked_one_says_why(self):
+        self.arranger_track()
+        created = Obj(start_time=6., end_time=9., is_midi_clip=True)
+        self.track.create_midi_clip = lambda start, length: created
+        self.assertTrue(self.cmd("soft", index=0))
+        self.assertIs(self.song.view.detail_clip, created)
+        self.track.arrangement_clips = [Obj(start_time=8., end_time=12.)]
+        self.song.view.detail_clip = None
+        self.pages.notice = None
+        self.assertFalse(self.cmd("soft", index=1))
+        self.assertIn("in the way", self.pages.notice)
+
+    def test_page_left_on_an_arrangement_clip_never_creates_a_session_clip(self):
+        self.arranger_track()
+        self.slot.has_clip = False
+        self.slot.create_clip = lambda length: self.fail("created a Session clip")
+        self.track.arrangement_clips = [Obj(start_time=6., end_time=12., is_midi_clip=True, is_arrangement_clip=True,
+                                            looping=True, loop_start=0., loop_end=6., length=6., notes=[],
+                                            get_notes_extended=lambda *a: [], playing_position=0.)]
+        self.track.create_midi_clip = lambda *a: self.fail("created an Arrangement clip")
+        self.pages.steps.page = 1
+        self.assertTrue(self.cmd("soft", index=0))
+        self.assertEqual(self.pages.steps.page, 0)
+
     def test_stacked_notes_and_balanced_failed_edit(self):
         self.cmd("padDown", index=12)
         self.assertEqual(self.clip.notes[0].start_time, 1.5)

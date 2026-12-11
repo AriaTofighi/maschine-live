@@ -47,6 +47,7 @@ public struct ArrangeData: Decodable, Equatable {
         public let start, end: Double
         public let name: String
         public let color, midi: Int
+        public let muted, targeted: Bool
         public init(from decoder: Decoder) throws {
             var values = try decoder.unkeyedContainer()
             start = try values.decode(Double.self)
@@ -54,6 +55,8 @@ public struct ArrangeData: Decodable, Equatable {
             name = try values.decode(String.self)
             color = try values.decode(Int.self)
             midi = try values.decode(Int.self)
+            muted = try values.decodeIfPresent(Bool.self) ?? false
+            targeted = try values.decodeIfPresent(Bool.self) ?? false
         }
     }
     public struct Track: Decodable, Equatable {
@@ -69,6 +72,10 @@ public struct ArrangeData: Decodable, Equatable {
     public let rows: Int?
     public let anchorNs: UInt64
     public let tracks: [Track]
+    public let targetLabel: String?
+    /// The target clip's range, sent even when it is scrolled out of view: clip.mute and clip.move name it.
+    public let targetStart: Double?
+    public let targetEnd: Double?
 
     public var rowCount: Int { min(8, max(4, rows ?? (dense ? 6 : 4))) }
 
@@ -93,6 +100,7 @@ public struct ArrangeData: Decodable, Equatable {
         return viewStart == other.viewStart && viewBars == other.viewBars && bar == other.bar &&
             loopOn == other.loopOn && loopStart == other.loopStart && loopLength == other.loopLength &&
             rowCount == other.rowCount && wide == other.wide && playing == other.playing &&
-            recording == other.recording && tracks == other.tracks
+            recording == other.recording && targetLabel == other.targetLabel &&
+            targetStart == other.targetStart && targetEnd == other.targetEnd && tracks == other.tracks
     }
 }

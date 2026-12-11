@@ -346,6 +346,24 @@ final class PigmentsEditorTests: XCTestCase {
 
     // MARK: Navigation
 
+    func testNavigationFollowsTheSelectedPigments() throws {
+        let rig = try Rig()
+        rig.bind()
+        rig.go(to: "engine1")
+        rig.editor.selectSubpage(2)
+        rig.editor.stepSection(1)
+        let remembered = rig.editor.sectionID
+        var second = rig.device
+        second.track += " lead"
+        rig.editor.receive(device: second)
+        XCTAssertEqual(rig.editor.sectionID, "engine1")
+        XCTAssertEqual(rig.editor.subpageIndex, 0)
+        rig.editor.receive(device: rig.device)
+        XCTAssertEqual(rig.editor.sectionID, remembered)
+        rig.editor.stepSection(-1)
+        XCTAssertEqual(rig.editor.subpageIndex, 2)
+    }
+
     func testSectionsStepAndClamp() throws {
         let rig = try Rig()
         rig.bind()

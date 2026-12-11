@@ -197,6 +197,23 @@ class ArrangePageTests(unittest.TestCase):
     def snapshot(self):
         return self.page.snapshot(self.pages, self.song)["arrange"]
 
+    def test_distant_selection_reveals_target_and_manual_scroll_stays_put(self):
+        first = Clip(name="Verse", start=0, end=4)
+        last = Clip(name="Outro", start=128, end=132)
+        self.tracks[0].arrangement_clips = [first, last]
+        for target, expected in ((first, 0), (last, 128), (first, 0)):
+            self.song.view.detail_clip = target
+            state = self.snapshot()
+            self.assertEqual(state["viewStart"], expected)
+            highlighted = [clip[2] for clip in state["tracks"][0]["clips"] if clip[-1]]
+            self.assertEqual(highlighted, [target.name])
+            self.assertIn(target.name, state["targetLabel"])
+        self.command("page.axis", axis="horizontal", delta=1)
+        self.assertEqual(self.snapshot()["viewStart"], 4)
+        self.command("page.axis", axis="horizontal", tilt=True, delta=1)
+        self.assertIs(self.song.view.detail_clip, last)
+        self.assertEqual(self.snapshot()["viewStart"], 128)
+
     def test_track_windows_toggles_and_auto_follow(self):
         self.assertEqual(len(self.snapshot()["tracks"]), 4)
         self.command("page.soft", index=5)

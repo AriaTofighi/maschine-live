@@ -73,6 +73,8 @@ def record(song, bars, overdub):
 
 def take(song):
     """Progress through the loop brace while Arrangement Record is actively recording."""
+    if getattr(song, "is_counting_in", False):
+        return dict(state="count-in", pos=float(song.current_song_time), length=0, bar=bar_length(song))
     if not song.record_mode or not song.is_playing:
         return None
     bar = bar_length(song)
@@ -120,6 +122,103 @@ def edit_clip(song, track):
         except LIVE_ERRORS:
             pass
     return clip_at(song, track) or clip_at(song, selected)
+
+
+EPSILON = 0.00001
+SNAP = 0.001   # Beats. Wider than one audio sample at any tempo Live allows.
+
+
+def selected_clip(song):
+    """The clip explicitly selected in Detail View, if it is on the selected track's Arrangement."""
+    track = song.view.selected_track
+    clip = getattr(song.view, "detail_clip", None)
+    if clip is not None and clip in getattr(track, "arrangement_clips", ()):
+        return clip
+    return None
+
+
+def timeline_target(song):
+    """The selected Arrangement clip, else the clip under the playhead on the selected track."""
+    return selected_clip(song) or clip_at(song, song.view.selected_track)
+
+
+def matches(clip, start, end):
+    """True when `clip` is still the clip the host saw at [start, end) (positions rounded to 3 places)."""
+    try:
+        return abs(float(clip.start_time) - float(start)) < 0.001 and abs(float(clip.end_time) - float(end)) < 0.001
+    except (TypeError, ValueError):
+        return False
+
+
+def overlaps(clip, start, end):
+    return float(clip.start_time) < end - EPSILON and float(clip.end_time) > start + EPSILON
+
+
+def target_label(song, clip):
+    if clip is None:
+        return "No clip selected"
+    first = bar_of(song, clip.start_time)
+    last = bar_of(song, max(clip.start_time, clip.end_time - EPSILON))
+    bars = "bar %d" % first if last == first else "bars %d–%d" % (first, last)
+    return "%s · %s" % (clip_name(clip), bars)
+
+
+def move_clip(song, clip, bars):
+    """Move by whole bars, including moves overlapping the source. Other clips stay intact."""
+    track = song.view.selected_track
+    clips = list(getattr(track, "arrangement_clips", ()) or ())
+    if not bars or clip is None or clip not in clips:
+        return False, "Select an Arrangement clip to move"
+    if getattr(clip, "is_recording", False):
+        return False, "Finish recording before moving the clip"
+    start, end = float(clip.start_time), float(clip.end_time)
+    dest = start + bars * bar_length(song)
+    length = end - start
+    if dest < -EPSILON:
+        return False, "Move would cross bar 1"
+    dest = max(0., dest)
+    if any(c != clip and overlaps(c, dest, dest + length) for c in clips):
+        return False, "Destination occupied"
+    changed = False
+
+    def copy(source, position):
+        nonlocal changed
+        made = track.duplicate_clip_to_arrangement(source, position)
+        changed = True
+        if made is not None:
+            return made
+        # Older Live versions return nothing: find the copy. Audio clips can snap to a sample boundary.
+        return min((c for c in track.arrangement_clips if abs(c.start_time - position) < SNAP),
+                   key=lambda c: abs(c.start_time - position))
+
+    failed = False
+    song.begin_undo_step()
+    try:
+        if dest < end and dest + length > start:
+            # Stage clear of both ranges before removing the original.
+            staging = copy(clip, max(max(c.end_time for c in clips), dest + length) + bar_length(song))
+            track.delete_clip(clip)
+            moved = copy(staging, dest)
+            track.delete_clip(staging)
+        else:
+            moved = copy(clip, dest)
+            track.delete_clip(clip)
+    except (ValueError,) + LIVE_ERRORS:
+        failed = True
+    finally:
+        song.end_undo_step()
+    if failed:
+        if changed:
+            try:
+                song.undo()
+            except LIVE_ERRORS:
+                return False, "Live couldn't move this clip · check the track and undo"
+        return False, "Live couldn't move this clip"
+    try:
+        song.view.detail_clip = moved
+    except LIVE_ERRORS:
+        pass  # The move is done; only the Detail View focus failed.
+    return True, "Moved " + target_label(song, moved)
 
 
 def duplicate(song, clip):
@@ -260,9 +359,9 @@ def duplicate_section(song):
     return True, "Copied %d clip%s to %s" % (copied, "" if copied == 1 else "s", span(song))
 
 
-def delete_clip(song, track):
+def delete_clip(song, track, timeline=False):
     """Delete the active Arrangement clip (Detail View or under playhead)."""
-    clip = edit_clip(song, track)
+    clip = timeline_target(song) if timeline else edit_clip(song, track)
     if clip is None or not getattr(clip, "is_arrangement_clip", False):
         return False, "Select or play over an Arrangement clip to delete"
     owner = getattr(clip, "canonical_parent", None)

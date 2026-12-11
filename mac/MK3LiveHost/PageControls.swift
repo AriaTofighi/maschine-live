@@ -5,6 +5,16 @@ import PadKit
 import ControlLink
 
 final class PageControls: NSObject {
+    /// Arrange clip edits name the clip the display showed as the target, so Live can refuse a stale one.
+    private func clipTargetFields(_ page: ControlPage) -> [String: Any] {
+        var fields: [String: Any] = ["generation": page.generation]
+        if let start = page.arrange?.targetStart, let end = page.arrange?.targetEnd {
+            fields["start"] = start
+            fields["end"] = end
+        }
+        return fields
+    }
+
     enum MasterEncoderMode: String {
         case nav = ""
         case volume = "Volume"
@@ -405,7 +415,16 @@ final class PageControls: NSObject {
 
         // Track / Pad Mute & Solo modifiers (tap alone toggles selected track; hold + Group/Pad targets that item!)
         if button == .mute {
-            if down { muteHeld = true; muteUsedAsChord = false }
+            if down {
+                if host.shiftHeld, let page, page.mode == "Arrange" {
+                    // Live replies with a message when it isn't in Arrangement View or nothing is selected.
+                    muteUsedAsChord = true
+                    host.bridge?.command("clip.mute", session: host.session, fields: clipTargetFields(page))
+                } else {
+                    muteHeld = true
+                    muteUsedAsChord = false
+                }
+            }
             else {
                 muteHeld = false
                 if !muteUsedAsChord { host.bridge?.command("track.mute", session: host.session, fields: [:]) }
@@ -611,6 +630,12 @@ final class PageControls: NSObject {
         case .arrowLeft, .arrowRight:
             if down { send("bank", ["delta": button == .arrowLeft ? -1 : 1]) }
         case .navLeft, .navRight, .navUp, .navDown:
+            if down, page.mode == "Arrange", host.shiftHeld, [.navLeft, .navRight].contains(button) {
+                var fields = clipTargetFields(page)
+                fields["delta"] = button == .navLeft ? -1 : 1
+                host.bridge?.command("clip.move", session: host.session, fields: fields)
+                return true
+            }
             if down { send("axis", ["axis": [.navUp, .navDown].contains(button) ? "vertical" : "horizontal",
                                     "delta": [.navLeft, .navUp].contains(button) ? -1 : 1, "tilt": true]) }
         case .navPush:

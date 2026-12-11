@@ -7,6 +7,8 @@ import xml.etree.ElementTree as ET
 from .devices import LIVE_ERRORS
 from .pigments import pick_replacement, same
 
+UNCONFIRMED_POLL = 0.12   # Seconds between device checks while a load is unconfirmed (Live's main thread).
+
 # A freshly written preset that Live's browser hasn't picked up yet. The host retries the load.
 NOT_INDEXED = "Waiting for Live to index the preset"
 
@@ -68,6 +70,7 @@ class Places:
         self.status = ""
         self.openable = {}
         self.pending_load = None
+        self.unconfirmed_load = None
         self.load_notice = None
         self._notice_seq = 0
         # Pages: swap_prepare(old) before an old device is deleted, swap_done(old, new, state) after.
@@ -465,8 +468,18 @@ class Places:
             self._emit_notice(failure)
             self.complete(replace, False, failure)
             return False
-        if old is None and after == before:
-            self._emit_notice("Load sent. Check %s in Live." % (short_track or "the track"))
+        current_name = str(getattr(track, "name", "") or "")
+        short_track = current_name[:20]
+        unchanged = (len(after) == len(before) and all(same(a, b) for a, b in zip(after, before))
+                     and before_prints == [self._fingerprint(d) for d in after])
+        if old is None and unchanged and current_name == track_name:
+            if self.defer_loads and replace is None:
+                now = time.monotonic()
+                self.unconfirmed_load = dict(track=track, label=str(item.name), name=track_name, count=len(before),
+                                             prints=before_prints, deadline=now + 2, next_check=now + UNCONFIRMED_POLL)
+                self._emit_notice("Loading %s…" % str(item.name)[:24])
+            else:
+                self._emit_notice("Load sent. Check %s in Live." % (short_track or "the track"))
             return True
         label = (replace or {}).get("rack_name") or str(item.name)
         verb = (replace or {}).get("verb") or "Loaded"
@@ -482,6 +495,7 @@ class Places:
 
     def _begin_preset_load(self, song, item, track, *, source="browser", replace=None):
         browser = self.provider()
+        self.unconfirmed_load = None
         superseded, self.pending_load = self.pending_load, None
         if superseded is not None and superseded.get("replace"):
             # A rebuild waiting for Live to settle is replaced by this load: tell its owner and give back its track.
@@ -512,6 +526,28 @@ class Places:
 
     def tick_pending_load(self, song):
         """Complete a deferred focus->load once Live's GUI loop has settled focus onto the target track."""
+        if self.unconfirmed_load is not None:
+            load = self.unconfirmed_load
+            now = time.monotonic()
+            if now < load["next_check"]:
+                return False
+            load["next_check"] = now + UNCONFIRMED_POLL
+            label = load["label"][:24]
+            try:
+                # Fingerprints only: an old Device wrapper Live replaced in place raises when compared.
+                current = tuple(load["track"].devices)
+                name = str(load["track"].name)
+                if (len(current) != load["count"] or name != load["name"]
+                        or [self._fingerprint(d) for d in current] != load["prints"]):
+                    self._emit_notice("Loaded %s → %s" % (label, name[:20]))
+                elif now < load["deadline"]:
+                    return False
+                else:
+                    self._emit_notice("Load unconfirmed · " + label)
+            except LIVE_ERRORS:
+                self._emit_notice("Load unconfirmed · " + label)
+            self.unconfirmed_load = None
+            return True
         pending = self.pending_load
         if pending is None or time.monotonic() < pending["ready_at"]:
             return False

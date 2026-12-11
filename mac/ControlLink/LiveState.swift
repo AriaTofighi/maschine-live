@@ -67,8 +67,14 @@ public struct Take: Decodable, Equatable {
     /// Beats per bar in the Set's time signature.
     public let bar: Double
 
+    public var anchorNs: UInt64? = nil
+    public var numerator: Int? = nil
+    /// Count-in only: false when the take will be a Session clip, whose song position means nothing.
+    public var arranger: Bool? = nil
+
     /// "REC · bar 2 / 4", "Overdub · bar 1 / 2" or "REC · waiting".
     public var label: String {
+        if state == "count-in" { return "Count-in" }
         if state == "waiting" { return "REC · waiting" }
         let name = state == "overdub" ? "Overdub" : "REC"
         let beats = max(1, bar)

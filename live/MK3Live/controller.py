@@ -12,6 +12,7 @@ from . import arrangement, devices
 from .drums import DrumControls, can_make_playable, create_playable_midi_track, make_playable, performance_route, visible_rack
 from .pages import Pages, nudge
 from .listeners import StateListeners
+from .pigments import same
 from . import __version__
 
 
@@ -53,6 +54,8 @@ class Transport:
         self.drum_controls = DrumControls()
         self.drums = None
         self.keys_routing_notice = ""
+        # ((start, end) the host named, clip it became): lets a quick second Shift+move name the pre-move range.
+        self.moved_from = None
         self.listeners = StateListeners()
         self.reconcile_at = 0
         self.listener_binding = None
@@ -88,11 +91,15 @@ class Transport:
             self.end_touch()
         finally:
             self.listeners.clear()
+            self.listeners.count_in_ns = None
             self.listener_binding = None
             self.listeners.structure()
             self.drums = None
             self.pages.close()
             self.pages.places.pending_load = None
+            self.pages.places.unconfirmed_load = None
+            self.pages.arrange.last_target_range = None
+            self.moved_from = None
             self.pages.places.load_notice = None
             self.pages.sound.reset()
             self.pages.pigments.reset()
@@ -389,14 +396,24 @@ class Transport:
 
     def _take(self, song, now):
         try:
-            if self._arranger():
+            if getattr(song, "is_counting_in", False):
+                if self.listeners.count_in_ns is None:
+                    self.listeners.count_in_ns = time.monotonic_ns()
+                take = arrangement.take(song)
+                # Only an Arrangement take has a meaningful song position for the "Recording" cue.
+                take.update(anchorNs=self.listeners.count_in_ns, numerator=int(song.signature_numerator),
+                            arranger=bool(self._arranger()))
+            elif self._arranger():
                 take = arrangement.take(song)
             else:
                 _, slot = self._performance_slot(song)
                 take = self.looper.take(slot, bar_length(song))
         except (AttributeError, RuntimeError, TypeError, ValueError):
             take = None
-        self.next_take = now + 0.15 if take is not None else 0.0
+        if not take or take["state"] != "count-in":
+            self.listeners.count_in_ns = None
+        # Polled during count-in too, in case Live's is_counting_in listener doesn't fire when it ends.
+        self.next_take = now + 0.15 if take else 0.0
         return take
 
     def _sound(self, song):
@@ -429,12 +446,19 @@ class Transport:
         """Keys and Chords swap D8 (Device) for Make playable while no track receives the pads."""
         return mode in ("Keys", "Chords") and self.route_broken and self.can_make_playable
 
+    def _new_track(self, song):
+        ok, self.message = create_playable_midi_track(song)
+        visible = self._visible_tracks(song)
+        if ok and song.view.selected_track in visible:
+            self.track_offset = visible.index(song.view.selected_track) // 8 * 8
+        return ok
+
     def apply(self, cmd, song):
         action = cmd.get("action")
         self.pages.arranger = self._arranger()
         self.pages.route_track = self._route_track(song)
         if action == "page.soft" and cmd.get("index") == 7 and self.pages.mode == "Mixer":
-            ok, self.message = create_playable_midi_track(song)
+            ok = self._new_track(song)
             if ok:
                 self._remember_pad_mode(song.view.selected_track, "Keys")
                 self.pages.pad_mode = "Keys"
@@ -442,13 +466,50 @@ class Transport:
         if action == "page.soft" and cmd.get("index") == 7 and self.offers_playable(self.pages.mode):
             ok, self.message = make_playable(song)
             return ok
+        if action in ("clip.mute", "clip.move"):
+            if self.pages.mode != "Arrange" or self.pages.generation != cmd.get("generation"):
+                return False
+            if not self._arranger():
+                self.message = "Switch Live to Arrangement View to edit clips"
+                return False
+            clip = arrangement.timeline_target(song)
+            named = (cmd.get("start"), cmd.get("end"))
+            # The host names the clip it showed as the target; refuse if the target has moved on since,
+            # unless it names the range of a clip it just moved and hasn't seen the new state for yet.
+            recent = self.moved_from is not None and self.moved_from[0] == named and same(self.moved_from[1], clip)
+            if clip is None or not (arrangement.matches(clip, *named) or recent):
+                self.message = "Select an Arrangement clip"
+                return False
+            if getattr(clip, "is_recording", False):
+                self.message = "Finish recording before editing the clip"
+                return False
+            if action == "clip.mute":
+                try:
+                    clip.muted = not clip.muted
+                except arrangement.LIVE_ERRORS:
+                    self.message = "Live couldn't switch this clip"
+                    return False
+                self.message = ("Off · " if clip.muted else "On · ") + arrangement.target_label(song, clip)
+                return True
+            delta = cmd.get("delta")
+            if type(delta) is not int or not 0 < abs(delta) <= 1024:
+                return False
+            ok, self.message = arrangement.move_clip(song, clip, delta)
+            moved = getattr(song.view, "detail_clip", None) if ok else None
+            self.moved_from = (named, moved) if moved is not None else None
+            if moved is not None:
+                self.pages.arrange.show(song, moved)
+            return ok
         if isinstance(action, str) and action.startswith("page."):
             if action == "page.mode" and cmd.get("mode") == "Arrange" and self.application:
                 self.application().view.show_view("Arranger")
             elif action == "page.mode" and cmd.get("mode") == "Browser":
                 self._show_device_chain_if_other_clip(song, song.view.selected_track)
             self.pages.looper_bars = self.looper.bars
+            self.pages.notice = None
             ok = self.pages.apply(cmd, song)
+            if self.pages.notice:
+                self.message, self.pages.notice = self.pages.notice, None
             if self.pages.mode == "Browser" and (action == "page.soft" and cmd.get("index") == 7 or action == "page.push"):
                 if self.pages.places.status:
                     self.message = self.pages.places.status
@@ -463,7 +524,23 @@ class Transport:
             return True
         if action == "transport.stop":
             if song.is_playing:
+                track = self._route_track(song) or song.view.selected_track
+                # Stopping during the count-in recorded nothing: leave the selection alone.
+                finishing = (self._arranger() and getattr(song, "record_mode", False)
+                             and not getattr(song, "is_counting_in", False))
+                # Read the take's end first: stopping can return the playhead to the insert marker.
+                end = float(song.current_song_time) if finishing else 0.
                 song.stop_playing()
+                if finishing:
+                    clips = list(getattr(track, "arrangement_clips", ()))
+                    take = next((c for c in reversed(clips) if float(c.start_time) < end <= float(c.end_time) + 0.01), None)
+                    # Stopped right on a loop wrap: the playhead sits at the take's start.
+                    take = take or next((c for c in reversed(clips) if abs(float(c.start_time) - end) < 0.01), None)
+                    if take is not None:
+                        try:
+                            song.view.detail_clip = take
+                        except arrangement.LIVE_ERRORS:
+                            pass
             elif hasattr(song, "current_song_time"):
                 cur = float(getattr(song, "current_song_time", 0.0) or 0.0)
                 loop_start = float(getattr(song, "loop_start", 0.0) or 0.0)
@@ -514,7 +591,7 @@ class Transport:
             ok, self.message = make_playable(song)
             return ok
         if action == "track.new_midi":
-            ok, self.message = create_playable_midi_track(song)
+            ok = self._new_track(song)
             if ok:
                 self._remember_pad_mode(song.view.selected_track, "Keys")
                 self.pages.pad_mode = "Keys"
@@ -601,13 +678,14 @@ class Transport:
             if cmd.get("section") is True:
                 ok, self.message = arrangement.duplicate_section(song)
                 return ok
-            clip = arrangement.edit_clip(song, self._route_track(song))
+            clip = (arrangement.timeline_target(song) if self.pages.mode == "Arrange" else
+                    arrangement.edit_clip(song, self._route_track(song)))
             if getattr(clip, "is_arrangement_clip", False):
                 ok, self.message = arrangement.duplicate(song, clip)
                 return ok
         if action == "clip.delete":
             if self._arranger():
-                ok, self.message = arrangement.delete_clip(song, self._route_track(song))
+                ok, self.message = arrangement.delete_clip(song, self._route_track(song), self.pages.mode == "Arrange")
                 return ok
             slot, clip = self._edit_clip(song)
             if slot is not None and clip is not None and hasattr(slot, "delete_clip"):
@@ -872,7 +950,8 @@ class Transport:
             same_track = selected_track == self.route_track
         except (RuntimeError, TypeError):
             same_track = False
-        if reconcile or self.listeners.drums_dirty or not same_track:
+        if reconcile or self.listeners.route_dirty or not same_track:
+            self.listeners.route_dirty = False
             self.route_track = selected_track
             try:
                 target = performance_route(song)[0]
@@ -880,8 +959,8 @@ class Transport:
                 self.can_make_playable = can_make_playable(song, target)
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 self.route_broken = self.can_make_playable = False
-        if (mode in ("Keys", "Chords") or pad_mode in ("Keys", "Chords")) and (reconcile or self.listeners.drums_dirty):
-            self.listeners.drums_dirty = False
+        if (mode in ("Keys", "Chords") or pad_mode in ("Keys", "Chords")) and (reconcile or self.listeners.routing_dirty):
+            self.listeners.routing_dirty = False
             try:
                 target, notices = performance_route(song)
                 if target is not None and target != song.view.selected_track:
@@ -912,9 +991,9 @@ class Transport:
             self.pages.bind(("unavailable", self.pages.mode))
             page = dict(mode=self.pages.mode, generation=self.pages.generation,
                         title=self.pages.mode + " unavailable", footer=str(error)[:100])
-        if mode in ("Keys", "Chords"):
+        if pad_mode in ("Keys", "Chords") or mode in ("Keys", "Chords"):
             page["routingNotice"] = self.keys_routing_notice
-            if self.offers_playable(mode) and len(page.get("softLabels") or ()) == 8:
+            if mode in ("Keys", "Chords") and self.offers_playable(mode) and len(page.get("softLabels") or ()) == 8:
                 page["softLabels"] = page["softLabels"][:7] + ["Make playable"]
         try:
             clip_view = self.clip_reader.snapshot(song, self.pages, bars=self.looper.bars)

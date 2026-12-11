@@ -97,6 +97,10 @@ final class PigmentsEditor {
     // MARK: - Editor state
 
     private(set) var sectionID: String?
+    /// Section and subpages per Pigments instance, keyed by where it sits (track, chain, position) so a rebuild
+    /// (Apply), which changes the device's id and layout, keeps the player's place.
+    private var navigationByDevice = [String: (section: String?, subpages: [String: Int])]()
+    private var navigationKey = ""
     private var subpages = [String: Int]()
     private struct EditSession {
         var staged = PigmentsStagedEdits()
@@ -195,6 +199,8 @@ final class PigmentsEditor {
         lastRebuild = nil
         lastByTrack.removeAll()
         sectionID = nil
+        navigationByDevice.removeAll()
+        navigationKey = ""
         subpages.removeAll()
         clearEdits()
         session = DeviceSession()
@@ -271,6 +277,17 @@ final class PigmentsEditor {
             if !next.track.isEmpty { lastByTrack[next.track] = next }
             // The state is reported only on the Device and pad pages. Leaving them keeps the staged edits.
             if key != deviceKey {
+                let place = Self.navigationKey(of: next)
+                if place != navigationKey {
+                    if !navigationKey.isEmpty {
+                        if navigationByDevice.count >= 16, navigationByDevice[navigationKey] == nil { navigationByDevice.removeAll() }
+                        navigationByDevice[navigationKey] = (sectionID, subpages)
+                    }
+                    let saved = navigationByDevice[place]
+                    sectionID = saved?.section
+                    subpages = saved?.subpages ?? [:]
+                    navigationKey = place
+                }
                 deviceKey = key
                 rebind()
             } else if next.scope == "device", session.baselineKey != deviceKey {
@@ -299,6 +316,10 @@ final class PigmentsEditor {
         var out = fields
         out["deviceId"] = id
         return out
+    }
+
+    private static func navigationKey(of device: PigmentsDevice) -> String {
+        [device.track, device.chain, String(device.position)].joined(separator: "\u{1}")
     }
 
     private static func key(of device: PigmentsDevice?) -> String {

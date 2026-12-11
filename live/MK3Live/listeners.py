@@ -1,4 +1,5 @@
 """Subscriptions owned by one control-surface session. All callbacks run on Live's thread."""
+import time
 from .pigments import locate
 from .clip_view import can_show_clip_view, clip_view_target, performance_slot
 from .drums import visible_rack
@@ -6,8 +7,12 @@ from .drums import visible_rack
 
 class StateListeners:
     def __init__(self):
+        self.count_in_ns = None
         self.subscriptions = []
-        self.drums_dirty = True
+        # Each consumer of a routing or drum change clears its own flag.
+        self.drums_dirty = True     # Drum pad snapshot
+        self.routing_dirty = True   # Keys and Chords routing notice
+        self.route_dirty = True     # Make playable availability
         self.dirty = True
         self.rebind = True
 
@@ -15,7 +20,7 @@ class StateListeners:
         self.dirty = True
 
     def drums_changed(self, *args):
-        self.drums_dirty = True
+        self.drums_dirty = self.routing_dirty = self.route_dirty = True
         self.changed()
 
     def structure(self, *args):
@@ -30,10 +35,10 @@ class StateListeners:
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 pass  # The target can already have disappeared from the Set (incl. Boost.Python.ArgumentError).
 
-    def watch(self, obj, names, structural=False, drum=False):
+    def watch(self, obj, names, structural=False, drum=False, callback=None):
         if obj is None:
             return
-        callback = self.structure if structural else self.drums_changed if drum else self.changed
+        callback = callback or (self.structure if structural else self.drums_changed if drum else self.changed)
         for prop in names.split():
             add = getattr(obj, "add_" + prop + "_listener", None)
             remove = getattr(obj, "remove_" + prop + "_listener", None)
@@ -62,6 +67,10 @@ class StateListeners:
         track = song.view.selected_track
         watch(song, "is_playing tempo metronome session_automation_record session_record arrangement_overdub "
                     "loop loop_start loop_length record_mode signature_numerator signature_denominator")
+        def count_changed(*args):
+            self.count_in_ns = time.monotonic_ns() if song.is_counting_in else None
+            self.changed()
+        watch(song, "is_counting_in", callback=count_changed)
         watch(song, "tracks visible_tracks return_tracks scenes", True)
         watch(song.view, "selected_track selected_scene highlighted_clip_slot detail_clip", True)
         watch(song.view, "follow_song")

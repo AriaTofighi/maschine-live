@@ -42,7 +42,7 @@ enum ButtonGuide {
         // Page-specific controls first: they lead the legend.
         Entry("Knobs", (0..<8).map { .knob($0) },
               on(padPages, "Edit the sound the pads play. Touch to see them")
-                  .merging(["Arrange": "Loop position, start, end, playhead, zoom and scroll", "Mixer": "Track volume, pan or send", "Device": "Edit the device",
+                  .merging(["Arrange": "1–4: loop and playhead · 5–6: zoom and scroll", "Mixer": "Track volume, pan or send", "Device": "Edit the device",
                             "Channel": "Edit the selected track",
                             "Step": "Velocity, length, chance and swing of the step",
                             "Browser": "Pigments: type, character, bank, preset",
@@ -56,7 +56,7 @@ enum ButtonGuide {
               shift: "Drum, Keys, Chords: previous or next knob bank",
               shiftOn: ["Pigments": "Previous or next group"]),
         Entry("Encoder", [.encoder, .button(.navLeft), .button(.navRight), .button(.navUp), .button(.navDown)],
-              ["Arrange": "Scroll bars or select track", "Keys": "Turn: root note · Up/down: scale", "Chords": "Turn: root note · Up/down: scale",
+              ["Arrange": "Turn: scroll · Left/right: select clip · Shift + left/right: move by bar · Up/down: select track", "Keys": "Turn: root note · Up/down: scale", "Chords": "Turn: root note · Up/down: scale",
                "Mixer": "Turn: Volume, Pan, Send · Up/down: send", "Device": "Turn: device · Up/down: bank",
                "Channel": "Select track", "Session": "Move the 4 × 4 block", "Step": "Step page",
                "Browser": "Scroll the list", "Drum": "Volume, swing or tempo when latched",
@@ -102,7 +102,7 @@ enum ButtonGuide {
               ["Step": "Hold + pad: choose the step pitch",
                "*": "Hold + group: select without arming"]),
         Entry("MUTE · SOLO", [.button(.mute), .button(.solo)],
-              ["*": "Tap: mute or solo the track · Hold + group: that track"]),
+              ["Arrange": "Tap: track · Shift + Mute: clip on/off", "*": "Tap: mute or solo the track · Hold + group: that track"]),
         Entry("GROUP A–H", [.g1, .g2, .g3, .g4, .g5, .g6, .g7, .g8].map { HardwareControl.button($0) },
               ["*": "Select track 1–8 and arm it · Hold ERASE + group: delete that track"], shift: "A / B: previous or next 8 · C–H: arm"),
         Entry("NOTE REPEAT", [.button(.noteRepeat)], ["*": "Hold and play pads to repeat. D1–D8: rate"], shift: "Latch"),

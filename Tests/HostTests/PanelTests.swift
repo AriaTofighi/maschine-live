@@ -4,6 +4,20 @@ import PanelKit
 import XCTest
 
 final class PanelTests: XCTestCase {
+    func testWaitingAnimationAdvancesOnThePanelCanvas() throws {
+        let animation = try XCTUnwrap(WaitingAnimation.decode())
+        WaitingAnimation.current = animation
+        defer { WaitingAnimation.release() }
+        let first = animation.sample(at: 0)
+        let next = animation.sample(at: first.remaining)
+        XCTAssertGreaterThan(first.remaining, 0)
+        XCTAssertEqual(next.frame, first.frame + 1)
+        func pixels(_ index: Int) -> [UInt8] {
+            MK3DisplayProtocol.rgb565(from: PanelFace.waiting("Waiting for Live", frame: index).render())
+        }
+        XCTAssertTrue(pixels(first.frame) != pixels(next.frame))
+    }
+
     func testReusingCanvasAndPixelBufferPreservesEarlierPreview() throws {
         let canvas = MK3DisplayProtocol.makeCanvas(antialias: true)
         let first = PanelFace.track(name: "Drums", tempo: 120)

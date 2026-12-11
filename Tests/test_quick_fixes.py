@@ -237,7 +237,8 @@ class StateTests(unittest.TestCase):
         self.assertTrue(control.apply(dict(action="track.select", index=1, autoArm=True), song))
         self.assertEqual(control.pages.mode, "Chords")
 
-        # Create a new playable MIDI track right after Synth.
+        # Appending from the first track preserves the existing Group buttons.
+        song.view.selected_track = drums
         def creator(idx):
             created = midi_track("MIDI 3")
             song.tracks.insert(idx if idx >= 0 else len(song.tracks), created)
@@ -245,7 +246,8 @@ class StateTests(unittest.TestCase):
         song.create_midi_track = creator
         ok, msg = create_playable_midi_track(song)
         self.assertTrue(ok)
-        self.assertIn("MIDI 3", msg)
+        self.assertIn("C · MIDI 3", msg)
+        self.assertEqual(song.tracks[:2], [drums, synth])
         self.assertEqual(song.view.selected_track.name, "MIDI 3")
         self.assertEqual(song.view.selected_track.input_routing_type.display_name, "MK3 Performance")
         self.assertTrue(song.view.selected_track.arm)

@@ -430,6 +430,12 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         }
     }
 
+    func setPadLabels(_ labels: [String]) {
+        for hid in 0..<16 {
+            buttons[.pad(hid)]?.playableLegend = labels.indices.contains(hid) ? labels[hid] : ""
+        }
+    }
+
     func setShiftHighlight(_ active: Bool) {
         for (control, key) in buttons {
             if case .pad = control { key.shiftHighlighted = active }

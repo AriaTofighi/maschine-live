@@ -1,5 +1,6 @@
 """Live-thread controller pages. Bind every relative edit to its published target."""
 import time
+from .drums import group_slot
 from .banks import device_banks, is_unconfigured_pigments, param_bipolar, param_norm
 from .arrange_page import ArrangePage
 from .step import Steps
@@ -60,6 +61,7 @@ class Pages:
         self.device_bank = 0
         self.locked_device = None
         self.rack_stack = []
+        self.notice = None   # One-shot message a page sets for the host's toast.
         self.binding = None
         self.generation = 0
         self.gestures = {}
@@ -375,7 +377,7 @@ class Pages:
             return dict(
                 mode=mode, generation=self.generation, title=title, subtitle=subtitle, rows=rows, footer="",
                 banks=list(self.layers), activeBank=self.layer,
-                softLabels=["Volume", "Pan", send_name[:12] if self.layer == 2 else "Sends", "Returns", "", "", "", "New track"],
+                softLabels=["Volume", "Pan", send_name[:12] if self.layer == 2 else "Sends", "Returns", "", "", "", "New track · " + group_slot(len(getattr(song, "visible_tracks", getattr(song, "tracks", ()))))],
                 softActive=active,
             )
         if mode == "Channel":

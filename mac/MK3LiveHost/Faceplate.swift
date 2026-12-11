@@ -17,6 +17,7 @@ final class HardwareKey: NSButton {
     enum Light { case off, partial, on }
 
     let shape: Shape
+    var playableLegend = "" { didSet { if oldValue != playableLegend { needsDisplay = true } } }
     var shiftLegend = ""
     var shiftHighlighted = false { didSet { if oldValue != shiftHighlighted { needsDisplay = true } } }
     var legend: String
@@ -221,7 +222,7 @@ final class HardwareKey: NSButton {
             .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
             .foregroundColor: light == .off ? NSColor(white: 1, alpha: 0.28) : NSColor(white: 0, alpha: 0.55)
         ])
-        let shortcut = NSAttributedString(string: shiftLegend, attributes: [
+        let shortcut = NSAttributedString(string: shiftHighlighted ? shiftLegend : String(playableLegend.prefix(13)), attributes: [
             .font: NSFont.systemFont(ofSize: 7.5, weight: .semibold),
             .foregroundColor: NSColor(white: light == .off ? 1 : 0,
                                       alpha: shiftHighlighted ? 0.92 : light == .off ? 0.32 : 0.58)

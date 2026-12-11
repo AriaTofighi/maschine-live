@@ -40,7 +40,8 @@ class Steps:
         track = song.view.selected_track
         if arranger:
             from . import arrangement
-            eligible = False
+            eligible = (getattr(track, "has_midi_input", False) and not track.is_frozen
+                        and hasattr(track, "create_midi_clip") and not song.is_playing)
             clip = arrangement.edit_clip(song, getattr(pages, "route_track", None))
             if clip is not None and not getattr(clip, "is_midi_clip", False):
                 clip = None
@@ -87,7 +88,7 @@ class Steps:
         slot, eligible, cells, start, end, clip_start, clip_end = self.read(pages, song)
         clip = self.clip
         arranger = bool(getattr(pages, "arranger", False))
-        create = eligible and slot is not None and not slot.has_clip
+        create = not arranger and eligible and slot is not None and not slot.has_clip
         empty_footer = ("Record or select an Arrangement MIDI clip" if arranger
                         else "Press New clip to start a pattern" if create
                         else "Select a MIDI clip in Session View")
@@ -96,6 +97,13 @@ class Steps:
                      softLabels=["New clip"] + [""] * 7 if create else [""] * 8,
                      footer=empty_footer)
         if not clip:
+            if arranger and eligible:
+                from .looping import bar_length
+                bar = int(song.current_song_time // bar_length(song)) + 1
+                track = song.view.selected_track
+                state.update(softKeys=[0, 1, 2], softLabels=["1 bar", "2 bars", "4 bars"] + [""] * 5,
+                             title=str(track.name), subtitle="Choose a clip length",
+                             footer="Create a pattern at bar %d" % bar)
             return state
         width = self.durations[self.grid]
         labels, lights, velocities = [], [], []
@@ -169,7 +177,32 @@ class Steps:
         action, index, delta = cmd["action"], cmd.get("index"), cmd.get("delta", 0)
         if action == "page.padUp":
             return True
-        if action == "page.soft" and index == 0 and eligible and slot is not None and not slot.has_clip:
+        if action == "page.soft" and getattr(pages, "arranger", False) and not self.clip and eligible:
+            from .looping import bar_length
+            if index not in (0, 1, 2):
+                return False
+            track = song.view.selected_track
+            bar = bar_length(song)
+            start = max(0, song.current_song_time // bar * bar)
+            length = (1, 2, 4)[index] * bar
+            from . import arrangement
+            if any(arrangement.overlaps(c, start, start + length) for c in track.arrangement_clips):
+                pages.notice = "A clip is in the way · move the playhead"
+                return False
+            with undo_step(song):
+                created = track.create_midi_clip(start, length)
+            song.current_song_time = start
+            if created is None:
+                created = next((c for c in track.arrangement_clips if abs(float(c.start_time) - start) < arrangement.EPSILON), None)
+            if created is not None:
+                # Select it: a non-MIDI clip in Detail View would otherwise keep Step on the empty prompt.
+                try:
+                    song.view.detail_clip = created
+                except arrangement.LIVE_ERRORS:
+                    pass
+            return True
+        if (action == "page.soft" and index == 0 and not getattr(pages, "arranger", False) and not self.clip
+                and eligible and slot is not None and not slot.has_clip):
             with undo_step(song):
                 slot.create_clip(song.signature_numerator * 4 / song.signature_denominator)
             return True

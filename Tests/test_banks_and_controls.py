@@ -296,3 +296,25 @@ class BankAndSongwritingTests(unittest.TestCase):
         self.assertEqual(duped, [True])
         self.assertTrue(tr.apply(dict(action="clip.quantize", amount=0.5), song))
         self.assertEqual(quantized, [(5, 0.5)])
+
+    def test_live12_parameter_slot_description_does_not_crash_device_banks(self):
+        from MK3Live.banks import _resolve_banks
+
+        class SlotDesc:
+            def __init__(self, default_parameter_name=None):
+                self.default_parameter_name = default_parameter_name
+
+        params = [mk_param("Device On"), mk_param("Osc 1 Pos"), mk_param("Filter 1 Freq")]
+        wt = Obj(name="Wavetable", class_name="InstrumentVector", parameters=params, can_have_chains=False)
+        defs = {
+            "InstrumentVector": [
+                ("Main", (SlotDesc("Osc 1 Pos"), SlotDesc("Filter 1 Freq"), SlotDesc(None), "Device On")),
+            ]
+        }
+        banks = _resolve_banks(wt, defs)
+        self.assertEqual(len(banks), 1)
+        self.assertEqual(banks[0][0], "Main")
+        self.assertIs(banks[0][1][0], params[1])
+        self.assertIs(banks[0][1][1], params[2])
+        self.assertIsNone(banks[0][1][2])
+        self.assertIs(banks[0][1][3], params[0])

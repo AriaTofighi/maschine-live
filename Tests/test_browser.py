@@ -403,3 +403,30 @@ class BrowserTests(TestCase):
             self.assertTrue(transport.pages.places.tick_pending_load(song))
         self.assertEqual(track_a.devices, [dev_a])
         self.assertIn("cancelled", transport.pages.places.load_notice["text"])
+
+    def test_stale_generation_logs_skip_and_unconfirmed_replace_completes(self):
+        logs = []
+        item = self.items[0]
+        item.name = "Wavetable"
+        item.is_device = True
+        self.track.has_midi_input = True
+        self.track.devices = []
+        self.browser.load_item = lambda _item: None  # Synchronous noop (does not populate devices)
+        places = Pages(browser=lambda: self.browser, log=logs.append).places
+        pages = Pages(browser=lambda: self.browser, log=logs.append)
+        pages.apply(dict(action="page.mode", mode="Browser"), self.song)
+        state = pages.snapshot(self.song)
+
+        # Stale generation on D8 logs a skip diagnostic rather than silently failing.
+        self.assertFalse(pages.apply(dict(action="page.soft", index=7, generation=state["generation"] - 1), self.song))
+        self.assertTrue(any("skip page.soft" in line for line in logs))
+
+        # Replacing with device=None (empty track) where load_item leaves devices unchanged completes with False
+        # instead of leaving callers (e.g. synth.insert) stuck in flight.
+        done = []
+        spec = dict(device=None, verb="New", on_done=lambda ok, msg, new: done.append((ok, msg, new)))
+        self.assertTrue(places.begin_replacement(self.song, item, self.track, spec))
+        self.assertEqual(len(done), 1)
+        self.assertFalse(done[0][0])
+        self.assertIsNone(done[0][2])
+        self.assertIn("Load sent", done[0][1])

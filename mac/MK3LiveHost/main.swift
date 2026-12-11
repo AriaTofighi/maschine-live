@@ -1472,7 +1472,7 @@ final class Host: NSObject, NSApplicationDelegate {
                     lights.setWhiteButton(button, brightness: active ? 63 : enabled ? 28 : 0)
                     continue
                 }
-                if let r = noteRepeater.status {
+                if let r = noteRepeater.status, mode != "Browser" {
                     let active: Bool
                     let enabled: Bool
                     switch i {

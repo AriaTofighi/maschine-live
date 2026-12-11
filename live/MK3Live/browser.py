@@ -482,7 +482,9 @@ class Places:
                                              prints=before_prints, deadline=now + 2, next_check=now + UNCONFIRMED_POLL)
                 self._emit_notice("Loading %s…" % str(item.name)[:24])
             else:
-                self._emit_notice("Load sent. Check %s in Live." % (short_track or "the track"))
+                text = "Load sent. Check %s in Live." % (short_track or "the track")
+                self._emit_notice(text)
+                self.complete(replace, False, text)
             return True
         label = (replace or {}).get("rack_name") or str(item.name)
         verb = (replace or {}).get("verb") or "Loaded"
@@ -730,6 +732,9 @@ class Places:
     def apply(self, pages, song, cmd):
         self.snapshot(pages, song, audition=False)
         if self.provider is None or cmd.get("generation") != pages.generation:
+            if (cmd.get("action") == "page.soft" and cmd.get("index") == 7) or cmd.get("action") == "page.push":
+                self._log("skip %s gen=%r!=%r target=%r" % (
+                    cmd.get("action"), cmd.get("generation"), pages.generation, self.target))
             return False
         action, delta, i = cmd["action"], cmd.get("delta", 0), cmd.get("index")
         item = self.browse()
@@ -799,6 +804,8 @@ class Places:
             self.selection_changed()
             return True
         else:
+            if action == "page.soft" and i == 7:
+                self._log("skip d8 item=%r target=%r" % (getattr(item, "name", None), self.target))
             return False
         self.entries = []
         self.iterator = None

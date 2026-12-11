@@ -451,4 +451,50 @@ final class QuickFixTests: XCTestCase {
             return XCTFail("Keys + Hold PATTERN should show PatternHUD on both panels")
         }
     }
+
+    func testLatchedNoteRepeatDoesNotHijackBrowserDisplayButtonsOrLEDs() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "nr-browser"
+
+        let keysState = try decode(LiveState.self, [
+            "selected": "Keys", "tempo": 120, "playing": false, "padMode": "Keys",
+            "page": ["mode": "Keys", "generation": 1]
+        ])
+        host.receiveSnapshot("nr-browser", state: keysState)
+
+        // Latch Note Repeat / Arp via SHIFT + NOTE REPEAT.
+        host.shiftHeld = true
+        _ = host.controls.button(.noteRepeat, down: true)
+        _ = host.controls.button(.noteRepeat, down: false)
+        host.shiftHeld = false
+        XCTAssertTrue(host.noteRepeater.isEnabled)
+        XCTAssertEqual(host.noteRepeater.status?.arp, "Up")
+
+        // Switch to Browser: D1-D8 and their LEDs belong to Browser, not Note Repeat.
+        let browserState = try decode(LiveState.self, [
+            "selected": "MIDI 2", "tempo": 120, "playing": false, "padMode": "Keys",
+            "page": [
+                "mode": "Browser", "generation": 2, "title": "Wavetable",
+                "softKeys": [6, 7],
+                "softLabels": ["Places", "", "", "Open", "", "", "Stop", "Load"]
+            ]
+        ])
+        host.receiveSnapshot("nr-browser", state: browserState)
+
+        // Pressing D8 in Browser does NOT switch Arp direction from Up -> Up & down.
+        _ = host.controls.button(.d8, down: true)
+        _ = host.controls.button(.d8, down: false)
+        XCTAssertEqual(host.noteRepeater.status?.arp, "Up")
+        // Browser softKeys [6, 7] -> D3 off (0), D7 & D8 lit (28); Note Repeat would light D3 at 63!
+        XCTAssertEqual(led(.d3, on: host), 0)
+        XCTAssertEqual(led(.d8, on: host), 28)
+
+        // On Keys, Note Repeat still owns D8 (switches Arp to Up & down) and LEDs.
+        host.receiveSnapshot("nr-browser", state: keysState)
+        _ = host.controls.button(.d8, down: true)
+        _ = host.controls.button(.d8, down: false)
+        XCTAssertEqual(host.noteRepeater.status?.arp, "Up & down")
+        XCTAssertEqual(led(.d3, on: host), 63)
+    }
 }

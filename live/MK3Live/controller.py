@@ -484,6 +484,16 @@ class Transport:
         import traceback
         log("MK3Live %s page unavailable: %s" % (self.pages.mode, "".join(traceback.format_exception(type(error), error, error.__traceback__))[-1500:]))
 
+    def _log_command_error(self, action, error):
+        """Log an unexpected exception inside apply() (once per distinct action/error) so failures leave a trace."""
+        log = getattr(self.pages.places, "log", None)
+        key = (action, type(error).__name__, str(error))
+        if not callable(log) or key == getattr(self, "last_command_error", None):
+            return
+        self.last_command_error = key
+        import traceback
+        log("MK3Live command %r failed: %s" % (action, "".join(traceback.format_exception(type(error), error, error.__traceback__))[-1500:]))
+
     def _pigments(self, song, refresh):
         if self.pages.mode not in PAD_PAGES and self.pages.mode != "Device":
             return None
@@ -1025,7 +1035,8 @@ class Transport:
             try:
                 self.bind(song.view.selected_track)
                 ok = self.apply(cmd, song)
-            except Exception:
+            except Exception as err:
+                self._log_command_error(cmd.get("action"), err)
                 ok = False
             message = self.message or (None if ok else FAILURE_MESSAGES.get(cmd.get("action")))
             self.results[cid] = ok

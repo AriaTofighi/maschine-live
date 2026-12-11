@@ -409,7 +409,7 @@ final class PageControls: NSObject {
 
         // While Note Repeat is on: D1–D4 pick the division, D5 toggles triplets,
         // D6–D8 pick the arp direction on Keys/Chords, D8 latches on Drum.
-        if host.noteRepeater.isEnabled, let i = button.displayButtonIndex {
+        if host.noteRepeater.isEnabled, page?.mode != "Browser", let i = button.displayButtonIndex {
             if down {
                 let repeater = host.noteRepeater
                 switch i {

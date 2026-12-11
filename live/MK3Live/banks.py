@@ -374,6 +374,18 @@ def _resolve_pigments_banks(pigments):
     return [("Bank %d" % (i // 8 + 1), usable[i:i + 8]) for i in range(0, len(usable), 8)] or [("Main", [])]
 
 
+def _slot_name(entry):
+    if isinstance(entry, str):
+        return entry or None
+    if entry is None:
+        return None
+    for attr in ("default_parameter_name", "_default_parameter_name"):
+        val = getattr(entry, attr, None)
+        if isinstance(val, str) and val:
+            return val
+    return None
+
+
 def _resolve_banks(device, definitions):
     """Return list of (bank_name, [param_or_None x <=8]) for `device`."""
     if device is None:
@@ -426,7 +438,8 @@ def _resolve_banks(device, definitions):
         banks = []
         for bname, names in definitions[class_name]:
             resolved = []
-            for pname in names:
+            for entry in names:
+                pname = _slot_name(entry)
                 if not pname:
                     resolved.append(None)
                 else:

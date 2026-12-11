@@ -233,3 +233,20 @@ class VolumeTests(unittest.TestCase):
         self.tick()
         self.control.disconnect()
         self.assertEqual(self.control.listeners.subscriptions, [])
+
+    def test_command_exception_is_logged_once(self):
+        logs = []
+        tr = Transport(log=logs.append)
+        sess = Session("err")
+        tr.tick(sess, self.song)
+
+        def boom(cmd, song):
+            raise RuntimeError("boom")
+
+        tr.apply = boom
+        sess.commands.put((time.monotonic(), dict(id=1, action="page.soft", index=7)))
+        sess.commands.put((time.monotonic(), dict(id=2, action="page.soft", index=7)))
+        tr.tick(sess, self.song)
+        self.assertEqual(len(logs), 1)
+        self.assertIn("page.soft", logs[0])
+        self.assertIn("RuntimeError: boom", logs[0])

@@ -649,7 +649,10 @@ class SynthControl:
         root = getattr(browser, "instruments", None)
         wanted = kind.lower()
         try:
-            for child in getattr(root, "children", ()) or ():
+            children = getattr(root, "children", None)
+            if children is None:
+                children = getattr(root, "iter_children", ())
+            for child in children or ():
                 if str(child.name).lower() == wanted and getattr(child, "is_loadable", False):
                     return child
         except LIVE_ERRORS:

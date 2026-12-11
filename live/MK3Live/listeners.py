@@ -1,6 +1,7 @@
 """Subscriptions owned by one control-surface session. All callbacks run on Live's thread."""
 import time
 from .pigments import locate
+from . import native_synths
 from .clip_view import can_show_clip_view, clip_view_target, performance_slot
 from .drums import visible_rack
 
@@ -59,6 +60,39 @@ class StateListeners:
             self.watch(loc.pigments, "parameters", True)
         if loc.chain is not None:
             self.watch(loc.chain, "name", True)
+
+    def watch_synth(self, device, control):
+        """A native synth: the parameter list of the synth a Rack wraps, its LOM properties, Wavetable's matrix rows, a
+        Simpler's sample, and the parameters the host watches for its drawings and visibility rules."""
+        loc = native_synths.locate(device)
+        if loc is None:
+            return
+        synth = loc.synth
+        if synth is not device:
+            self.watch(synth, "name")
+            self.watch(synth, "parameters", True)
+        props = " ".join(name for name, _, _ in native_synths.PROPS.get(loc.cls, ()))
+        if props:
+            self.watch(synth, props)
+        if loc.cls == "InstrumentVector":
+            self.watch(synth, "visible_modulation_target_names", callback=self.matrix_changed(control))
+        if loc.cls == "OriginalSimpler":
+            self.watch(synth, "sample", True)
+            self.watch(getattr(synth, "sample", None), "file_path")
+        for bank in control.banks.values():
+            if native_synths.same(bank.synth, synth):
+                try:
+                    params, _ = bank.watched()
+                except native_synths.LIVE_ERRORS:
+                    continue
+                for param in params:
+                    self.watch(param, "value is_enabled")
+
+    def matrix_changed(self, control):
+        def changed(*args):
+            control.matrix_dirty = True
+            self.changed()
+        return changed
 
     def bind(self, song, pages, drums):
         self.clear()
@@ -130,6 +164,7 @@ class StateListeners:
             watch(device, "name")
             watch(device, "parameters visible_macro_count", True)
             self.watch_pigments(device)
+            self.watch_synth(device, pages.synth)
             for param in pages.device_parameters(device):
                 watch(param, "name value is_enabled")
         elif mode == "Session":
@@ -155,6 +190,7 @@ class StateListeners:
             # The knobs follow the sound: refresh when its values or the focused drum pad change.
             watch(pages.sound.device, "parameters", True)
             self.watch_pigments(pages.sound.device)
+            self.watch_synth(pages.sound.device, pages.synth)
             for param in pages.sound.params:
                 watch(param, "value is_enabled")
         if mode in ("Drum", "Step") or (pages.pad_mode == "Drum" and mode not in ("Keys", "Chords")):

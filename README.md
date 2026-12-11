@@ -77,6 +77,25 @@ Applying a change rebuilds the Pigments device in place, keeping its position on
 
 **Controller › Regenerate Pigments Racks…** rewrites the exported Racks in your User Library in the new format.
 
+## Build sounds in Live's synths
+
+Live's own synths get the same editor on the Device page: Wavetable, Drift, Meld, Operator, Analog, Collision, Tension, Electric, Simpler and Drum Sampler, also when one sits alone in a one-chain Instrument Rack whose Macros don't drive it. Every edit goes straight to the device, so nothing is rebuilt and Live's Undo takes back any of it.
+
+| Control | What it does |
+| --- | --- |
+| ◀ ▶ | Previous or next section (Wavetable: Main, both oscillators, Sub, the filters, the three envelopes, both LFOs, the matrix, Global) |
+| SHIFT + ◀ ▶ | Jump between groups: oscillators, filters, envelopes, modulation, global |
+| D1–D7 | Pages of the section |
+| D8 or 4-way push | Opens the section's Structure menu: wave, wavetable category and table, oscillator effect, filter type and circuit, filter routing, LFO shape, voicing (Simpler: playback, warp, crop, reverse). Turning through wavetables plays each one; push keeps it, tilting left puts the original back. SHIFT + push still enters and leaves Racks. |
+| Knobs | Edit the parameters. SHIFT for fine moves. ERASE + touch resets a knob to its value when the editor first saw the device. A knob a Rack Macro drives shows **Mapped**. |
+| Hold SAMPLING | Wavetable and Drift: touch a knob, then tap a source pad (Wavetable's matrix columns, Drift's modulation sources). Turn the knob for the amount. ERASE + pad removes it. Drift uses the knob's own modulation slots first (filter, pitch, shape, LFO amount), then the three matrix slots. |
+| MACRO / SHIFT + MACRO | Recall or store snapshots A and B. With both stored, knob 8 blends from A to B; choices switch half way. |
+| VARIATION | Varies the current section's continuous knobs. Waves, switches, pitch and levels stay. |
+| SHIFT + FILE | Saves an MK3 patch (`~/Library/Application Support/MK3Live/Native/`) and names the device |
+| SHIFT + PLUG-IN | From any page: **New synth**. Pick a synth, then **Init**, one of your MK3 patches, or **Browse presets…**. The new synth takes the place of the selected track's instrument and the Device page opens on it. |
+
+Any parameter the layout doesn't place is on the **More** pages, so every knob of every synth is in reach. MK3 patches store Live's own values by parameter name; Live's `.adv` presets are not written yet.
+
 ## Record
 
 REC works the same on every page except Session. It records on the track the pads play, in the scene selected in Live. On an empty slot, REC records a 2-bar loop, then keeps looping and overdubs so you can layer more. Press REC again to stop overdubbing. While recording, the right display shows the bar, for example "REC · bar 2 / 2". SHIFT + REC captures MIDI you just played. If no MIDI track receives the MK3, REC records on the selected track.
@@ -113,6 +132,7 @@ While Live shows Arrangement View, the same buttons build loops on the timeline.
 | DUPLICATE | Copies that clip right after itself. **SHIFT + DUPLICATE** copies every track's clips inside the loop brace to the next section and advances the brace. |
 | ERASE + REC / DUPLICATE | Deletes the active Arrangement clip. |
 | SHIFT + CHANNEL | Creates a new playable MIDI track right after the selected track (also Mixer D8). |
+| SHIFT + PLUG-IN | New synth: one of Live's synths, or a saved MK3 patch, onto the selected track |
 
 Session View keeps the clip-slot behaviour above. Press ARRANGER to open the timeline on the MK3 and in Live. SHIFT + ARRANGER toggles Live’s desktop view while keeping the current MK3 page.
 

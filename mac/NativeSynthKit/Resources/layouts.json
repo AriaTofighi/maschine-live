@@ -1,0 +1,2517 @@
+{
+ "liveVersion": "12.4.5",
+ "devices": {
+  "InstrumentVector": {
+   "title": "Wavetable",
+   "sections": [
+    {
+     "id": "main",
+     "title": "Main",
+     "group": "Main",
+     "pages": [
+      {
+       "title": "Main",
+       "params": [
+        "Osc 1 Pos",
+        "Osc 1 Transp",
+        "Osc 2 Pos",
+        "Osc 2 Transp",
+        "Flt 1 Freq",
+        "Flt 1 Res",
+        "Global Mod Amount",
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "osc1",
+     "title": "Osc 1",
+     "group": "Oscillators",
+     "pages": [
+      {
+       "title": "Wave",
+       "params": [
+        "Osc 1 Pos",
+        "Osc 1 Effect 1",
+        "Osc 1 Effect 2",
+        "Osc 1 Gain",
+        "Osc 1 Transp",
+        "Osc 1 Detune",
+        "Osc 1 Pan",
+        "Osc 1 On"
+       ]
+      },
+      {
+       "title": "Pitch",
+       "params": [
+        "Osc 1 Pitch",
+        "Osc 1 Transp",
+        "Osc 1 Detune",
+        null,
+        null,
+        null,
+        null,
+        null
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Category",
+       "param": "Osc 1 Category"
+      },
+      {
+       "title": "Wavetable",
+       "param": "Osc 1 Table",
+       "audition": true
+      },
+      {
+       "title": "Effect",
+       "param": "Osc 1 Effect Type"
+      }
+     ],
+     "drawing": {
+      "kind": "bars",
+      "bars": [
+       "Osc 1 Pos",
+       "Osc 1 Effect 1",
+       "Osc 1 Effect 2",
+       "Osc 1 Gain"
+      ]
+     }
+    },
+    {
+     "id": "osc2",
+     "title": "Osc 2",
+     "group": "Oscillators",
+     "pages": [
+      {
+       "title": "Wave",
+       "params": [
+        "Osc 2 Pos",
+        "Osc 2 Effect 1",
+        "Osc 2 Effect 2",
+        "Osc 2 Gain",
+        "Osc 2 Transp",
+        "Osc 2 Detune",
+        "Osc 2 Pan",
+        "Osc 2 On"
+       ]
+      },
+      {
+       "title": "Pitch",
+       "params": [
+        "Osc 2 Pitch",
+        "Osc 2 Transp",
+        "Osc 2 Detune",
+        null,
+        null,
+        null,
+        null,
+        null
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Category",
+       "param": "Osc 2 Category"
+      },
+      {
+       "title": "Wavetable",
+       "param": "Osc 2 Table",
+       "audition": true
+      },
+      {
+       "title": "Effect",
+       "param": "Osc 2 Effect Type"
+      }
+     ],
+     "drawing": {
+      "kind": "bars",
+      "bars": [
+       "Osc 2 Pos",
+       "Osc 2 Effect 1",
+       "Osc 2 Effect 2",
+       "Osc 2 Gain"
+      ]
+     }
+    },
+    {
+     "id": "sub",
+     "title": "Sub",
+     "group": "Oscillators",
+     "pages": [
+      {
+       "title": "Sub",
+       "params": [
+        "Sub Gain",
+        "Sub Tone",
+        "Sub Transpose",
+        "Sub On",
+        null,
+        null,
+        null,
+        null
+       ]
+      }
+     ]
+    },
+    {
+     "id": "flt1",
+     "title": "Filter 1",
+     "group": "Filters",
+     "pages": [
+      {
+       "title": "Filter",
+       "params": [
+        "Flt 1 Freq",
+        "Flt 1 Res",
+        "Flt 1 Drive",
+        "Flt 1 Morph",
+        "Flt 1 Type",
+        "Flt 1 Slope",
+        "Flt 1 LP/HP",
+        "Flt 1 On"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Type",
+       "param": "Flt 1 Type"
+      },
+      {
+       "title": "Slope",
+       "param": "Flt 1 Slope"
+      },
+      {
+       "title": "Circuit",
+       "param": "Flt 1 LP/HP"
+      },
+      {
+       "title": "BP/NO/MO",
+       "param": "Flt 1 BP/NO/MO"
+      },
+      {
+       "title": "Routing",
+       "prop": "filter_routing"
+      }
+     ],
+     "drawing": {
+      "kind": "filter",
+      "params": {
+       "cutoff": "Flt 1 Freq",
+       "resonance": "Flt 1 Res",
+       "type": "Flt 1 Type"
+      }
+     }
+    },
+    {
+     "id": "flt2",
+     "title": "Filter 2",
+     "group": "Filters",
+     "pages": [
+      {
+       "title": "Filter",
+       "params": [
+        "Flt 2 Freq",
+        "Flt 2 Res",
+        "Flt 2 Drive",
+        "Flt 2 Morph",
+        "Flt 2 Type",
+        "Flt 2 Slope",
+        "Flt 2 LP/HP",
+        "Flt 2 On"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Type",
+       "param": "Flt 2 Type"
+      },
+      {
+       "title": "Slope",
+       "param": "Flt 2 Slope"
+      },
+      {
+       "title": "Circuit",
+       "param": "Flt 2 LP/HP"
+      },
+      {
+       "title": "BP/NO/MO",
+       "param": "Flt 2 BP/NO/MO"
+      },
+      {
+       "title": "Routing",
+       "prop": "filter_routing"
+      }
+     ],
+     "drawing": {
+      "kind": "filter",
+      "params": {
+       "cutoff": "Flt 2 Freq",
+       "resonance": "Flt 2 Res",
+       "type": "Flt 2 Type"
+      }
+     }
+    },
+    {
+     "id": "amp",
+     "title": "Amp",
+     "group": "Envelopes",
+     "pages": [
+      {
+       "title": "ADSR",
+       "params": [
+        "Amp Attack",
+        "Amp Decay",
+        "Amp Sustain",
+        "Amp Release",
+        "Amp A Slope",
+        "Amp D Slope",
+        "Amp R Slope",
+        "Amp Loop Mode"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Loop",
+       "param": "Amp Loop Mode"
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "Amp Attack",
+       "decay": "Amp Decay",
+       "sustain": "Amp Sustain",
+       "release": "Amp Release"
+      }
+     }
+    },
+    {
+     "id": "env2",
+     "title": "Env 2",
+     "group": "Envelopes",
+     "pages": [
+      {
+       "title": "ADSR",
+       "params": [
+        "Env 2 Attack",
+        "Env 2 Decay",
+        "Env 2 Sustain",
+        "Env 2 Release",
+        "Env 2 A Slope",
+        "Env 2 D Slope",
+        "Env 2 R Slope",
+        "Env 2 Loop Mode"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Loop",
+       "param": "Env 2 Loop Mode"
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "Env 2 Attack",
+       "decay": "Env 2 Decay",
+       "sustain": "Env 2 Sustain",
+       "release": "Env 2 Release"
+      }
+     }
+    },
+    {
+     "id": "env3",
+     "title": "Env 3",
+     "group": "Envelopes",
+     "pages": [
+      {
+       "title": "ADSR",
+       "params": [
+        "Env 3 Attack",
+        "Env 3 Decay",
+        "Env 3 Sustain",
+        "Env 3 Release",
+        "Env 3 A Slope",
+        "Env 3 D Slope",
+        "Env 3 R Slope",
+        "Env 3 Loop Mode"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Loop",
+       "param": "Env 3 Loop Mode"
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "Env 3 Attack",
+       "decay": "Env 3 Decay",
+       "sustain": "Env 3 Sustain",
+       "release": "Env 3 Release"
+      }
+     }
+    },
+    {
+     "id": "lfo1",
+     "title": "LFO 1",
+     "group": "LFOs",
+     "pages": [
+      {
+       "title": "LFO",
+       "params": [
+        "LFO 1 Rate",
+        "LFO 1 Amount",
+        "LFO 1 Shaping",
+        "LFO 1 Phase Offset",
+        "LFO 1 Attack Time",
+        "LFO 1 S. Rate",
+        "LFO 1 Sync",
+        "LFO 1 Retrigger"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Shape",
+       "param": "LFO 1 Shape"
+      },
+      {
+       "title": "Sync",
+       "param": "LFO 1 Sync"
+      }
+     ],
+     "drawing": {
+      "kind": "lfo",
+      "params": {
+       "shape": "LFO 1 Shape",
+       "rate": "LFO 1 Rate",
+       "amount": "LFO 1 Amount"
+      }
+     }
+    },
+    {
+     "id": "lfo2",
+     "title": "LFO 2",
+     "group": "LFOs",
+     "pages": [
+      {
+       "title": "LFO",
+       "params": [
+        "LFO 2 Rate",
+        "LFO 2 Amount",
+        "LFO 2 Shaping",
+        "LFO 2 Phase Offset",
+        "LFO 2 Attack Time",
+        "LFO 2 S. Rate",
+        "LFO 2 Sync",
+        "LFO 2 Retrigger"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Shape",
+       "param": "LFO 2 Shape"
+      },
+      {
+       "title": "Sync",
+       "param": "LFO 2 Sync"
+      }
+     ],
+     "drawing": {
+      "kind": "lfo",
+      "params": {
+       "shape": "LFO 2 Shape",
+       "rate": "LFO 2 Rate",
+       "amount": "LFO 2 Amount"
+      }
+     }
+    },
+    {
+     "id": "matrix",
+     "title": "Matrix",
+     "group": "LFOs",
+     "pages": [
+      {
+       "title": "Matrix",
+       "params": [
+        "Global Mod Amount",
+        "Time",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+       ]
+      }
+     ],
+     "drawing": {
+      "kind": "matrix"
+     }
+    },
+    {
+     "id": "global",
+     "title": "Global",
+     "group": "Global",
+     "pages": [
+      {
+       "title": "Voice",
+       "params": [
+        "Unison Amount",
+        "Glide",
+        "Transpose",
+        "Time",
+        "Global Mod Amount",
+        "Volume",
+        "Unison Mode",
+        "Mono On"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Unison",
+       "param": "Unison Mode"
+      },
+      {
+       "title": "Mono",
+       "param": "Mono On"
+      },
+      {
+       "title": "Poly voices",
+       "prop": "poly_voices"
+      },
+      {
+       "title": "Unison voices",
+       "prop": "unison_voice_count"
+      }
+     ]
+    }
+   ],
+   "mod": "wavetable",
+   "keep": [
+    "^Volume$",
+    "Transp",
+    "\\bOn\\b",
+    "On/Off",
+    "^Transpose$",
+    "Oct\\b",
+    "Octave",
+    "Semi",
+    "Voice",
+    "Glide",
+    "Legato",
+    "Retrig",
+    "Sync",
+    "Mode$",
+    "^Device On$",
+    "Category",
+    "Table",
+    "Effect Type",
+    "Pitch$",
+    "Unison Mode",
+    "Mono On",
+    "Loop Mode"
+   ],
+   "ignore": []
+  },
+  "Drift": {
+   "title": "Drift",
+   "sections": [
+    {
+     "id": "main",
+     "title": "Main",
+     "group": "Main",
+     "pages": [
+      {
+       "title": "Main",
+       "params": [
+        "Osc 1 Wave",
+        "Osc 1 Shape",
+        "Osc 1 Oct",
+        "Osc 1 Gain",
+        "Osc 2 Gain",
+        "LP Freq",
+        "LP Res",
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "osc1",
+     "title": "Osc 1",
+     "group": "Oscillators",
+     "pages": [
+      {
+       "title": "Osc 1",
+       "params": [
+        "Osc 1 Shape",
+        "Osc 1 Shape Mod Amt",
+        "Osc 1 Gain",
+        "Osc 1 Oct",
+        "Osc 1 Wave",
+        "Osc 1 Flt On",
+        "Shape Mod Src",
+        "Osc Retrig On"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Wave",
+       "param": "Osc 1 Wave"
+      },
+      {
+       "title": "Shape mod",
+       "param": "Shape Mod Src"
+      }
+     ],
+     "drawing": {
+      "kind": "bars",
+      "bars": [
+       "Osc 1 Shape",
+       "Osc 1 Shape Mod Amt",
+       "Osc 1 Gain"
+      ]
+     }
+    },
+    {
+     "id": "osc2",
+     "title": "Osc 2",
+     "group": "Oscillators",
+     "pages": [
+      {
+       "title": "Osc 2",
+       "params": [
+        "Osc 2 Detune",
+        "Osc 2 Shape",
+        "Osc 2 Gain",
+        "Osc 2 Oct",
+        "Osc 2 Wave",
+        "Osc 2 Flt On",
+        null,
+        null
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Wave",
+       "param": "Osc 2 Wave"
+      }
+     ],
+     "drawing": {
+      "kind": "bars",
+      "bars": [
+       "Osc 2 Detune",
+       "Osc 2 Shape",
+       "Osc 2 Gain"
+      ]
+     }
+    },
+    {
+     "id": "noise",
+     "title": "Noise",
+     "group": "Oscillators",
+     "pages": [
+      {
+       "title": "Noise",
+       "params": [
+        "Noise Gain",
+        "Noise On",
+        "Pitch Mod Amt 1",
+        "Pitch Mod Amt 2",
+        "Pitch Mod Src 1",
+        "Pitch Mod Src 2",
+        null,
+        null
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Pitch mod 1",
+       "param": "Pitch Mod Src 1"
+      },
+      {
+       "title": "Pitch mod 2",
+       "param": "Pitch Mod Src 2"
+      }
+     ]
+    },
+    {
+     "id": "filter",
+     "title": "Filter",
+     "group": "Filter",
+     "pages": [
+      {
+       "title": "Filter",
+       "params": [
+        "LP Freq",
+        "LP Res",
+        "HP Freq",
+        "Key > LPF",
+        "LP Mod Amt 1",
+        "LP Mod Amt 2",
+        "LP Type",
+        null
+       ]
+      },
+      {
+       "title": "Mod",
+       "params": [
+        "LP Mod Src 1",
+        "LP Mod Amt 1",
+        "LP Mod Src 2",
+        "LP Mod Amt 2",
+        null,
+        null,
+        null,
+        null
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Type",
+       "param": "LP Type"
+      },
+      {
+       "title": "Mod 1",
+       "param": "LP Mod Src 1"
+      },
+      {
+       "title": "Mod 2",
+       "param": "LP Mod Src 2"
+      }
+     ],
+     "drawing": {
+      "kind": "filter",
+      "params": {
+       "cutoff": "LP Freq",
+       "resonance": "LP Res",
+       "type": "LP Type"
+      }
+     }
+    },
+    {
+     "id": "env1",
+     "title": "Env 1",
+     "group": "Envelopes",
+     "pages": [
+      {
+       "title": "Amp",
+       "params": [
+        "Env 1 Attack",
+        "Env 1 Decay",
+        "Env 1 Sustain",
+        "Env 1 Release",
+        "Vel > Vol",
+        null,
+        null,
+        null
+       ]
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "Env 1 Attack",
+       "decay": "Env 1 Decay",
+       "sustain": "Env 1 Sustain",
+       "release": "Env 1 Release"
+      }
+     }
+    },
+    {
+     "id": "env2",
+     "title": "Env 2",
+     "group": "Envelopes",
+     "pages": [
+      {
+       "title": "ADSR",
+       "params": [
+        "Env 2 Attack",
+        "Env 2 Decay",
+        "Env 2 Sustain",
+        "Env 2 Release",
+        "Env 2 Cyc On",
+        null,
+        null,
+        null
+       ]
+      },
+      {
+       "title": "Cycling",
+       "params": [
+        "Cyc Env Rate",
+        "Cyc Env Tilt",
+        "Cyc Env Hold",
+        "Cyc Env Time",
+        "Cyc Env Ratio",
+        "Cyc Env Synced",
+        "Cyc Env Time Mode",
+        null
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Cycling",
+       "param": "Env 2 Cyc On"
+      },
+      {
+       "title": "Time mode",
+       "param": "Cyc Env Time Mode"
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "Env 2 Attack",
+       "decay": "Env 2 Decay",
+       "sustain": "Env 2 Sustain",
+       "release": "Env 2 Release"
+      }
+     }
+    },
+    {
+     "id": "lfo",
+     "title": "LFO",
+     "group": "Modulation",
+     "pages": [
+      {
+       "title": "LFO",
+       "params": [
+        "LFO Rate",
+        "LFO Amt",
+        "LFO Mod Amt",
+        "LFO Time",
+        "LFO Ratio",
+        "LFO Synced",
+        "LFO Retrig On",
+        "LFO Wave"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Wave",
+       "param": "LFO Wave"
+      },
+      {
+       "title": "Time mode",
+       "param": "LFO Time Mode"
+      },
+      {
+       "title": "Amount mod",
+       "param": "LFO Mod Src"
+      }
+     ],
+     "drawing": {
+      "kind": "lfo",
+      "params": {
+       "shape": "LFO Wave",
+       "rate": "LFO Rate",
+       "amount": "LFO Amt"
+      }
+     }
+    },
+    {
+     "id": "matrix",
+     "title": "Matrix",
+     "group": "Modulation",
+     "pages": [
+      {
+       "title": "Slots",
+       "params": [
+        "Mod Matrix Amt 1",
+        "Mod Matrix Amt 2",
+        "Mod Matrix Amt 3",
+        null,
+        "Mod Source 1",
+        "Mod Source 2",
+        "Mod Source 3",
+        null
+       ]
+      },
+      {
+       "title": "Targets",
+       "params": [
+        "Mod Dest 1",
+        "Mod Dest 2",
+        "Mod Dest 3",
+        null,
+        null,
+        null,
+        null,
+        null
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Source 1",
+       "param": "Mod Source 1"
+      },
+      {
+       "title": "Target 1",
+       "param": "Mod Dest 1"
+      },
+      {
+       "title": "Source 2",
+       "param": "Mod Source 2"
+      },
+      {
+       "title": "Target 2",
+       "param": "Mod Dest 2"
+      },
+      {
+       "title": "Source 3",
+       "param": "Mod Source 3"
+      },
+      {
+       "title": "Target 3",
+       "param": "Mod Dest 3"
+      }
+     ],
+     "drawing": {
+      "kind": "matrix"
+     }
+    },
+    {
+     "id": "global",
+     "title": "Global",
+     "group": "Global",
+     "pages": [
+      {
+       "title": "Voice",
+       "params": [
+        "Drift",
+        "Thickness",
+        "Spread",
+        "Strength",
+        "Glide Time",
+        "Transpose",
+        "Volume",
+        "Legato On"
+       ]
+      },
+      {
+       "title": "Voices",
+       "params": [
+        "Voice Mode",
+        "Voice Count",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Mode",
+       "param": "Voice Mode"
+      },
+      {
+       "title": "Voices",
+       "param": "Voice Count"
+      }
+     ]
+    }
+   ],
+   "mod": "drift",
+   "keep": [
+    "^Volume$",
+    "Transp",
+    "\\bOn\\b",
+    "On/Off",
+    "^Transpose$",
+    "Oct\\b",
+    "Octave",
+    "Semi",
+    "Voice",
+    "Glide",
+    "Legato",
+    "Retrig",
+    "Sync",
+    "Mode$",
+    "^Device On$",
+    "Wave$",
+    "Mod Src",
+    "Mod Source",
+    "Mod Dest",
+    "LP Type",
+    "Time Mode",
+    "Flt On",
+    "Cyc On"
+   ],
+   "ignore": []
+  },
+  "InstrumentMeld": {
+   "title": "Meld",
+   "sections": [
+    {
+     "id": "a_osc",
+     "title": "Osc A",
+     "group": "Engine A",
+     "match": "^(A Osc|MeldVoice_EngineA_Osc)"
+    },
+    {
+     "id": "a_flt",
+     "title": "Filter A",
+     "group": "Engine A",
+     "match": "^(A Filter|A Flt|MeldVoice_EngineA_Filter)"
+    },
+    {
+     "id": "a_env",
+     "title": "Env A",
+     "group": "Engine A",
+     "match": "^(A (Amp|Env|Mod Env)|MeldVoice_EngineA_.*Env)"
+    },
+    {
+     "id": "a_lfo",
+     "title": "LFO A",
+     "group": "Engine A",
+     "match": "^(A LFO|MeldVoice_EngineA_.*LFO)"
+    },
+    {
+     "id": "a_more",
+     "title": "More A",
+     "group": "Engine A",
+     "match": "^(A |MeldVoice_EngineA)"
+    },
+    {
+     "id": "b_osc",
+     "title": "Osc B",
+     "group": "Engine B",
+     "match": "^(B Osc|MeldVoice_EngineB_Osc)"
+    },
+    {
+     "id": "b_flt",
+     "title": "Filter B",
+     "group": "Engine B",
+     "match": "^(B Filter|B Flt|MeldVoice_EngineB_Filter)"
+    },
+    {
+     "id": "b_env",
+     "title": "Env B",
+     "group": "Engine B",
+     "match": "^(B (Amp|Env|Mod Env)|MeldVoice_EngineB_.*Env)"
+    },
+    {
+     "id": "b_lfo",
+     "title": "LFO B",
+     "group": "Engine B",
+     "match": "^(B LFO|MeldVoice_EngineB_.*LFO)"
+    },
+    {
+     "id": "b_more",
+     "title": "More B",
+     "group": "Engine B",
+     "match": "^(B |MeldVoice_EngineB)"
+    },
+    {
+     "id": "global",
+     "title": "Global",
+     "group": "Global",
+     "match": ".",
+     "menu": [
+      {
+       "title": "Engine",
+       "prop": "selected_engine"
+      },
+      {
+       "title": "Voicing",
+       "prop": "mono_poly"
+      },
+      {
+       "title": "Poly voices",
+       "prop": "poly_voices"
+      },
+      {
+       "title": "Stack voices",
+       "prop": "unison_voices"
+      }
+     ]
+    }
+   ],
+   "mod": null,
+   "keep": [
+    "^Volume$",
+    "Transp",
+    "\\bOn\\b",
+    "On/Off",
+    "^Transpose$",
+    "Oct\\b",
+    "Octave",
+    "Semi",
+    "Voice",
+    "Glide",
+    "Legato",
+    "Retrig",
+    "Sync",
+    "Mode$",
+    "^Device On$",
+    "Type",
+    "Engine.*On",
+    "Voices"
+   ],
+   "ignore": []
+  },
+  "Operator": {
+   "title": "Operator",
+   "sections": [
+    {
+     "id": "main",
+     "title": "Main",
+     "group": "Main",
+     "pages": [
+      {
+       "title": "Main",
+       "params": [
+        "Filter Freq",
+        "Filter Res",
+        "A Fix Freq",
+        "A Fix Freq Mul",
+        "B Fix Freq",
+        "B Fix Freq Mul",
+        "Osc-B Level",
+        "Volume"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Algorithm",
+       "param": "Algorithm"
+      }
+     ],
+     "drawing": {
+      "kind": "algorithm",
+      "params": {
+       "algorithm": "Algorithm"
+      }
+     }
+    },
+    {
+     "id": "oscillator_a",
+     "title": "Oscillator A",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Oscillator A",
+       "params": [
+        "Ae Attack",
+        "Ae Decay",
+        "Ae Sustain",
+        "Ae Release",
+        "A Fix Freq",
+        "A Fix Freq Mul",
+        "Osc-A Lev < Vel",
+        "Osc-A Level"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Wave",
+       "param": "Osc-A Wave"
+      },
+      {
+       "title": "Fixed",
+       "param": "A Fix On "
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "Ae Attack",
+       "decay": "Ae Decay",
+       "sustain": "Ae Sustain",
+       "release": "Ae Release"
+      }
+     }
+    },
+    {
+     "id": "oscillator_b",
+     "title": "Oscillator B",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Oscillator B",
+       "params": [
+        "Be Attack",
+        "Be Decay",
+        "Be Sustain",
+        "Be Release",
+        "B Fix Freq",
+        "B Fix Freq Mul",
+        "Osc-B Lev < Vel",
+        "Osc-B Level"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Wave",
+       "param": "Osc-B Wave"
+      },
+      {
+       "title": "Fixed",
+       "param": "B Fix On "
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "Be Attack",
+       "decay": "Be Decay",
+       "sustain": "Be Sustain",
+       "release": "Be Release"
+      }
+     }
+    },
+    {
+     "id": "oscillator_c",
+     "title": "Oscillator C",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Oscillator C",
+       "params": [
+        "Ce Attack",
+        "Ce Decay",
+        "Ce Sustain",
+        "Ce Release",
+        "C Fix Freq",
+        "C Fix Freq Mul",
+        "Osc-C Lev < Vel",
+        "Osc-C Level"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Wave",
+       "param": "Osc-C Wave"
+      },
+      {
+       "title": "Fixed",
+       "param": "C Fix On "
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "Ce Attack",
+       "decay": "Ce Decay",
+       "sustain": "Ce Sustain",
+       "release": "Ce Release"
+      }
+     }
+    },
+    {
+     "id": "oscillator_d",
+     "title": "Oscillator D",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Oscillator D",
+       "params": [
+        "De Attack",
+        "De Decay",
+        "De Sustain",
+        "De Release",
+        "D Fix Freq",
+        "D Fix Freq Mul",
+        "Osc-D Lev < Vel",
+        "Osc-D Level"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Wave",
+       "param": "Osc-D Wave"
+      },
+      {
+       "title": "Fixed",
+       "param": "D Fix On "
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "De Attack",
+       "decay": "De Decay",
+       "sustain": "De Sustain",
+       "release": "De Release"
+      }
+     }
+    },
+    {
+     "id": "lfo",
+     "title": "LFO",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "LFO",
+       "params": [
+        "Le Attack",
+        "Le Decay",
+        "Le Sustain",
+        "Le Release",
+        "LFO Rate",
+        "LFO Amt",
+        "LFO Type",
+        "LFO R < K"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Wave",
+       "param": "LFO Type"
+      },
+      {
+       "title": "Range",
+       "param": "LFO Range"
+      }
+     ]
+    },
+    {
+     "id": "filter",
+     "title": "Filter",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Filter",
+       "params": [
+        "Fe Attack",
+        "Fe Decay",
+        "Fe Sustain",
+        "Fe Release",
+        "Filter Freq",
+        "Filter Res",
+        "Fe R < Vel",
+        "Fe Amount"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Type",
+       "param": "Filter Type"
+      }
+     ],
+     "drawing": {
+      "kind": "filter",
+      "params": {
+       "cutoff": "Filter Freq",
+       "resonance": "Filter Res",
+       "type": "Filter Type"
+      }
+     }
+    },
+    {
+     "id": "pitch_modulation",
+     "title": "Pitch Modula",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Pitch Modula",
+       "params": [
+        "Pe Attack",
+        "Pe Decay",
+        "Pe Sustain",
+        "Pe Release",
+        "Pe Init",
+        "Glide Time",
+        "Pe Amount",
+        "Spread"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "routing",
+     "title": "Routing",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Routing",
+       "params": [
+        "Time < Key",
+        "Panorama",
+        "Pan < Key",
+        "Pan < Rnd",
+        "Algorithm",
+        "Time",
+        "Tone",
+        "Volume"
+       ]
+      }
+     ]
+    }
+   ],
+   "mod": null,
+   "keep": [
+    "^Volume$",
+    "Transp",
+    "\\bOn\\b",
+    "On/Off",
+    "^Transpose$",
+    "Oct\\b",
+    "Octave",
+    "Semi",
+    "Voice",
+    "Glide",
+    "Legato",
+    "Retrig",
+    "Sync",
+    "Mode$",
+    "^Device On$",
+    "Type$",
+    "Wave$",
+    "Mode$",
+    "Algorithm"
+   ],
+   "ignore": [
+    "Filter Res (Legacy)",
+    "Filter Type (Legacy)"
+   ]
+  },
+  "UltraAnalog": {
+   "title": "Analog",
+   "sections": [
+    {
+     "id": "main",
+     "title": "Main",
+     "group": "Main",
+     "pages": [
+      {
+       "title": "Main",
+       "params": [
+        "F1 Freq",
+        "F1 Resonance",
+        "OSC1 Shape",
+        "OSC1 Octave",
+        "OSC2 Shape",
+        "OSC2 Octave",
+        "OSC2 Detune",
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "oscillators",
+     "title": "Oscillators",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Oscillators",
+       "params": [
+        "OSC1 Level",
+        "OSC1 Octave",
+        "OSC1 Semi",
+        "OSC1 Shape",
+        "OSC2 Level",
+        "OSC2 Octave",
+        "OSC2 Semi",
+        "OSC2 Shape"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Osc 1 shape",
+       "param": "OSC1 Shape"
+      },
+      {
+       "title": "Osc 2 shape",
+       "param": "OSC2 Shape"
+      }
+     ]
+    },
+    {
+     "id": "filters",
+     "title": "Filters",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Filters",
+       "params": [
+        "OSC1 Balance",
+        "F1 Freq",
+        "F1 Resonance",
+        "F1 Type",
+        "OSC2 Balance",
+        "F2 Freq",
+        "F2 Resonance",
+        "F2 Type"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "F1 type",
+       "param": "F1 Type"
+      },
+      {
+       "title": "F2 type",
+       "param": "F2 Type"
+      }
+     ],
+     "drawing": {
+      "kind": "filter",
+      "params": {
+       "cutoff": "F1 Freq",
+       "resonance": "F1 Resonance",
+       "type": "F1 Type"
+      }
+     }
+    },
+    {
+     "id": "filter_envelopes",
+     "title": "Filter Envel",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Filter Envel",
+       "params": [
+        "FEG1 Attack",
+        "FEG1 Decay",
+        "FEG1 Sustain",
+        "FEG1 Rel",
+        "FEG2 Attack",
+        "FEG2 Decay",
+        "FEG2 Sustain",
+        "FEG2 Rel"
+       ]
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "FEG1 Attack",
+       "decay": "FEG1 Decay",
+       "sustain": "FEG1 Sustain",
+       "release": "FEG1 Rel"
+      }
+     }
+    },
+    {
+     "id": "filter_modulation",
+     "title": "Filter Modul",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Filter Modul",
+       "params": [
+        "F1 On/Off",
+        "F1 Freq < LFO",
+        "F1 Freq < Env",
+        "F1 Res < LFO",
+        "F2 On/Off",
+        "F2 Freq < LFO",
+        "F2 Freq < Env",
+        "F2 Res < LFO"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "volume_envelopes",
+     "title": "Volume Envel",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Volume Envel",
+       "params": [
+        "AEG1 Attack",
+        "AEG1 Decay",
+        "AEG1 Sustain",
+        "AEG1 Rel",
+        "AEG2 Attack",
+        "AEG2 Decay",
+        "AEG2 Sustain",
+        "AEG2 Rel"
+       ]
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "AEG1 Attack",
+       "decay": "AEG1 Decay",
+       "sustain": "AEG1 Sustain",
+       "release": "AEG1 Rel"
+      }
+     }
+    },
+    {
+     "id": "mix",
+     "title": "Mix",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Mix",
+       "params": [
+        "AMP1 Level",
+        "AMP1 Pan",
+        "LFO1 Shape",
+        "LFO1 SncRate",
+        "AMP2 Level",
+        "AMP2 Pan",
+        "LFO2 Shape",
+        "LFO2 SncRate"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "output",
+     "title": "Output",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Output",
+       "params": [
+        "Volume",
+        "Noise On/Off",
+        "Noise Level",
+        "Noise Color",
+        "Unison On/Off",
+        "Unison Detune",
+        "Vib On/Off",
+        "Vib Amount"
+       ]
+      }
+     ]
+    }
+   ],
+   "mod": null,
+   "keep": [
+    "^Volume$",
+    "Transp",
+    "\\bOn\\b",
+    "On/Off",
+    "^Transpose$",
+    "Oct\\b",
+    "Octave",
+    "Semi",
+    "Voice",
+    "Glide",
+    "Legato",
+    "Retrig",
+    "Sync",
+    "Mode$",
+    "^Device On$",
+    "Type$",
+    "Wave$",
+    "Mode$",
+    "Algorithm"
+   ],
+   "ignore": []
+  },
+  "Collision": {
+   "title": "Collision",
+   "sections": [
+    {
+     "id": "main",
+     "title": "Main",
+     "group": "Main",
+     "pages": [
+      {
+       "title": "Main",
+       "params": [
+        "Res 1 Brightness",
+        "Res 1 Type",
+        "Mallet Stiffness",
+        "Mallet Noise Amount",
+        "Res 1 Inharmonics",
+        "Res 1 Decay",
+        "Res 1 Tune",
+        "Volume"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Res 1 type",
+       "param": "Res 1 Type"
+      }
+     ]
+    },
+    {
+     "id": "mallet",
+     "title": "Mallet",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Mallet",
+       "params": [
+        "Mallet On/Off",
+        "Mallet Volume",
+        "Mallet Noise Amount",
+        "Mallet Stiffness",
+        "Mallet Noise Color",
+        null,
+        null,
+        null
+       ]
+      }
+     ]
+    },
+    {
+     "id": "noise",
+     "title": "Noise",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Noise",
+       "params": [
+        "Noise Volume",
+        "Noise Filter Type",
+        "Noise Filter Freq",
+        "Noise Filter Q",
+        "Noise Attack",
+        "Noise Decay",
+        "Noise Sustain",
+        "Noise Release"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "resonator_1__set_a",
+     "title": "Resonator 1,",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Resonator 1,",
+       "params": [
+        "Res 1 Decay",
+        "Res 1 Material",
+        "Res 1 Type",
+        "Res 1 Quality",
+        "Res 1 Tune",
+        "Res 1 Fine Tune",
+        "Res 1 Pitch Env.",
+        "Res 1 Pitch Env. Time"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "resonator_1__set_b",
+     "title": "Resonator 1,",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Resonator 1,",
+       "params": [
+        "Res 1 Listening L",
+        "Res 1 Listening R",
+        "Res 1 Hit",
+        "Res 1 Brightness",
+        "Res 1 Decay",
+        "Res 1 Material",
+        "Res 1 Inharmonics",
+        "Res 1 Ratio"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "resonator_2__set_a",
+     "title": "Resonator 2,",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Resonator 2,",
+       "params": [
+        "Res 2 Decay",
+        "Res 2 Material",
+        "Res 2 Type",
+        "Res 2 Quality",
+        "Res 2 Tune",
+        "Res 2 Fine Tune",
+        "Res 2 Pitch Env.",
+        "Res 2 Pitch Env. Time"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "resonator_2__set_b",
+     "title": "Resonator 2,",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Resonator 2,",
+       "params": [
+        "Res 2 Listening L",
+        "Res 2 Listening R",
+        "Res 2 Hit",
+        "Res 2 Brightness",
+        "Res 2 Decay",
+        "Res 2 Material",
+        "Res 2 Inharmonics",
+        "Res 2 Ratio"
+       ]
+      }
+     ]
+    }
+   ],
+   "mod": null,
+   "keep": [
+    "^Volume$",
+    "Transp",
+    "\\bOn\\b",
+    "On/Off",
+    "^Transpose$",
+    "Oct\\b",
+    "Octave",
+    "Semi",
+    "Voice",
+    "Glide",
+    "Legato",
+    "Retrig",
+    "Sync",
+    "Mode$",
+    "^Device On$",
+    "Type$",
+    "Wave$",
+    "Mode$",
+    "Algorithm"
+   ],
+   "ignore": []
+  },
+  "StringStudio": {
+   "title": "Tension",
+   "sections": [
+    {
+     "id": "main",
+     "title": "Main",
+     "group": "Main",
+     "pages": [
+      {
+       "title": "Main",
+       "params": [
+        "Filter Freq",
+        "Filter Reso",
+        "Filter Type",
+        "Exciter Type",
+        "E Pos",
+        "String Decay",
+        "Str Damping",
+        "Volume"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Exciter",
+       "param": "Exciter Type"
+      },
+      {
+       "title": "Filter",
+       "param": "Filter Type"
+      }
+     ]
+    },
+    {
+     "id": "exciter_and_string",
+     "title": "Exciter and ",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Exciter and ",
+       "params": [
+        "Exciter Type",
+        "String Decay",
+        "Str Inharmon",
+        "Str Damping",
+        "Exc ForceMassProt",
+        "Exc FricStiff",
+        "Exc Velocity",
+        "E Pos"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "damper",
+     "title": "Damper",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Damper",
+       "params": [
+        "Damper On",
+        "Damper Mass",
+        "D Stiffness",
+        "D Velocity",
+        "Damp Pos",
+        "D Damping",
+        "D Pos < Vel",
+        "D Pos Abs"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "termination_and_pickup",
+     "title": "Termination ",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Termination ",
+       "params": [
+        "Term On/Off",
+        "Term Mass",
+        "Term Fng Stiff",
+        "Term Fret Stiff",
+        "Pickup On/Off",
+        "Pickup Pos",
+        "T Mass < Vel",
+        "T Mass < Key"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "body",
+     "title": "Body",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Body",
+       "params": [
+        "Body On/Off",
+        "Body Type",
+        "Body Size",
+        "Body Decay",
+        "Body Low-Cut",
+        "Body High-Cut",
+        "Body Mix",
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "vibrato",
+     "title": "Vibrato",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Vibrato",
+       "params": [
+        "Vibrato On/Off",
+        "Vib Delay",
+        "Vib Fade-In",
+        "Vib Speed",
+        "Vib Amount",
+        "Vib < ModWh",
+        "Vib Error",
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "filter",
+     "title": "Filter",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Filter",
+       "params": [
+        "Filter On/Off",
+        "Filter Type",
+        "Filter Freq",
+        "Filter Reso",
+        "Freq < Env",
+        "Freq < LFO",
+        "Reso < Env",
+        "Reso < LFO"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "envelope_and_lfo",
+     "title": "Envelope and",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Envelope and",
+       "params": [
+        "FEG On/Off",
+        "FEG Attack",
+        "FEG Decay",
+        "FEG Sustain",
+        "FEG Release",
+        "LFO On/Off",
+        "LFO Shape",
+        "LFO Speed"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "global",
+     "title": "Global",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Global",
+       "params": [
+        "Unison On/Off",
+        "Uni Detune",
+        "Porta On/Off",
+        "Porta Time",
+        "Voices",
+        "Octave",
+        "Semitone",
+        "Volume"
+       ]
+      }
+     ]
+    }
+   ],
+   "mod": null,
+   "keep": [
+    "^Volume$",
+    "Transp",
+    "\\bOn\\b",
+    "On/Off",
+    "^Transpose$",
+    "Oct\\b",
+    "Octave",
+    "Semi",
+    "Voice",
+    "Glide",
+    "Legato",
+    "Retrig",
+    "Sync",
+    "Mode$",
+    "^Device On$",
+    "Type$",
+    "Wave$",
+    "Mode$",
+    "Algorithm"
+   ],
+   "ignore": []
+  },
+  "LoungeLizard": {
+   "title": "Electric",
+   "sections": [
+    {
+     "id": "main",
+     "title": "Main",
+     "group": "Main",
+     "pages": [
+      {
+       "title": "Main",
+       "params": [
+        "M Stiffness",
+        "M Force",
+        "Noise Amount",
+        "F Tine Vol",
+        "F Tone Vol",
+        "F Release",
+        "P Symmetry",
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "mallet",
+     "title": "Mallet",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Mallet",
+       "params": [
+        "M Stiffness",
+        "M Force",
+        "Noise Pitch",
+        "Noise Decay",
+        "Noise Amount",
+        "M Stiff < Vel",
+        "M Force < Vel",
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "fork",
+     "title": "Fork",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Fork",
+       "params": [
+        "F Tine Color",
+        "F Tine Decay",
+        "F Tine Vol",
+        "F Tone Vol",
+        "F Tone Decay",
+        "F Release",
+        "F Tine < Key",
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "damper",
+     "title": "Damper",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Damper",
+       "params": [
+        "Damp Tone",
+        "Damp Balance",
+        "Damp Amount",
+        null,
+        null,
+        null,
+        null,
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "pickup",
+     "title": "Pickup",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Pickup",
+       "params": [
+        "P Symmetry",
+        "P Distance",
+        "P Amp In",
+        "P Amp Out",
+        "Pickup Model",
+        "P Amp < Key",
+        null,
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "modulation",
+     "title": "Modulation",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Modulation",
+       "params": [
+        "M Stiff < Vel",
+        "M Stiff < Key",
+        "M Force < Vel",
+        "M Force < Key",
+        "Noise < Key",
+        "F Tine < Key",
+        "P Amp < Key",
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "global",
+     "title": "Global",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Global",
+       "params": [
+        "KB Stretch",
+        "PB Range",
+        null,
+        null,
+        "Voices",
+        "Semitone",
+        "Detune",
+        "Volume"
+       ]
+      }
+     ]
+    }
+   ],
+   "mod": null,
+   "keep": [
+    "^Volume$",
+    "Transp",
+    "\\bOn\\b",
+    "On/Off",
+    "^Transpose$",
+    "Oct\\b",
+    "Octave",
+    "Semi",
+    "Voice",
+    "Glide",
+    "Legato",
+    "Retrig",
+    "Sync",
+    "Mode$",
+    "^Device On$",
+    "Type$",
+    "Wave$",
+    "Mode$",
+    "Algorithm"
+   ],
+   "ignore": []
+  },
+  "OriginalSimpler": {
+   "title": "Simpler",
+   "sections": [
+    {
+     "id": "main",
+     "title": "Main",
+     "group": "Main",
+     "pages": [
+      {
+       "title": "Main",
+       "params": [
+        "Filter Freq",
+        "Filter Res",
+        "S Start",
+        "S Length",
+        "Ve Attack",
+        "Ve Release",
+        "Transpose",
+        "Volume"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Playback",
+       "param": "Mode"
+      },
+      {
+       "title": "Warp",
+       "param": "Warp"
+      },
+      {
+       "title": "Warp mode",
+       "param": "Warp Mode"
+      },
+      {
+       "title": "Retrigger",
+       "prop": "retrigger"
+      },
+      {
+       "title": "Crop",
+       "action": "crop"
+      },
+      {
+       "title": "Reverse",
+       "action": "reverse"
+      },
+      {
+       "title": "Warp ×2",
+       "action": "warp_double"
+      },
+      {
+       "title": "Warp ÷2",
+       "action": "warp_half"
+      }
+     ]
+    },
+    {
+     "id": "amplitude",
+     "title": "Amplitude",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Amplitude",
+       "params": [
+        "Ve Attack",
+        "Ve Decay",
+        "Ve Sustain",
+        "Ve Release",
+        "S Start",
+        "S Loop Length",
+        "S Length",
+        "S Loop Fade"
+       ]
+      }
+     ],
+     "drawing": {
+      "kind": "envelope",
+      "params": {
+       "attack": "Ve Attack",
+       "decay": "Ve Decay",
+       "sustain": "Ve Sustain",
+       "release": "Ve Release"
+      }
+     }
+    },
+    {
+     "id": "filter",
+     "title": "Filter",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Filter",
+       "params": [
+        "Fe Attack",
+        "Fe Decay",
+        "Fe Sustain",
+        "Fe Release",
+        "Filter Freq",
+        "Filter Res",
+        "Filt < Vel",
+        "Fe < Env"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Type",
+       "param": "Filter Type"
+      }
+     ],
+     "drawing": {
+      "kind": "filter",
+      "params": {
+       "cutoff": "Filter Freq",
+       "resonance": "Filter Res",
+       "type": "Filter Type"
+      }
+     }
+    },
+    {
+     "id": "lfo",
+     "title": "LFO",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "LFO",
+       "params": [
+        "L Attack",
+        "L Sync Rate",
+        "L R < Key",
+        "L Wave",
+        "Vol < LFO",
+        "Filt < LFO",
+        "Pitch < LFO",
+        "Pan < LFO"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Wave",
+       "param": "L Wave"
+      }
+     ]
+    },
+    {
+     "id": "pitch_modifiers",
+     "title": "Pitch Modifi",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Pitch Modifi",
+       "params": [
+        "Pe Attack",
+        "Pe Decay",
+        "Pe Sustain",
+        "Pe Release",
+        "Glide Time",
+        "Spread",
+        "Pan",
+        "Volume"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "slice",
+     "title": "Slice",
+     "group": "Sample",
+     "match": "^(Slice|Sensitivity|Division)",
+     "menu": [
+      {
+       "title": "Slice by",
+       "param": "Slice by"
+      },
+      {
+       "title": "Style",
+       "param": "Slice Style"
+      }
+     ],
+     "showWhen": {
+      "param": "Mode",
+      "values": [
+       "Slic"
+      ]
+     }
+    }
+   ],
+   "mod": null,
+   "keep": [
+    "^Volume$",
+    "Transp",
+    "\\bOn\\b",
+    "On/Off",
+    "^Transpose$",
+    "Oct\\b",
+    "Octave",
+    "Semi",
+    "Voice",
+    "Glide",
+    "Legato",
+    "Retrig",
+    "Sync",
+    "Mode$",
+    "^Device On$",
+    "Type$",
+    "Wave$",
+    "Mode$",
+    "Algorithm"
+   ],
+   "ignore": [
+    "Filter Res (Legacy)",
+    "Filter Type (Legacy)"
+   ]
+  },
+  "DrumCell": {
+   "title": "Drum Sampler",
+   "sections": [
+    {
+     "id": "main",
+     "title": "Main",
+     "group": "Main",
+     "pages": [
+      {
+       "title": "Main",
+       "params": [
+        "Start",
+        "Length",
+        "Transpose",
+        "Detune",
+        "Vel > Vol",
+        "Env Mode",
+        "Pan",
+        "Volume"
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Env mode",
+       "param": "Env Mode"
+      }
+     ]
+    },
+    {
+     "id": "filter___fxs",
+     "title": "Filter + FXs",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Filter + FXs",
+       "params": [
+        "Filter On",
+        "Filter Type",
+        "Filter Freq",
+        "Filter Res",
+        "FX On",
+        "FX Type",
+        null,
+        null
+       ]
+      }
+     ],
+     "menu": [
+      {
+       "title": "Filter",
+       "param": "Filter Type"
+      },
+      {
+       "title": "FX",
+       "param": "FX Type"
+      }
+     ]
+    },
+    {
+     "id": "envelope___mod",
+     "title": "Envelope + M",
+     "group": "Synth",
+     "pages": [
+      {
+       "title": "Envelope + M",
+       "params": [
+        "Env Mode",
+        "Attack",
+        "Hold",
+        "Decay",
+        "Vel > Vol",
+        "Mod Dest",
+        "Mod Amt",
+        "Volume"
+       ]
+      }
+     ]
+    }
+   ],
+   "mod": null,
+   "keep": [
+    "^Volume$",
+    "Transp",
+    "\\bOn\\b",
+    "On/Off",
+    "^Transpose$",
+    "Oct\\b",
+    "Octave",
+    "Semi",
+    "Voice",
+    "Glide",
+    "Legato",
+    "Retrig",
+    "Sync",
+    "Mode$",
+    "^Device On$",
+    "Type$",
+    "Wave$",
+    "Mode$",
+    "Algorithm"
+   ],
+   "ignore": []
+  }
+ }
+}

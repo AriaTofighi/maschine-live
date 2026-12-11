@@ -198,7 +198,8 @@ public final class LiveBridge {
                                padLabelsChanged: msg.padLabelsChanged,
                                takeChanged: msg.takeChanged, soundChanged: msg.soundChanged, clipViewChanged: msg.clipViewChanged,
                                pigmentsChanged: msg.pigmentsChanged, pigmentsReadChanged: msg.pigmentsReadChanged,
-                               pigmentsRebuildChanged: msg.pigmentsRebuildChanged)
+                               pigmentsRebuildChanged: msg.pigmentsRebuildChanged,
+                               synthChanged: msg.synthChanged)
                 self.revision = revision
                 publish(msg, line: line)
             case "meter":

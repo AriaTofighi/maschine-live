@@ -188,6 +188,215 @@ public struct PigmentsRebuildStatus: Decodable, Equatable {
     private enum CodingKeys: String, CodingKey { case token, status, message }
 }
 
+/// The native Live synth (Wavetable, Drift, …) the Device page or the pads' sound is on. `id` is session-local:
+/// it stays the same while the device lives and is never handed to another device.
+public struct NativeSynthDevice: Decodable, Equatable {
+    public var id: Int
+    public var cls: String
+    public var kind: String
+    public var name: String
+    public var track: String
+    public var rack: String
+    public var chain: String
+    public var position: Int
+    /// Parameters including Device On.
+    public var count: Int
+    public var layout: String
+    /// Every parameter name from index 0, untruncated; empty once the host acknowledged `layout`.
+    public var names: [String]
+    public var scope: String
+    public var nested: Bool
+    public var locked: Bool
+    /// Indices Live won't let a script move (a Rack Macro or Session automation drives them).
+    public var disabled: [Int]
+    /// LOM properties: name -> value.
+    public var props: [String: Double]
+    /// Simpler's sample name, nil without one or on other synths.
+    public var sample: String?
+    public var actions: [String]
+
+    public init(id: Int, cls: String, kind: String = "", name: String = "", track: String = "", rack: String = "",
+                chain: String = "", position: Int = -1, count: Int = 0, layout: String = "", names: [String] = [],
+                scope: String = "device", nested: Bool = false, locked: Bool = false, disabled: [Int] = [],
+                props: [String: Double] = [:], sample: String? = nil, actions: [String] = []) {
+        self.id = id
+        self.cls = cls
+        self.kind = kind
+        self.name = name
+        self.track = track
+        self.rack = rack
+        self.chain = chain
+        self.position = position
+        self.count = count
+        self.layout = layout
+        self.names = names
+        self.scope = scope
+        self.nested = nested
+        self.locked = locked
+        self.disabled = disabled
+        self.props = props
+        self.sample = sample
+        self.actions = actions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        cls = try c.decode(String.self, forKey: .cls)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? cls
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        track = try c.decodeIfPresent(String.self, forKey: .track) ?? ""
+        rack = try c.decodeIfPresent(String.self, forKey: .rack) ?? ""
+        chain = try c.decodeIfPresent(String.self, forKey: .chain) ?? ""
+        position = try c.decodeIfPresent(Int.self, forKey: .position) ?? -1
+        count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 0
+        layout = try c.decodeIfPresent(String.self, forKey: .layout) ?? ""
+        names = try c.decodeIfPresent([String].self, forKey: .names) ?? []
+        scope = try c.decodeIfPresent(String.self, forKey: .scope) ?? "device"
+        nested = try c.decodeIfPresent(Bool.self, forKey: .nested) ?? false
+        locked = try c.decodeIfPresent(Bool.self, forKey: .locked) ?? false
+        disabled = try c.decodeIfPresent([Int].self, forKey: .disabled) ?? []
+        props = try c.decodeIfPresent([String: Double].self, forKey: .props) ?? [:]
+        sample = try c.decodeIfPresent(String.self, forKey: .sample)
+        actions = try c.decodeIfPresent([String].self, forKey: .actions) ?? []
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, cls, kind, name, track, rack, chain, position, count, layout, names, scope, nested, locked, disabled, props, sample, actions
+    }
+}
+
+/// Values of the parameters the host watches: `[index, norm, text]`.
+public struct SynthValues: Decodable, Equatable {
+    public var id: Int
+    public var values: [Watched]
+
+    public struct Watched: Decodable, Equatable {
+        public var index: Int
+        public var norm: Double
+        public var text: String
+
+        public init(index: Int, norm: Double, text: String) {
+            self.index = index
+            self.norm = norm
+            self.text = text
+        }
+
+        public init(from decoder: Decoder) throws {
+            var c = try decoder.unkeyedContainer()
+            index = try c.decode(Int.self)
+            norm = try c.decode(Double.self)
+            text = try c.decode(String.self)
+        }
+    }
+
+    public init(id: Int, values: [Watched]) {
+        self.id = id
+        self.values = values
+    }
+}
+
+/// Choices of the synth's properties and watched quantized parameters (`p<index>`), from Live.
+public struct SynthOptions: Decodable, Equatable {
+    public var id: Int
+    public var options: [String: [String]]
+
+    public init(id: Int, options: [String: [String]]) {
+        self.id = id
+        self.options = options
+    }
+}
+
+/// Wavetable's modulation matrix: per routed target, its non-zero amounts (−1…1) by source index.
+public struct SynthMatrix: Decodable, Equatable {
+    public var id: Int
+    public var sources: [String]
+    public var rows: [Row]
+
+    public struct Row: Decodable, Equatable {
+        public var target: String
+        public var amounts: [Int: Double]
+
+        public init(target: String, amounts: [Int: Double]) {
+            self.target = target
+            self.amounts = amounts
+        }
+
+        public init(from decoder: Decoder) throws {
+            var c = try decoder.unkeyedContainer()
+            target = try c.decode(String.self)
+            var amounts: [Int: Double] = [:]
+            for pair in try c.decode([[Double]].self) where pair.count == 2 { amounts[Int(pair[0])] = pair[1] }
+            self.amounts = amounts
+        }
+    }
+
+    public init(id: Int, sources: [String], rows: [Row]) {
+        self.id = id
+        self.sources = sources
+        self.rows = rows
+    }
+}
+
+/// One answer to `synth.read`: normalised and raw values of parameters from `start`.
+public struct SynthReadResult: Decodable, Equatable {
+    public var token: Int
+    public var start: Int
+    public var id: Int
+    public var values: [Double]
+    public var raw: [Double]
+    public var quantized: [Int]
+    public var total: Int
+
+    public init(token: Int, start: Int, id: Int, values: [Double], raw: [Double] = [], quantized: [Int] = [], total: Int = 0) {
+        self.token = token
+        self.start = start
+        self.id = id
+        self.values = values
+        self.raw = raw.isEmpty ? values : raw
+        self.quantized = quantized
+        self.total = total
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        token = try c.decode(Int.self, forKey: .token)
+        start = try c.decode(Int.self, forKey: .start)
+        id = try c.decodeIfPresent(Int.self, forKey: .id) ?? 0
+        values = try c.decode([Double].self, forKey: .values)
+        raw = try c.decodeIfPresent([Double].self, forKey: .raw) ?? values
+        quantized = try c.decodeIfPresent([Int].self, forKey: .quantized) ?? []
+        total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
+    }
+
+    private enum CodingKeys: String, CodingKey { case token, start, id, values, raw, quantized, total }
+}
+
+/// Where a `synth.insert` stands: "pending", "done" (with the new device's id) or "failed".
+public struct SynthLoadStatus: Decodable, Equatable {
+    public var token: Int
+    public var status: String
+    public var message: String
+    public var id: Int?
+
+    public init(token: Int, status: String, message: String = "", id: Int? = nil) {
+        self.token = token
+        self.status = status
+        self.message = message
+        self.id = id
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        token = try c.decode(Int.self, forKey: .token)
+        status = try c.decode(String.self, forKey: .status)
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        id = try c.decodeIfPresent(Int.self, forKey: .id)
+    }
+
+    private enum CodingKeys: String, CodingKey { case token, status, message, id }
+}
+
 /// State fields shared by full snapshots and partial revisions.
 public struct LiveState: Decodable {
     public var selected: String?
@@ -226,12 +435,23 @@ public struct LiveState: Decodable {
     public var pigments: PigmentsDevice?
     public var pigmentsRead: PigmentsReadResult?
     public var pigmentsRebuild: PigmentsRebuildStatus?
+    /// Nil when the focus is on no native synth. Each `synth*` field is replaced whole when a delta names it.
+    public var synth: NativeSynthDevice?
+    public var synthValues: SynthValues?
+    public var synthOptions: SynthOptions?
+    public var synthMatrix: SynthMatrix?
+    public var synthRead: SynthReadResult?
+    public var synthLoad: SynthLoadStatus?
+
+    /// The `synth*` keys a message carries.
+    public static let synthKeys: Set<String> = ["synth", "synthValues", "synthOptions", "synthMatrix", "synthRead", "synthLoad"]
 
     mutating func apply(_ patch: Self, drumsChanged: Bool, pageChanged: Bool,
                         padNotesChanged: Bool = false, padChordsChanged: Bool = false, padLabelsChanged: Bool = false,
                         takeChanged: Bool = false,
                         soundChanged: Bool = false, clipViewChanged: Bool = false,
-                        pigmentsChanged: Bool = false, pigmentsReadChanged: Bool = false, pigmentsRebuildChanged: Bool = false) {
+                        pigmentsChanged: Bool = false, pigmentsReadChanged: Bool = false, pigmentsRebuildChanged: Bool = false,
+                        synthChanged: Set<String> = []) {
         if let value = patch.selected { selected = value }
         if let value = patch.playing { playing = value }
         if let value = patch.tempo { tempo = value }
@@ -261,6 +481,12 @@ public struct LiveState: Decodable {
         if pigmentsChanged { pigments = patch.pigments }
         if pigmentsReadChanged { pigmentsRead = patch.pigmentsRead }
         if pigmentsRebuildChanged { pigmentsRebuild = patch.pigmentsRebuild }
+        if synthChanged.contains("synth") { synth = patch.synth }
+        if synthChanged.contains("synthValues") { synthValues = patch.synthValues }
+        if synthChanged.contains("synthOptions") { synthOptions = patch.synthOptions }
+        if synthChanged.contains("synthMatrix") { synthMatrix = patch.synthMatrix }
+        if synthChanged.contains("synthRead") { synthRead = patch.synthRead }
+        if synthChanged.contains("synthLoad") { synthLoad = patch.synthLoad }
         if padNotesChanged { padNotes = patch.padNotes }
         if padChordsChanged { padChords = patch.padChords }
         if padLabelsChanged { padLabels = patch.padLabels }
@@ -279,11 +505,13 @@ struct WireMessage: Decodable {
     let fields: LiveState?
     let drumsChanged, pageChanged, padNotesChanged, padChordsChanged, padLabelsChanged, takeChanged, clipViewChanged, soundChanged: Bool
     let pigmentsChanged, pigmentsReadChanged, pigmentsRebuildChanged: Bool
+    let synthChanged: Set<String>
 
     private enum Keys: String, CodingKey {
         case v, kind, session, nonce, proof, start, ns, arrivedNs, applyNs, finishNs
         case generation, revision, base, id, depth, ok, retry, message, levels, drums, page, changes, padNotes, padChords, padLabels, take, sound, clipView
         case pigments, pigmentsRead, pigmentsRebuild
+        case synth, synthValues, synthOptions, synthMatrix, synthRead, synthLoad
     }
 
     init(from decoder: Decoder) throws {
@@ -320,6 +548,7 @@ struct WireMessage: Decodable {
             pigmentsChanged = true
             pigmentsReadChanged = true
             pigmentsRebuildChanged = true
+            synthChanged = LiveState.synthKeys
         } else if kind == "delta", c.contains(.changes), !(try c.decodeNil(forKey: .changes)) {
             let patch = try c.superDecoder(forKey: .changes)
             fields = try LiveState(from: patch)
@@ -335,6 +564,7 @@ struct WireMessage: Decodable {
             pigmentsChanged = keys.contains(.pigments)
             pigmentsReadChanged = keys.contains(.pigmentsRead)
             pigmentsRebuildChanged = keys.contains(.pigmentsRebuild)
+            synthChanged = Set(keys.allKeys.map(\.stringValue)).intersection(LiveState.synthKeys)
         } else {
             fields = nil
             drumsChanged = false
@@ -348,6 +578,7 @@ struct WireMessage: Decodable {
             pigmentsChanged = false
             pigmentsReadChanged = false
             pigmentsRebuildChanged = false
+            synthChanged = []
         }
     }
 }

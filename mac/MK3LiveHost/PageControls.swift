@@ -151,14 +151,14 @@ final class PageControls: NSObject {
 
     private func updatePadRouting() {
         let drumModifierPad = (page?.mode == "Drum" || host.activePadMode == "Drum") && (muteHeld || soloHeld || selectHeld || eraseHeld)
-        host.input.setControlPage(pendingMode != nil || !controlPads.isEmpty || page?.mode == "Step" || page?.mode == "Session" || drumModifierPad || host.noteRepeater.isEnabled || host.pigmentsEditor.modAssignActive)
+        host.input.setControlPage(pendingMode != nil || !controlPads.isEmpty || page?.mode == "Step" || page?.mode == "Session" || drumModifierPad || host.noteRepeater.isEnabled || host.activeEditor?.modAssignActive == true)
     }
 
     /// Pads held as mod sources while SAMPLING is held in the Pigments editor.
     private var modPads = Set<Int>()
 
-    /// The Device page is showing the Pigments editor.
-    var editorOn: Bool { page?.mode == "Device" && pendingMode == nil && host.pigmentsEditor.isActive }
+    /// The Device page is showing a sound editor (Pigments or a native synth), or the New synth menu is open.
+    var editorOn: Bool { host.nativeEditor.launcherOpen || (page?.mode == "Device" && pendingMode == nil && host.activeEditor != nil) }
 
     private var lastHeartbeat = 0.0
     private var lastStrumPitch: UInt8?
@@ -258,6 +258,13 @@ final class PageControls: NSObject {
     }
 
     @objc func choose() { select(modes.indices.contains(chooser.selectedSegment) ? modes[chooser.selectedSegment] : "Drum") }
+
+    /// Switch screens from the host (the New synth menu goes to Device once it asked Live for a synth).
+    func showPage(_ mode: String) {
+        guard page?.mode != mode else { return }
+        masterMode = .nav
+        select(mode)
+    }
 
     func select(_ mode: String) {
         guard host.session != nil, modes.contains(mode) else { reset(); return }
@@ -442,8 +449,8 @@ final class PageControls: NSObject {
         if button == .select { selectHeld = down; return false }
         if button == .erase { eraseHeld = down; return false }
 
-        // Pigments editor: sections, sub-pages, Structure/Apply, mod assign, snapshots, Save.
-        if let handled = pigmentsEditorButton(button, down: down) {
+        // Sound editors: sections, sub-pages, Structure, mod assign, snapshots, Save; SHIFT + PLUG-IN: New synth menu.
+        if let handled = soundEditorButton(button, down: down) {
             host.updateLiveFaces()
             host.updateLEDs()
             return handled
@@ -567,7 +574,7 @@ final class PageControls: NSObject {
             }
             host.updateLiveFaces(continuous: true)
             guard let page else { return false }
-            if down && pendingMode == nil && editorOn && host.pigmentsEditor.knobTouched(i, erase: eraseHeld) == .handled {
+            if down && pendingMode == nil && editorOn && host.activeEditor?.knobTouched(i, erase: eraseHeld) == .handled {
                 host.updateLiveFaces(continuous: true)
                 return true
             }
@@ -645,11 +652,24 @@ final class PageControls: NSObject {
         return true
     }
 
-    /// What each button does while the Device page is the Pigments editor. Nil leaves the button to the normal handling.
-    private func pigmentsEditorButton(_ button: MK3Button, down: Bool) -> Bool? {
-        let editor = host.pigmentsEditor
-        if button == .sampling && !down { editor.setModAssign(false) }
-        guard editorOn else { return nil }
+    /// What each button does while the Device page is a sound editor (or the New synth menu is open). Nil leaves the
+    /// button to the normal handling.
+    private func soundEditorButton(_ button: MK3Button, down: Bool) -> Bool? {
+        if button == .sampling && !down {
+            host.pigmentsEditor.setModAssign(false)
+            host.nativeEditor.setModAssign(false)
+        }
+        // SHIFT + PLUG-IN opens (or closes) the New synth menu from any page.
+        if button == .plugin && host.shiftHeld && !eraseHeld {
+            if down {
+                if host.nativeEditor.launcherOpen { host.nativeEditor.closeMenu() } else {
+                    host.activeEditor?.closeMenu()
+                    host.nativeEditor.openLauncher()
+                }
+            }
+            return true
+        }
+        guard editorOn, let editor = host.activeEditor else { return nil }
         if button == .sampling {
             editor.setModAssign(down)
             return true
@@ -850,7 +870,7 @@ final class PageControls: NSObject {
         let hardwareNoteOff = hardware && (flags == 0x2 || flags == 0x3)
 
         // SAMPLING held in the Pigments editor: the pads are mod sources and play nothing.
-        if (host.pigmentsEditor.modAssignActive && (controlPads.contains(index) || !bank.isDown(index))) || modPads.contains(index) {
+        if (host.activeEditor?.modAssignActive == true && (controlPads.contains(index) || !bank.isDown(index))) || modPads.contains(index) {
             if controlPads.contains(index) {
                 if hardwareNoteOff || pressure <= releaseLimit {
                     handleControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
@@ -873,7 +893,7 @@ final class PageControls: NSObject {
                 controlPads.insert(index)
                 modPads.insert(index)
                 controlPadPeaks[index] = pressure
-                host.pigmentsEditor.modPad(printed: PadBank.printedIndex(index), erase: eraseHeld, page: host.shiftHeld ? 1 : 0)
+                host.activeEditor?.modPad(printed: PadBank.printedIndex(index), erase: eraseHeld, page: host.shiftHeld ? 1 : 0)
                 host.schedulePadFeedback()
             }
             return true
@@ -1002,6 +1022,7 @@ final class PageControls: NSObject {
         controlPads.removeAll()
         modPads.removeAll()
         host.pigmentsEditor.setModAssign(false)
+        host.nativeEditor.setModAssign(false)
         selectHeld = false
         recordHeld = false
         eraseHeld = false
@@ -1016,8 +1037,8 @@ final class PageControls: NSObject {
             host.bridge?.command("loop.move", session: host.session, fields: ["delta": step, "fine": host.shiftHeld])
             return
         }
-        if editorOn && host.pigmentsEditor.menuOpen {
-            host.pigmentsEditor.menuMove(step)
+        if editorOn, let editor = host.activeEditor, editor.menuOpen {
+            editor.menuMove(step)
             host.updateLiveFaces()
             return
         }
@@ -1160,7 +1181,7 @@ final class PageControls: NSObject {
             turnLoopBrace(index, delta: delta, span: span)
             return true
         }
-        if editorOn, host.pigmentsEditor.knobTurned(index, delta: delta, span: span, fine: host.shiftHeld) {
+        if editorOn, host.activeEditor?.knobTurned(index, delta: delta, span: span, fine: host.shiftHeld) == true {
             host.updateLiveFaces(continuous: true)
             return true
         }

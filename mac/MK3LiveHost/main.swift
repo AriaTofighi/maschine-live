@@ -104,6 +104,16 @@ final class Host: NSObject, NSApplicationDelegate {
     var arranger = false
     /// The Pigments sound-design editor behind the Device page and the Sound Knobs. Macro names come from its state by id.
     let pigmentsEditor = PigmentsEditor()
+    /// The same editor for Live's own synths (Wavetable, Drift, …) and the New synth menu (SHIFT + PLUG-IN).
+    let nativeEditor = NativeSynthEditor()
+    /// The Device page's sound editor, while one is active; the New synth menu takes over every page while it's open.
+    var activeEditor: SoundEditor? {
+        if nativeEditor.launcherOpen { return nativeEditor }
+        guard controls.page?.mode == "Device" else { return nil }
+        if pigmentsEditor.isActive { return pigmentsEditor }
+        if nativeEditor.isActive { return nativeEditor }
+        return nil
+    }
     private var pigmentsLoadToken = 0
     private var lastLoadNoticeID = 0
     var canMakePlayable = false
@@ -176,6 +186,13 @@ final class Host: NSObject, NSApplicationDelegate {
 
     /// Live hasn't indexed a freshly exported preset yet: try again for about three seconds.
     func handleResult(_ result: CommandResult) {
+        if result.action.hasPrefix("synth.") {
+            nativeEditor.commandResult(result)
+            if !result.ok, let message = result.message, !message.isEmpty { showToast(message) }
+            updateLiveFaces()
+            updateLEDs()
+            return
+        }
         if result.action.hasPrefix("pigments.") {
             pigmentsEditor.commandResult(result)
             if !result.ok, let message = result.message, !message.isEmpty { showToast(message) }
@@ -324,6 +341,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.decoupledPadLabels = nil
                 self.device.setPadLabels([])
                 self.pigmentsEditor.reset()
+                self.nativeEditor.reset()
                 self.pigmentsLoadToken += 1
                 self.toastTimer?.invalidate()
                 self.toastTimer = nil
@@ -381,6 +399,25 @@ final class Host: NSObject, NSApplicationDelegate {
             self?.askPatchName(suggested: suggested, answer: answer) ?? answer(nil)
         }
         pigments.onStateIndexReady = { [weak self] in self?.pigmentsEditor.stateIndexBecameReady() }
+        nativeEditor.send = { [weak self] action, fields in
+            guard let self else { return }
+            self.bridge?.command(action, session: self.session, fields: fields)
+        }
+        nativeEditor.askName = { [weak self] suggested, answer in
+            self?.askPatchName(suggested: suggested, title: "Save synth patch",
+                               detail: "Saved to MK3Live › Native in Application Support. SHIFT + PLUG-IN loads it. "
+                                   + "A patch with the same name is replaced.", answer: answer) ?? answer(nil)
+        }
+        nativeEditor.onChange = { [weak self] in
+            self?.updateLiveFaces()
+            self?.updateLEDs()
+        }
+        nativeEditor.showDevicePage = { [weak self] in self?.controls.showPage("Device") }
+        nativeEditor.openBrowser = { [weak self] kind in
+            guard let self else { return }
+            self.controls.showPage("Browser")
+            self.showToast("Pick a \(kind) preset in the Browser")
+        }
         if pigments.isAvailable { pigments.prewarmIndex() }
         pigmentsEditor.onChange = { [weak self] in
             self?.updateLiveFaces()
@@ -550,13 +587,13 @@ final class Host: NSObject, NSApplicationDelegate {
     /// other control while SHIFT is down means a SHIFT combination, so the legend gets out of the way.
     private func shiftChanged() {
         device.setShiftHighlight(shiftHeld)
-        if pigmentsEditor.modAssignActive { updateLiveFaces(); updateLEDs() }
+        if activeEditor?.modAssignActive == true { updateLiveFaces(); updateLEDs() }
         shiftLegendTimer?.invalidate()
         shiftLegendTimer = nil
         if shiftHeld {
             shiftUsed = false
             let timer = Timer(timeInterval: 0.25, repeats: false) { [weak self] _ in
-                guard let self, self.shiftHeld, !self.shiftUsed, !self.pigmentsEditor.modAssignActive else { return }
+                guard let self, self.shiftHeld, !self.shiftUsed, self.activeEditor?.modAssignActive != true else { return }
                 self.controls.legend = ButtonGuide.legend(page: self.guidePage, arranger: self.arranger)
                 self.updateLiveFaces()
             }
@@ -733,9 +770,12 @@ final class Host: NSObject, NSApplicationDelegate {
             lastLoadNoticeID = notice.id
             if controls.pigmentsBrowserActive { pigments.status = notice.text }
             pigmentsEditor.loadNotice(notice.text)
+            nativeEditor.loadNotice(notice.text)
             showToast(notice.text)
         }
         pigmentsEditor.receive(device: state.pigments, read: state.pigmentsRead, rebuild: state.pigmentsRebuild)
+        nativeEditor.receive(device: state.synth, values: state.synthValues, options: state.synthOptions,
+                             matrix: state.synthMatrix, read: state.synthRead, load: state.synthLoad)
         controls.receiveSound(state.sound)
         decoupledPadNotes = state.padNotes
         decoupledPadChords = state.padChords
@@ -743,6 +783,7 @@ final class Host: NSObject, NSApplicationDelegate {
         nextLayout = state.drums
         if let page = state.page, controls.page != page || controls.waitingForMode { controls.receive(page) }
         pigmentsEditor.receive(page: controls.page)
+        nativeEditor.receive(page: controls.page)
         applyLayout()
         updateDesktopControls()
         updateLiveFaces()
@@ -854,7 +895,7 @@ final class Host: NSObject, NSApplicationDelegate {
         ]
         if !continuous {
             let soft = mode == "Drum" ? drumLabels
-                : mode == "Device" && pigmentsEditor.isActive ? pigmentsEditor.buttonLabels() : controls.page?.softLabels ?? []
+                : activeEditor.map { $0.buttonLabels() } ?? controls.page?.softLabels ?? []
             if let pads = controls.page?.pads, pads.count == 16 {
                 device.setPadLabels(pads)
             } else if ["Keys", "Chords"].contains(activePadMode), let labels = decoupledPadLabels, labels.count == 16 {
@@ -910,11 +951,15 @@ final class Host: NSObject, NSApplicationDelegate {
                 var page = pigmentsLabels(page)
                 page.arrangementColumn = page.arrange?.column(at: DispatchTime.now().uptimeNanoseconds, offset: controls.clockOffset)
                 liveFaces = [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)]
-                if page.mode == "Device", pigmentsEditor.isActive {
-                    let view = pigmentsEditor.view(rows: page.rows ?? [], touched: controls.touched, shift: shiftHeld)
+                if page.mode == "Device", let editor = activeEditor {
+                    let view = editor.view(rows: page.rows ?? [], touched: controls.touched, shift: shiftHeld)
                     liveFaces = [.pigmentsEditor(view, panel: 0, status: status), .pigmentsEditor(view, panel: 1, status: status)]
                 }
             }
+        }
+        if nativeEditor.launcherOpen {
+            let view = nativeEditor.view(rows: [], touched: controls.touched, shift: shiftHeld)
+            liveFaces = [.pigmentsEditor(view, panel: 0, status: status), .pigmentsEditor(view, panel: 1, status: status)]
         }
         let showClip = mode == "Drum" ? showClipOnDrum && status.drumClipAvailable :
             ["Keys", "Chords"].contains(mode) || mode == "Arrange" && controls.page?.arrange?.wide == false
@@ -1180,7 +1225,7 @@ final class Host: NSObject, NSApplicationDelegate {
     /// The page name the button guide uses: "Pigments" while the editor replaces the Device page.
     var guidePage: String {
         let mode = controls.page?.mode ?? "Drum"
-        return mode == "Device" && pigmentsEditor.isActive ? "Pigments" : mode
+        return activeEditor.map { mode == "Device" ? ($0 === pigmentsEditor ? "Pigments" : "Synth") : mode } ?? mode
     }
 
     /// On a Pigments device, show the preset's macro names (from its state, by id) instead of "Macro 1–4".
@@ -1192,7 +1237,9 @@ final class Host: NSObject, NSApplicationDelegate {
 
     /// The Pigments Save naming sheet: the suggestion selected, Return saves, Escape cancels. Non-blocking, so the
     /// hardware keeps running while it is up.
-    func askPatchName(suggested: String, answer: @escaping (String?) -> Void) {
+    func askPatchName(suggested: String, title: String = "Save Pigments patch",
+                      detail: String = "Saved to MK3Live Pigments › User in your User Library. A patch with the same name is replaced.",
+                      answer: @escaping (String?) -> Void) {
         // One sheet at a time: a second SHIFT + FILE while it is up just brings it forward.
         if let sheet = window.attachedSheet {
             NSApp.activate(ignoringOtherApps: true)
@@ -1200,8 +1247,8 @@ final class Host: NSObject, NSApplicationDelegate {
             return
         }
         let alert = NSAlert()
-        alert.messageText = "Save Pigments patch"
-        alert.informativeText = "Saved to MK3Live Pigments › User in your User Library. A patch with the same name is replaced."
+        alert.messageText = title
+        alert.informativeText = detail
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         let field = NSTextField(string: suggested)
@@ -1310,10 +1357,10 @@ final class Host: NSObject, NSApplicationDelegate {
                                                       "playing": .green, "record": .red, "queued": .warmYellow]
         let activeBank = currentBank ?? bank
         let held = activeBank.held.union(peaking ?? peakingPads).union(controls.controlPads)
-        let modAssign = pigmentsEditor.modAssignActive
+        let modEditor = activeEditor.flatMap { $0.modAssignActive ? $0 : nil }
         for i in 0..<16 {
-            if modAssign {
-                let (color, level) = pigmentsEditor.padLight(printed: PadBank.printedIndex(i), page: shiftHeld ? 1 : 0)
+            if let modEditor {
+                let (color, level) = modEditor.padLight(printed: PadBank.printedIndex(i), page: shiftHeld ? 1 : 0)
                 lights.setPad(i, color: controls.controlPads.contains(i) ? .white : color,
                               brightness: controls.controlPads.contains(i) ? .flash : level)
             } else if shiftHeld, let shortcut = PadShortcut.forHIDPad(i) {
@@ -1362,9 +1409,9 @@ final class Host: NSObject, NSApplicationDelegate {
             lights.setWhiteButton(.macroSet, brightness: 14)
             lights.setWhiteButton(.variation, brightness: 14)
             // Pigments editor: SAMPLING holds mod assign, SHIFT + FILE saves.
-            let editing = pigmentsEditor.isActive
+            let editing = activeEditor?.isActive == true
             lights.setIndexedButton(.sampling, color: editing ? .white : .off,
-                                    brightness: pigmentsEditor.modAssignActive ? .bright : .dim)
+                                    brightness: activeEditor?.modAssignActive == true ? .bright : .dim)
             lights.setWhiteButton(.fileSave, brightness: editing ? (shiftHeld ? 40 : 14) : 0)
             // Group A–H RGB LEDs lit with each Ableton track's color!
             let groups: [MK3Button] = [.g1, .g2, .g3, .g4, .g5, .g6, .g7, .g8]
@@ -1424,10 +1471,11 @@ final class Host: NSObject, NSApplicationDelegate {
                 case "Mixer", "Channel", "Arrange":
                     enabled = page?.softLabels?.indices.contains(i) == true && page?.softLabels?[i].isEmpty == false
                     highlighted = page?.softActive?.contains(i) == true
-                case "Device" where pigmentsEditor.isActive:
-                    let soft = pigmentsEditor.softLights()
+                case "Device" where activeEditor != nil:
+                    let editor = activeEditor!
+                    let soft = editor.softLights()
                     enabled = soft.enabled.contains(i)
-                    highlighted = i == 7 ? pigmentsEditor.d8Highlighted : soft.active == i
+                    highlighted = i == 7 ? editor.d8Highlighted : soft.active == i
                 case "Device":
                     enabled = page?.softKeys?.contains(i) == true
                     highlighted = (page?.activeBank ?? -1) % 8 == i && enabled

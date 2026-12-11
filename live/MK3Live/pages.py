@@ -6,6 +6,7 @@ from .arrange_page import ArrangePage
 from .step import Steps
 from .browser import Places
 from .pigments import PigmentsControl, same
+from .native_synths import SynthControl
 from .session_pages import Chords, KeyState, Keys, Launcher
 from .sound import Sound
 
@@ -70,6 +71,8 @@ class Pages:
         self.sound = Sound()
         self.pigments = PigmentsControl()
         self.sound.pigments = self.pigments
+        self.synth = SynthControl()
+        self.sound.synth = self.synth
         self.places.swapper = self
         self.last_param = None  # (param, monotonic time) of the last Device/Mixer/Channel knob used
         self.arranger = False
@@ -223,9 +226,12 @@ class Pages:
         self.device_bank = 0
         self.sound.reset()
         self.pigments.after_swap()
+        self.synth.after_swap()
 
     def device_bank_list(self, device):
         bound = self.pigments.banks_for(device, "device")
+        if bound is None:
+            bound = self.synth.banks_for(device, "device")
         if bound is not None:
             return bound
         # Resolving banks walks every plug-in parameter, and a snapshot asks several times.

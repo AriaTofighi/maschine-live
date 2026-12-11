@@ -113,6 +113,8 @@ public struct PigmentsEditorView: Equatable {
     public var modTarget: String?
     public var chips: [Chip]
     public var modPage: Int
+    /// How many pages of sources SHIFT flips between (Pigments has two, Live's synths one).
+    public var modPages = 2
     public var modRoutes: String
     public var blend: Blend?
     public var tiles: [Tile]

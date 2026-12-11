@@ -204,7 +204,7 @@ final class QuickFixTests: XCTestCase {
             let active: [Int] = [2, 6] + (wide ? [4] : []) + (dense ? [5] : [])
             state.page = try decode(ControlPage.self, [
                 "mode": "Arrange", "generation": generation, "arrange": arrangement,
-                "softLabels": ["1 bar", "2 bars", "4 bars", "8 bars", wide ? "Split" : "Wide",
+                "softLabels": ["Fit Loop", "◀ Cue", "Cue ▶", "Set Cue", wide ? "Split" : "Wide",
                                dense ? "6 Trk" : "4 Trk", "Loop", "Playhead"],
                 "softActive": active
             ])
@@ -319,13 +319,13 @@ final class QuickFixTests: XCTestCase {
         XCTAssertEqual(host.looper.endBar, 6)
         _ = host.controls.button(.pattern, down: true)
         let menu = host.controls.buttonMenu(looper: host.looper, arranger: true, looping: true)
-        XCTAssertEqual(menu?.labels, ["1 bar", "2 bars", "4 bars", "8 bars", "To bar 1", "Loop", "Layer", "At playhead"])
-        XCTAssertEqual(menu?.active, Set([2, 5, 6]))
+        XCTAssertEqual(menu?.labels, ["1 bar", "2 bars", "4 bars", "8 bars", "To bar 1", "Punch", "Layer", "At playhead"])
+        XCTAssertEqual(menu?.active, Set([2, 6]))
         let frame = host.ledFrame()
         let led: (MK3Button) -> UInt8 = { frame.buttons[$0.whiteLEDAddr! - 1] }
         XCTAssertEqual(led(.d3), 63)
         XCTAssertEqual(led(.d5), 28)
-        XCTAssertEqual(led(.d6), 63)
+        XCTAssertEqual(led(.d6), 28)
         XCTAssertEqual(led(.d7), 63)
         XCTAssertEqual(led(.d8), 28)
     }
@@ -340,11 +340,16 @@ final class QuickFixTests: XCTestCase {
         var now: UInt64 = 1_000_000_000
         host.controls.clock = { now }
 
-        // Quick tap of PATTERN in Arrangement View must NOT send clip.create or loop.shift.
+        // Quick tap of PATTERN in Arrangement View creates a clip and never sends loop.shift; long hold sends nothing.
         _ = host.controls.button(.pattern, down: true)
         now += 50_000_000
         _ = host.controls.button(.pattern, down: false)
         XCTAssertFalse(host.controls.patternHeld)
+        XCTAssertEqual(sent, ["clip.create"])
+        sent.removeAll()
+        _ = host.controls.button(.pattern, down: true)
+        now += PageControls.menuTapThresholdNS + 50_000_000
+        _ = host.controls.button(.pattern, down: false)
         XCTAssertEqual(sent, [])
 
         // Quick tap of PATTERN in Session View DOES send clip.create; long hold does NOT.
@@ -376,5 +381,74 @@ final class QuickFixTests: XCTestCase {
                                         retry: false, fields: ["attempt": 2]))
         XCTAssertEqual(host.toast, "Loaded Pad → Track B")
         XCTAssertEqual(host.pigments.status, "Loaded Pad → Track B")
+    }
+
+    func testArrangementChordsAndSplitPatternHUD() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "s1"
+        var sent = [(String, [String: Any])]()
+        host.controls.onCommand = { action, fields in sent.append((action, fields)) }
+
+        // DUPLICATE + GROUP C duplicates track 2; tapping DUPLICATE duplicates the clip.
+        _ = host.controls.button(.duplicate, down: true)
+        _ = host.controls.button(.g3, down: true)
+        _ = host.controls.button(.g3, down: false)
+        _ = host.controls.button(.duplicate, down: false)
+        _ = host.controls.button(.duplicate, down: true)
+        _ = host.controls.button(.duplicate, down: false)
+        XCTAssertEqual(sent.map(\.0), ["track.duplicate", "clip.duplicate"])
+        XCTAssertEqual(sent[0].1["index"] as? Int, 2)
+
+        // SHIFT + SCENE stamps scene to Arrangement; ERASE + REC retries while recording in Arrangement.
+        sent.removeAll()
+        host.arranger = true
+        host.sessionRecordOn = true
+        host.livePlaying = true
+        host.shiftHeld = true
+        _ = host.controls.button(.scene, down: true)
+        _ = host.controls.button(.scene, down: false)
+        host.shiftHeld = false
+        _ = host.controls.button(.erase, down: true)
+        _ = host.controls.button(.rec, down: true)
+        _ = host.controls.button(.rec, down: false)
+        _ = host.controls.button(.erase, down: false)
+        XCTAssertEqual(sent.map(\.0), ["arrange.stamp_scene", "transport.retry_take"])
+
+        // Hold PATTERN on Arrange keeps live timeline on Panel 0 and renders PatternHUD on Panel 1;
+        // on Keys it renders PatternHUD on both panels.
+        let arrangeState = try decode(LiveState.self, [
+            "selected": "Keys", "tempo": 120, "playing": true, "arranger": true, "padMode": "Keys",
+            "looper": ["bars": 4, "overdub": false, "grid": 2, "triplet": false, "strength": 100,
+                       "gridLabel": "1/16", "recordQuantize": false, "loopStart": 4, "loopLength": 16,
+                       "bar": 4, "playhead": 9.0, "punchIn": true, "punchOut": true],
+            "page": ["mode": "Arrange", "generation": 1, "arrange": [
+                "viewStart": 0, "viewBars": 8, "bar": 4, "trackOffset": 0, "totalTracks": 1,
+                "dense": false, "wide": false, "loopOn": true, "loopStart": 4, "loopLength": 16,
+                "playing": true, "recording": false, "beat": 9, "anchorNs": 1, "tempo": 120, "tracks": []
+            ]]
+        ])
+        host.receiveSnapshot("s1", state: arrangeState)
+        _ = host.controls.button(.pattern, down: true)
+        guard case let .controls(leftArrange, 0, _) = host.liveFaces[0],
+              case let .patternHUD(hudRight, 1, _) = host.liveFaces[1] else {
+            return XCTFail("Arrange + Hold PATTERN should keep timeline on left and show HUD on right")
+        }
+        XCTAssertEqual(leftArrange.mode, "Arrange")
+        XCTAssertEqual(hudRight.playheadLabel, "3.2")
+        XCTAssertFalse(hudRight.overdub)
+        XCTAssertTrue(hudRight.punchIn)
+
+        _ = host.controls.button(.pattern, down: false)
+        let keysState = try decode(LiveState.self, [
+            "selected": "Keys", "tempo": 120, "playing": false, "arranger": true, "padMode": "Keys",
+            "page": ["mode": "Keys", "generation": 2]
+        ])
+        host.receiveSnapshot("s1", state: keysState)
+        _ = host.controls.button(.pattern, down: true)
+        guard case .patternHUD(_, 0, _) = host.liveFaces[0],
+              case .patternHUD(_, 1, _) = host.liveFaces[1] else {
+            return XCTFail("Keys + Hold PATTERN should show PatternHUD on both panels")
+        }
     }
 }

@@ -41,7 +41,7 @@ final class ButtonGuideTests: XCTestCase {
 
     func testArrangementLegendTalksAboutTheLoopBrace() {
         let pattern = ButtonGuide.legend(page: "Drum", arranger: true).first { $0.button == "PATTERN" }
-        XCTAssertEqual(pattern?.action, "Hold: loop brace, Knobs 1–4, ◀ ▶ sections")
+        XCTAssertEqual(pattern?.action, "Tap: new clip · Hold: loop, punch, layer, Knobs 1–4, ◀ ▶ sections, Push fit")
         let session = ButtonGuide.legend(page: "Drum").first { $0.button == "PATTERN" }
         XCTAssertEqual(session?.action, "Tap: new clip · Hold: record length")
     }
@@ -49,7 +49,7 @@ final class ButtonGuideTests: XCTestCase {
     func testTooltipsFollowThePage() {
         XCTAssertEqual(ButtonGuide.tooltip(for: .button(.arrowLeft), page: "Keys")?.hasPrefix("Octave"), true)
         XCTAssertEqual(ButtonGuide.tooltip(for: .button(.arrowLeft), page: "Mixer")?.hasPrefix("Previous or next 8"), true)
-        XCTAssertEqual(ButtonGuide.tooltip(for: .button(.pattern), page: "Drum", arranger: true)?.hasPrefix("Hold: loop brace"), true)
+        XCTAssertEqual(ButtonGuide.tooltip(for: .button(.pattern), page: "Drum", arranger: true)?.hasPrefix("Tap: new clip · Hold: loop"), true)
         XCTAssertEqual(ButtonGuide.tooltip(for: .button(.pattern), page: "Session", arranger: true)?.hasPrefix("Tap: new clip"), true)
         XCTAssertNil(ButtonGuide.tooltip(for: .button(.d1), page: "Drum"))
         XCTAssertNil(ButtonGuide.tooltip(for: .button(.navPush), page: "Drum"))

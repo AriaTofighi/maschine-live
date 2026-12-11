@@ -41,7 +41,7 @@ class Steps:
         if arranger:
             from . import arrangement
             eligible = (getattr(track, "has_midi_input", False) and not track.is_frozen
-                        and hasattr(track, "create_midi_clip") and not song.is_playing)
+                        and hasattr(track, "create_midi_clip"))
             clip = arrangement.edit_clip(song, getattr(pages, "route_track", None))
             if clip is not None and not getattr(clip, "is_midi_clip", False):
                 clip = None
@@ -99,7 +99,8 @@ class Steps:
         if not clip:
             if arranger and eligible:
                 from .looping import bar_length
-                bar = int(song.current_song_time // bar_length(song)) + 1
+                anchor_beat = float(song.loop_start) if (getattr(song, "loop", False) and getattr(song, "is_playing", False)) else float(song.current_song_time)
+                bar = int(anchor_beat // bar_length(song)) + 1
                 track = song.view.selected_track
                 state.update(softKeys=[0, 1, 2], softLabels=["1 bar", "2 bars", "4 bars"] + [""] * 5,
                              title=str(track.name), subtitle="Choose a clip length",
@@ -183,7 +184,8 @@ class Steps:
                 return False
             track = song.view.selected_track
             bar = bar_length(song)
-            start = max(0, song.current_song_time // bar * bar)
+            anchor_beat = float(song.loop_start) if (getattr(song, "loop", False) and getattr(song, "is_playing", False)) else float(song.current_song_time)
+            start = max(0, anchor_beat // bar * bar)
             length = (1, 2, 4)[index] * bar
             from . import arrangement
             if any(arrangement.overlaps(c, start, start + length) for c in track.arrangement_clips):
@@ -191,7 +193,8 @@ class Steps:
                 return False
             with undo_step(song):
                 created = track.create_midi_clip(start, length)
-            song.current_song_time = start
+            if not getattr(song, "is_playing", False):
+                song.current_song_time = start
             if created is None:
                 created = next((c for c in track.arrangement_clips if abs(float(c.start_time) - start) < arrangement.EPSILON), None)
             if created is not None:

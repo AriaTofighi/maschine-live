@@ -661,7 +661,10 @@ class Places:
         container = self.can_open(item)
         path = self.local_file(item) if item and not item.is_folder else None
         sample = path and path.suffix.lower() in (".wav", ".wave", ".aiff", ".aif")
-        audio_target = bool(sample and slot is not None and track.has_audio_input and slot in track.clip_slots and
+        arranger = bool(getattr(pages, "arranger", False))
+        audio_arrange_target = bool(sample and arranger and getattr(track, "has_audio_input", False) and
+                                    not track.is_frozen and callable(getattr(track, "create_audio_clip", None)))
+        audio_target = bool(sample and not arranger and slot is not None and track.has_audio_input and slot in track.clip_slots and
                             not slot.has_clip and not track.is_frozen)
         browser = self.provider()
         loadable = bool(item and not item.is_folder and getattr(item, "is_loadable", False) and not sample)
@@ -670,7 +673,10 @@ class Places:
         midi_only = self._is_midi_only_category(browser)
         midi_blocked = midi_only and not getattr(track, "has_midi_input", False)
         preset_target = bool(loadable and not track.is_frozen and not hotswap_blocked and not midi_blocked)
-        self.target = "audio" if audio_target else "preset" if preset_target else None
+        self.target = ("audio_arrange" if audio_arrange_target
+                       else "audio" if audio_target
+                       else "preset" if preset_target
+                       else None)
         pages.bind(("Browser", str(item.uri) if item else "", track, slot, device, self.target))
         if audition and self.due is not None and time.monotonic() >= self.due:
             self.due = None
@@ -685,7 +691,12 @@ class Places:
         bank = self.index // 8 * 8
         rows = [dict(label=str(e.name)[:40], value="Folder" if self.can_open(e) else "", selected=i+bank == self.index)
                 for i,e in enumerate(self.entries[bank:bank+8])]
-        if audio_target:
+        if audio_arrange_target:
+            from .looping import bar_length
+            bar = bar_length(song)
+            pos = float(song.loop_start) if getattr(song, "loop", False) else max(0.0, (float(getattr(song, "current_song_time", 0.0) or 0.0) // bar) * bar)
+            load = "Loads onto %s at bar %d" % (str(track.name)[:24], int(pos // bar) + 1)
+        elif audio_target:
             number = list(track.clip_slots).index(slot) + 1
             load = "Loads into an empty audio slot on %s, scene %d" % (str(track.name)[:24], number)
         elif preset_target:
@@ -744,6 +755,29 @@ class Places:
         elif (action == "page.soft" and i == 7 or action == "page.push") and item and self.target:
             self.stop()
             slot = song.view.highlighted_clip_slot
+            if self.target == "audio_arrange":
+                path = self.local_file(item)
+                if not path or not path.is_file():
+                    self.status = "Sample unavailable"
+                    return False
+                from . import arrangement
+                from .looping import bar_length
+                bar = bar_length(song)
+                pos = float(song.loop_start) if getattr(song, "loop", False) else max(0.0, (float(getattr(song, "current_song_time", 0.0) or 0.0) // bar) * bar)
+                track = song.view.selected_track
+                end_undo = arrangement._undo_step(song)
+                try:
+                    created = track.create_audio_clip(str(path), pos)
+                finally:
+                    if end_undo is not None:
+                        end_undo()
+                if created is not None:
+                    try:
+                        song.view.detail_clip = created
+                    except (AttributeError, RuntimeError, TypeError):
+                        pass
+                self.status = "Loaded %s at bar %d" % (str(item.name)[:24], int(pos // bar) + 1)
+                return True
             if self.target == "audio":
                 path = self.local_file(item)
                 if not path.is_file():

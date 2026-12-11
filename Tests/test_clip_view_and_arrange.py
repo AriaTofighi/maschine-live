@@ -250,9 +250,21 @@ class ArrangePageTests(unittest.TestCase):
                 self.assertEqual(self.snapshot()["viewStart"], 0.)
 
     def test_loop_actions_zoom_scroll_and_stale_command(self):
-        for index, bars in enumerate((1, 2, 4, 8)):
-            self.assertTrue(self.command("page.soft", index=index))
-            self.assertEqual(self.song.loop_length, 4. * bars)
+        self.song.cue_points = [Obj(time=0., name="Intro"), Obj(time=16., name="Chorus")]
+        c = Clip(name="Hook", start=4., end=12.)
+        c.is_arrangement_clip = True
+        self.tracks[0].arrangement_clips = [c]
+        self.song.view.detail_clip = c
+        self.assertTrue(self.command("page.soft", index=0))  # Fit Loop
+        self.assertEqual((self.song.loop, self.song.loop_start, self.song.loop_length), (True, 4., 8.))
+        self.assertTrue(self.command("page.soft", index=2))  # Next Cue
+        self.assertEqual(self.song.current_song_time, 16.)
+        self.assertTrue(self.command("page.soft", index=1))  # Prev Cue
+        self.assertEqual(self.song.current_song_time, 0.)
+        self.song.back_to_arranger = True
+        self.assertEqual(self.page.snapshot(self.pages, self.song)["softLabels"][7], "Back to Arr")
+        self.assertTrue(self.command("page.soft", index=7))
+        self.assertFalse(self.song.back_to_arranger)
         self.command("page.soft", index=6)
         self.assertFalse(self.song.loop)
         self.song.current_song_time = 10.
@@ -261,9 +273,9 @@ class ArrangePageTests(unittest.TestCase):
         self.command("page.nudge", index=0, delta=1)
         self.assertEqual(self.song.loop_start, 12.)
         self.command("page.nudge", index=1, delta=-1, fine=True)
-        self.assertEqual((self.song.loop_start, self.song.loop_length), (11., 33.))
+        self.assertEqual((self.song.loop_start, self.song.loop_length), (11., 9.))
         self.command("page.nudge", index=2, delta=1, fine=True)
-        self.assertEqual(self.song.loop_length, 34.)
+        self.assertEqual(self.song.loop_length, 10.)
         self.command("page.nudge", index=3, delta=1, fine=True)
         self.assertEqual(self.song.current_song_time, 12.)
         self.command("page.nudge", index=4, delta=1)
@@ -273,6 +285,72 @@ class ArrangePageTests(unittest.TestCase):
         self.command("page.nudge", index=5, delta=-2)
         self.assertEqual(self.snapshot()["viewStart"], 20.)
         self.assertFalse(self.page.apply(self.pages, self.song, dict(action="page.soft", generation=-1, index=4)))
+
+    def test_anchored_zoom_keeps_playhead_and_knobs_7_8_edit_track(self):
+        self.page.view_bars = 8
+        self.page.view_start = 64.
+        self.song.current_song_time = 76.  # 3/8 across [64, 96)
+        self.assertTrue(self.command("page.nudge", index=4, delta=-1))  # zoom in to 4 bars (16 beats)
+        snap = self.snapshot()
+        self.assertEqual(snap["viewBars"], 4)
+        self.assertLessEqual(snap["viewStart"], 76.)
+        self.assertGreater(snap["viewStart"] + 16., 76.)
+        self.assertEqual(snap["tracks"][0]["group"], "A")
+        self.assertEqual(snap["knobs"][6][0], "Vol")
+
+        vol = self.tracks[0].mixer_device.volume
+        before = vol.value
+        self.assertTrue(self.command("page.touch", index=6, gesture="g1"))
+        self.assertTrue(self.command("page.nudge", index=6, delta=5, gesture="g1"))
+        self.assertGreater(vol.value, before)
+        self.assertTrue(self.command("page.release", index=6, gesture="g1"))
+
+    def test_arrange_mode_unifies_clip_target_audio_view_and_drum_clear(self):
+        drums = track("Drums", input_routing_type=Obj(display_name="MK3 Performance"),
+                      input_routing_channel=Obj(display_name="All Channels"), current_monitoring_state=1,
+                      clip_slots=[Obj(has_clip=False, clip=None, is_triggered=False)])
+        bass = track("Bass", arm=False, input_routing_type=Obj(display_name="No Input"),
+                     input_routing_channel=Obj(display_name="All Channels"), current_monitoring_state=1)
+        rack = Obj(can_have_drum_pads=True, visible_drum_pads=[Obj(note=36, name="Kick", chains=[], mute=False, solo=False)] * 16,
+                   view=Obj(selected_drum_pad=None))
+        drums.devices = [rack]
+        d_clip = Clip([note(36, 1.), note(38, 2.)], name="D", start=0., end=8.)
+        d_clip.is_arrangement_clip = True
+        d_clip.canonical_parent = drums
+        d_clip.length = 8.
+        d_clip.loop_end = 8.
+        d_clip.remove_notes_by_id = lambda ids: setattr(d_clip, "removed", ids)
+        d_clip.get_notes_extended = lambda p, c, s, sp: [Obj(note_id=99, pitch=p, start_time=1., duration=.25, velocity=100, mute=False)] if p == 36 else []
+        b_clip = Clip([note(48, 0.5)], name="B", start=0., end=8.)
+        b_clip.is_arrangement_clip = True
+        b_clip.canonical_parent = bass
+        drums.arrangement_clips = [d_clip]
+        bass.arrangement_clips = [b_clip]
+        s = song(drums, bass)
+        s.view.selected_track = bass
+        app = Obj(view=Obj(is_view_visible=lambda name: name == "Arranger"))
+        t = Transport(application=lambda: app)
+        t.pages.mode = "Arrange"
+        t.pages.arranger = True
+        t.pages.route_track = drums
+        # Split ClipView must follow the selected track's Arrange target (`b_clip`), not armed `drums`!
+        self.assertEqual(ClipViewReader().snapshot(s, t.pages)["name"], "B")
+        # Audio clip returns isAudio=True with metadata instead of None.
+        audio = Obj(name="Vox", is_midi_clip=False, is_arrangement_clip=True, start_time=0., end_time=8.,
+                    length=8., looping=False, file_path="/tmp/vox.wav", gain_display_string="-2.0 dB",
+                    pitch_coarse=3, warping=True, muted=False, color=0x33AAFF, canonical_parent=bass)
+        bass.arrangement_clips = [audio]
+        s.view.detail_clip = audio
+        av = ClipViewReader().snapshot(s, t.pages)
+        self.assertTrue(av["isAudio"])
+        self.assertEqual((av["filePath"], av["gainText"], av["pitchCoarse"], av["warping"]), ("/tmp/vox.wav", "-2.0 dB", 3, True))
+        # ERASE + Drum Pad clears the Arrangement clip on drums when on Drum mode.
+        t.pages.mode = "Drum"
+        snap = t.drum_controls.snapshot(s)
+        s.begin_undo_step = lambda: None
+        s.end_undo_step = lambda: None
+        self.assertTrue(t.drum_controls.apply({"action": "drum.clear", "note": 36, "generation": snap["generation"]}, s, arranger=True, mode="Drum"))
+        self.assertEqual(d_clip.removed, (99,))
 
     def test_clip_overlap_and_payload_budget(self):
         self.page.dense = True
@@ -286,6 +364,7 @@ class ArrangePageTests(unittest.TestCase):
             item.arrangement_clips = [Clip(name="Ends at start", start=-1., end=0.),
                                       Clip(name="Starts at end", start=32., end=33.)]
             item.arrangement_clips += [Clip(name=label, start=i / 10, end=i / 10 + .1) for i in range(40)]
+        self.tracks[0].arrangement_clips.append(clip)
         page = self.page.snapshot(self.pages, self.song)
         self.assertEqual([len(row["clips"]) for row in page["arrange"]["tracks"]], [32] * 6)
         self.assertTrue(all(c[0] >= 0. and c[1] <= 32. for row in page["arrange"]["tracks"] for c in row["clips"]))

@@ -9,7 +9,7 @@ from .step import undo_step
 from .browser import NOT_INDEXED
 from .looping import Looper, bar_length, clip_name
 from . import arrangement, devices
-from .drums import DrumControls, can_make_playable, create_playable_midi_track, make_playable, performance_route, visible_rack
+from .drums import DrumControls, can_make_playable, create_playable_midi_track, group_slot, make_playable, performance_route, visible_rack
 from .pages import Pages, nudge
 from .listeners import StateListeners
 from .pigments import same
@@ -35,6 +35,9 @@ FAILURE_MESSAGES = {
     "perform.set": "No device parameter for the strip",
     "track.arm": "This track can't be armed",
     "track.delete": "No track on that group button",
+    "track.duplicate": "No track on that group button",
+    "track.new_audio": "Live can't create an audio track here",
+    "transport.retry_take": "Not recording",
     "view.toggle_arranger": "Can't switch views",
 }
 
@@ -168,6 +171,51 @@ class Transport:
             self.message = "Couldn't delete " + name
             return False
         self.message = "Deleted %s · Undo brings it back" % name
+        return True
+
+    def _duplicate_track_index(self, song, index):
+        """DUPLICATE + GROUP A–H: duplicate that track of the current 8-track bank."""
+        visible = self._visible_tracks(song)
+        pos = self.track_offset + index
+        if not (0 <= pos < len(visible)):
+            return False
+        target = visible[pos]
+        tracks = list(getattr(song, "tracks", ()) or ())
+        dup = getattr(song, "duplicate_track", None)
+        if target not in tracks or not callable(dup):
+            return False
+        name = str(getattr(target, "name", "") or "Track")[:28]
+        try:
+            with undo_step(song):
+                dup(tracks.index(target))
+        except arrangement.LIVE_ERRORS:
+            self.message = "Couldn't duplicate " + name
+            return False
+        self.message = "Duplicated " + name
+        return True
+
+    def _new_audio_track(self, song):
+        creator = getattr(song, "create_audio_track", None)
+        if not callable(creator):
+            self.message = "Live can't create an audio track here"
+            return False
+        created = None
+        try:
+            with undo_step(song):
+                created = creator(-1)
+                if created is None:
+                    after = list(getattr(song, "tracks", ()) or ())
+                    created = after[-1] if after else None
+                if created is not None:
+                    song.view.selected_track = created
+        except arrangement.LIVE_ERRORS:
+            self.message = "Live couldn't create an audio track"
+            return False
+        visible = self._visible_tracks(song)
+        if created is not None and created in visible:
+            self.track_offset = visible.index(created) // 8 * 8
+        slot = group_slot(visible.index(created)) if created is not None and created in visible else "end"
+        self.message = "New audio track · %s · %s" % (slot, str(getattr(created, "name", "") or "Audio")[:24])
         return True
 
     def _song_clock(self, song):
@@ -458,6 +506,9 @@ class Transport:
         action = cmd.get("action")
         self.pages.arranger = self._arranger()
         self.pages.route_track = self._route_track(song)
+        self.pages.group_offset = self.track_offset
+        if action == "page.soft" and cmd.get("index") == 6 and self.pages.mode == "Mixer":
+            return self._new_audio_track(song)
         if action == "page.soft" and cmd.get("index") == 7 and self.pages.mode == "Mixer":
             ok = self._new_track(song)
             if ok:
@@ -514,8 +565,6 @@ class Transport:
             if self.pages.mode == "Browser" and (action == "page.soft" and cmd.get("index") == 7 or action == "page.push"):
                 if self.pages.places.status:
                     self.message = self.pages.places.status
-            if ok and self.pages.mode == "Arrange" and action == "page.soft" and cmd.get("index") in (0, 1, 2, 3):
-                self.looper.bars = self.pages.looper_bars
             if ok and action in ("page.mode", "page.padMode"):
                 self._remember_pad_mode(self._route_track(song) or song.view.selected_track, self.pages.pad_mode)
             return ok
@@ -554,6 +603,10 @@ class Transport:
             return True
         if action == "transport.record":
             return self._record(song)
+        if action == "transport.retry_take":
+            ok, self.message = arrangement.retry_take(song, self.looper.overdub)
+            self.next_take = time.monotonic()
+            return ok
         if isinstance(action, str) and action.startswith("sound."):
             if self.pages.mode not in PAD_PAGES:
                 return False
@@ -562,15 +615,31 @@ class Transport:
             ok, self.message = self.looper.apply_setting(cmd, song)
             if ok and action == "loop.length" and self._arranger():
                 ok, self.message = arrangement.length(song, self.looper.bars)
+                if ok:
+                    self.pages.arrange.reveal_range(song, song.loop_start, song.loop_length)
             return ok
         if action == "loop.to_start":
             ok, self.message = arrangement.to_bar_one(song, self.looper.bars)
+            if ok:
+                self.pages.arrange.reveal_range(song, song.loop_start, song.loop_length)
             return ok
         if action == "loop.at_playhead":
             ok, self.message = arrangement.at_playhead(song, self.looper.bars)
+            if ok:
+                self.pages.arrange.reveal_range(song, song.loop_start, song.loop_length)
             return ok
         if action == "loop.toggle":
             ok, self.message = arrangement.toggle_loop(song)
+            return ok
+        if action == "loop.punch":
+            ok, self.message = arrangement.toggle_punch(song)
+            return ok
+        if action == "loop.fit_clip":
+            clip = (arrangement.timeline_target(song) if self.pages.mode == "Arrange" else
+                    arrangement.edit_clip(song, self._route_track(song)))
+            ok, self.message = arrangement.fit_loop_to_clip(song, clip)
+            if ok:
+                self.pages.arrange.reveal_range(song, song.loop_start, song.loop_length)
             return ok
         if action in ("loop.shift", "loop.move", "loop.start", "loop.end", "loop.playhead"):
             delta = cmd.get("delta", 0)
@@ -587,7 +656,37 @@ class Transport:
                 ok, self.message = arrangement.move_end(song, delta, fine)
             else:
                 ok, self.message = arrangement.scrub_playhead(song, delta, fine)
+            if ok:
+                if action == "loop.playhead":
+                    self.pages.arrange.reveal_range(song, song.current_song_time)
+                else:
+                    self.pages.arrange.reveal_range(song, song.loop_start, song.loop_length)
             return ok
+        if action == "arrange.cue_set":
+            ok, self.message = arrangement.set_cue(song)
+            return ok
+        if action == "arrange.cue_jump":
+            delta = cmd.get("delta", 1)
+            if type(delta) is not int or not delta:
+                return False
+            ok, self.message = arrangement.jump_cue(song, delta)
+            if ok:
+                self.pages.arrange.reveal_range(song, song.current_song_time)
+            return ok
+        if action == "arrange.stamp_scene":
+            scene_index = cmd.get("sceneIndex")
+            if scene_index is not None and type(scene_index) is not int:
+                return False
+            ok, self.message = arrangement.stamp_scene(song, scene_index=scene_index, bars=self.looper.bars)
+            if ok:
+                self.pages.arrange.reveal_range(song, song.loop_start, song.loop_length)
+            return ok
+        if action == "view.back_to_arranger":
+            if hasattr(song, "back_to_arranger"):
+                song.back_to_arranger = False
+                self.message = "Back to Arrangement"
+                return True
+            return False
         if action == "track.make_playable":
             ok, self.message = make_playable(song)
             return ok
@@ -630,6 +729,12 @@ class Transport:
                 return True
             return False
         if action == "transport.auto_arm":
+            if self._arranger() and getattr(song, "re_enable_automation_enabled", False):
+                fn = getattr(song, "re_enable_automation", None)
+                if callable(fn):
+                    fn()
+                    self.message = "Automation re-enabled"
+                    return True
             if hasattr(song, "session_automation_record"):
                 song.session_automation_record = not bool(song.session_automation_record)
                 return True
@@ -678,6 +783,8 @@ class Transport:
         if action == "clip.duplicate" and self._arranger():
             if cmd.get("section") is True:
                 ok, self.message = arrangement.duplicate_section(song)
+                if ok:
+                    self.pages.arrange.reveal_range(song, song.loop_start, song.loop_length)
                 return ok
             clip = (arrangement.timeline_target(song) if self.pages.mode == "Arrange" else
                     arrangement.edit_clip(song, self._route_track(song)))
@@ -715,7 +822,7 @@ class Transport:
             ok, self.message = self.clip_ops.apply(cmd, song, self.pages, self.drum_controls, self.looper)
             return ok
         if action == "clip.quantize":
-            _, clip = resolve_edit_clip(song, self.pages.arranger, self.pages.route_track)
+            _, clip = resolve_edit_clip(song, self.pages.arranger, self.pages.route_track, mode=self.pages.mode)
             if getattr(clip, "is_midi_clip", False) and hasattr(song, "begin_undo_step"):
                 with undo_step(song):
                     ok, self.message = self.looper.quantize(clip, cmd.get("amount"))
@@ -723,7 +830,14 @@ class Transport:
                 ok, self.message = self.looper.quantize(clip, cmd.get("amount"))
             return ok
         if action == "clip.create" and self._arranger():
-            return False
+            target = (song.view.selected_track if self.pages.mode == "Arrange"
+                      else (self._route_track(song) or song.view.selected_track))
+            ok, self.message = arrangement.create_clip(song, target, bars=self.looper.bars)
+            if ok:
+                created = getattr(song.view, "detail_clip", None)
+                if created is not None and getattr(created, "is_arrangement_clip", False):
+                    self.pages.arrange.reveal_range(song, created.start_time, created.end_time - created.start_time)
+            return ok
         if action == "clip.create":
             slot = getattr(song.view, "highlighted_clip_slot", None)
             track = song.view.selected_track
@@ -748,6 +862,11 @@ class Transport:
         if action == "track.delete":
             index = cmd.get("index")
             return type(index) is int and self._delete_track_index(song, index)
+        if action == "track.duplicate":
+            index = cmd.get("index")
+            return type(index) is int and self._duplicate_track_index(song, index)
+        if action == "track.new_audio":
+            return self._new_audio_track(song)
         if action in ("track.mute", "track.solo", "track.arm"):
             index = cmd.get("index")
             if index is not None and type(index) is not int:
@@ -790,7 +909,7 @@ class Transport:
             param.value = param.min + clamped * (param.max - param.min)
             return True
         if isinstance(action, str) and action.startswith("drum."):
-            return self.drum_controls.apply(cmd, song)
+            return self.drum_controls.apply(cmd, song, arranger=self._arranger(), mode=self.pages.mode)
         if action == "edit.drums":
             matches = [t for t in song.tracks if t.name == cmd.get("track")]
             if len(matches) != 1:
@@ -900,7 +1019,9 @@ class Transport:
                 changed = True
                 act = str(cmd.get("action"))
                 if act in ("page.mode", "page.padMode", "edit.drums", "device.lock", "track.select", "track.bank",
-                           "track.make_playable", "track.new_midi", "sound.kit", "sound.bank", "device.delete",
+                           "track.make_playable", "track.new_midi", "track.new_audio", "track.duplicate",
+                           "arrange.stamp_scene", "view.back_to_arranger", "loop.punch", "loop.fit_clip",
+                           "sound.kit", "sound.bank", "device.delete",
                            "pigments.bank", "pigments.rebuild", "browser.load_file") or act.startswith("drum."):
                     self.listeners.structure()
         now = time.monotonic()
@@ -979,6 +1100,7 @@ class Transport:
         self.bind(song.view.selected_track)
         self.pages.arranger = self._arranger()
         self.pages.route_track = self._route_track(song)
+        self.pages.group_offset = self.track_offset
         playing = bool(song.is_playing)
         # Arrangement selection can change under the playhead even when no current clip is playing.
         viewing_timeline = mode == "Arrange" or self.pages.arranger and can_show_clip_view(self.pages)
@@ -1032,6 +1154,11 @@ class Transport:
             looper=self.looper.state(song),
             take=take,
             arranger=self.pages.arranger,
+            backToArranger=bool(getattr(song, "back_to_arranger", False)),
+            punchIn=bool(getattr(song, "punch_in", False)),
+            punchOut=bool(getattr(song, "punch_out", False)),
+            canCaptureMidi=bool(getattr(song, "can_capture_midi", False)),
+            reEnableAuto=bool(getattr(song, "re_enable_automation_enabled", False)),
             clock=self._song_clock(song),
             loadNotice=self.pages.places.load_notice,
             pigments=self._pigments(song, reconcile),

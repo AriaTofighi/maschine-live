@@ -42,7 +42,7 @@ enum ButtonGuide {
         // Page-specific controls first: they lead the legend.
         Entry("Knobs", (0..<8).map { .knob($0) },
               on(padPages, "Edit the sound the pads play. Touch to see them")
-                  .merging(["Arrange": "1–4: loop and playhead · 5–6: zoom and scroll", "Mixer": "Track volume, pan or send", "Device": "Edit the device",
+                  .merging(["Arrange": "1–4: loop and playhead · 5–6: zoom and scroll · 7–8: track volume and sound/pan", "Mixer": "Track volume, pan or send", "Device": "Edit the device",
                             "Channel": "Edit the selected track",
                             "Step": "Velocity, length, chance and swing of the step",
                             "Browser": "Pigments: type, character, bank, preset",
@@ -54,7 +54,7 @@ enum ButtonGuide {
                "Step": "Step page", "Browser": "Up a folder or open it · Pigments: 8 presets",
                "Pigments": "Previous or next section"],
               shift: "Drum, Keys, Chords: previous or next knob bank",
-              shiftOn: ["Pigments": "Previous or next group"]),
+              shiftOn: ["Pigments": "Previous or next group", "Arrange": "Previous or next locator"]),
         Entry("Encoder", [.encoder, .button(.navLeft), .button(.navRight), .button(.navUp), .button(.navDown)],
               ["Arrange": "Turn: scroll · Left/right: select clip · Shift + left/right: move by bar · Up/down: select track", "Keys": "Turn: root note · Up/down: scale", "Chords": "Turn: root note · Up/down: scale",
                "Mixer": "Turn: Volume, Pan, Send · Up/down: send", "Device": "Turn: device · Up/down: bank",
@@ -65,7 +65,7 @@ enum ButtonGuide {
         Entry("Encoder push", [.button(.navPush)],
               ["Arrange": "Toggle follow", "Device": "Enter the Rack", "Mixer": "Show returns", "Browser": "Open the folder or load",
                "Pigments": "Structure menu open: stage the choice", "*": "—"],
-              shift: "Device: leave the Rack", shiftOn: ["Pigments": ""]),
+              shift: "Device: leave the Rack", shiftOn: ["Pigments": "", "Arrange": "Fit loop to selected clip"]),
         Entry("Pads", (0..<16).map { .pad($0) },
               ["Drum": "Play the Drum Rack", "Keys": "Play notes in the shared key (synced with Live’s scale by default)", "Chords": "Play chords",
                "Session": "Launch clips", "Step": "Add or select steps", "*": "Keep playing the last pad mode",
@@ -89,7 +89,7 @@ enum ButtonGuide {
         Entry("RESTART", [.button(.restart)], ["*": "Play from the start"], shift: "Loop on or off"),
         Entry("PATTERN", [.button(.pattern)], ["*": "Tap: new clip · Hold: record length"]),
         Entry("EVENTS", [.button(.events)], ["*": "Tap: quantize · Hold: grid and strength"], shift: "Quantize 50%"),
-        Entry("DUPLICATE", [.button(.duplicate)], ["*": "Double the clip"], shift: "Arrangement: copy whole loop section"),
+        Entry("DUPLICATE", [.button(.duplicate)], ["*": "Double the clip · Hold + group: duplicate track"], shift: "Arrangement: copy whole loop section"),
         Entry("ERASE", [.button(.erase)],
               ["Session": "Hold + pad: delete the clip",
                "Step": "Hold + pad: delete the step",
@@ -128,11 +128,13 @@ enum ButtonGuide {
 
     /// What changes while Live shows Arrangement View: the loop brace is the pattern.
     static let arrangement: [String: String] = [
-        "REC": "Record (loops if Loop is on). Again: stop",
-        "PATTERN": "Hold: loop brace, Knobs 1–4, ◀ ▶ sections",
+        "REC": "Record (loops if Loop is on). Again: stop · Hold ERASE: retry take",
+        "PATTERN": "Tap: new clip · Hold: loop, punch, layer, Knobs 1–4, ◀ ▶ sections, Push fit",
         "EVENTS": "Tap: quantize the clip · Hold: grid and strength",
-        "DUPLICATE": "Copy clip after itself · ⇧ copy whole loop section",
+        "DUPLICATE": "Copy clip after itself · Hold + group: dup track · ⇧ copy section",
         "RESTART": "Play from the loop start",
+        "AUTO": "Re-enable overridden automation · else automation arm",
+        "SCENE · BROWSER": "Session clips or browser · ⇧ SCENE: stamp scene to Arrangement",
     ]
 
     /// The hold-SHIFT legend: each control with its SHIFT action first (⇧) when there is one. Up to 22 lines.

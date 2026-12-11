@@ -1,10 +1,11 @@
 """Loop building on the Arrangement timeline, used while Live shows Arrangement View.
 
-The loop brace is the "pattern": PATTERN + D1–D4 sizes it, tapping PATTERN moves it to the next section,
+The loop brace is the "pattern": PATTERN + D1–D4 sizes it, tapping PATTERN creates a clip,
 REC records into it with MIDI Arrangement Overdub so each pass layers, RESTART jumps to its start.
 EVENTS and DUPLICATE act on the clip in Detail View, else the clip under the playhead on the track the
 pads play.
 """
+import math
 from .looping import bar_length, clip_name
 
 LIVE_ERRORS = (AttributeError, IndexError, RuntimeError, TypeError, ValueError)
@@ -14,11 +15,15 @@ def bar_of(song, beats):
     return int(float(beats) // bar_length(song)) + 1
 
 
+def _span_range(song, start, length):
+    first = bar_of(song, start)
+    last = bar_of(song, float(start) + max(0.0, float(length)) - 0.001)
+    return "bar %d" % first if first == last else "bars %d–%d" % (first, last)
+
+
 def span(song):
     """'bars 9–12' for the loop brace."""
-    first = bar_of(song, song.loop_start)
-    last = bar_of(song, float(song.loop_start) + float(song.loop_length) - 0.001)
-    return "bar %d" % first if first == last else "bars %d–%d" % (first, last)
+    return _span_range(song, song.loop_start, song.loop_length)
 
 
 def set_brace(song, bars, start=None):
@@ -54,6 +59,24 @@ def next_section(song, bars):
     return True, "Next section · " + span(song)
 
 
+def _undo_step(song):
+    begin_undo = getattr(song, "begin_undo_step", None)
+    end_undo = getattr(song, "end_undo_step", None)
+    if callable(begin_undo) and callable(end_undo):
+        begin_undo()
+        return end_undo
+    return None
+
+
+def _start_time_for_take(song):
+    if song.loop:
+        start = float(song.loop_start)
+        if getattr(song, "punch_in", False):
+            return max(0.0, start - bar_length(song))
+        return start
+    return float(song.current_song_time)
+
+
 def record(song, bars, overdub):
     """REC in Arrangement: record with the existing loop brace (or linearly if loop is off), layering if overdub is on."""
     _ = bars
@@ -63,12 +86,29 @@ def record(song, bars, overdub):
     if hasattr(song, "arrangement_overdub"):
         song.arrangement_overdub = bool(overdub)
     if not song.is_playing:
-        song.current_song_time = float(song.loop_start) if song.loop else float(song.current_song_time)
+        song.current_song_time = _start_time_for_take(song)
     song.record_mode = True
     if not song.is_playing:
         song.start_playing()
     where = span(song) if song.loop else "bar %d" % bar_of(song, song.current_song_time)
-    return True, "Recording %s%s" % (where, " · layering" if overdub and song.loop else "")
+    punch = " · punch" if song.loop and getattr(song, "punch_in", False) else ""
+    return True, "Recording %s%s%s" % (where, " · layering" if overdub and song.loop else "", punch)
+
+
+def retry_take(song, overdub):
+    """Scrap the active take (stop + undo) and immediately restart recording from the take start."""
+    if not (getattr(song, "record_mode", False) and getattr(song, "is_playing", False)):
+        return False, "Not recording"
+    song.stop_playing()
+    if getattr(song, "can_undo", False) and callable(getattr(song, "undo", None)):
+        song.undo()
+    if hasattr(song, "arrangement_overdub"):
+        song.arrangement_overdub = bool(overdub)
+    song.current_song_time = _start_time_for_take(song)
+    song.record_mode = True
+    song.start_playing()
+    where = span(song) if song.loop else "bar %d" % bar_of(song, song.current_song_time)
+    return True, "Retrying take · " + where
 
 
 def take(song):
@@ -381,3 +421,192 @@ def delete_clip(song, track, timeline=False):
         if undo_started:
             end_undo()
     return True, "Deleted " + title
+
+
+def create_clip(song, track, bars=2):
+    """Create an empty MIDI clip on `track` spanning the loop brace, or `bars` at the playhead."""
+    if track is None or not getattr(track, "has_midi_input", False):
+        return False, "Select a MIDI track"
+    if getattr(track, "is_frozen", False):
+        return False, "Unfreeze %s first" % str(getattr(track, "name", "") or "track")[:24]
+    creator = getattr(track, "create_midi_clip", None)
+    if not callable(creator):
+        return False, "Live can't create an Arrangement clip here"
+    bar = bar_length(song)
+    if getattr(song, "loop", False) and float(getattr(song, "loop_length", 0.0) or 0.0) >= bar - EPSILON:
+        start = max(0.0, float(song.loop_start))
+        length = float(song.loop_length)
+    else:
+        start = max(0.0, (float(song.current_song_time) // bar) * bar)
+        length = max(bar, (bars or 2) * bar)
+    clips = list(getattr(track, "arrangement_clips", ()) or ())
+    if any(overlaps(c, start, start + length) for c in clips):
+        return False, "Clip already at " + _span_range(song, start, length)
+    end_undo = _undo_step(song)
+    created = None
+    try:
+        created = creator(start, length)
+        if created is None:
+            created = min(
+                (c for c in getattr(track, "arrangement_clips", ()) or ()
+                 if abs(float(getattr(c, "start_time", -999)) - start) < SNAP),
+                key=lambda c: abs(float(c.start_time) - start),
+                default=None,
+            )
+    except LIVE_ERRORS:
+        return False, "Live couldn't create the clip"
+    finally:
+        if end_undo is not None:
+            end_undo()
+    if created is not None:
+        try:
+            song.view.detail_clip = created
+        except LIVE_ERRORS:
+            pass
+    count = round(length / bar, 2)
+    return True, "New %g-bar clip · %s" % (count, _span_range(song, start, length))
+
+
+def fit_loop_to_clip(song, clip):
+    """Snap the Arrangement loop brace tightly around `clip` and enable Loop."""
+    if clip is None or not getattr(clip, "is_arrangement_clip", False):
+        return False, "Select an Arrangement clip to loop"
+    start = max(0.0, float(clip.start_time))
+    length = max(bar_length(song), float(clip.end_time) - float(clip.start_time))
+    song.loop_start = start
+    song.loop_length = length
+    song.loop = True
+    return True, "Loop · " + target_label(song, clip)
+
+
+def toggle_punch(song):
+    """Toggle Punch-In and Punch-Out together in Arrangement View."""
+    if not (hasattr(song, "punch_in") and hasattr(song, "punch_out")):
+        return False, "Punch not available"
+    if bool(song.punch_in) or bool(song.punch_out):
+        song.punch_in = False
+        song.punch_out = False
+        return True, "Punch off"
+    bar = bar_length(song)
+    if float(getattr(song, "loop_length", 0.0) or 0.0) < bar:
+        song.loop_length = 2 * bar
+    song.loop = True
+    song.punch_in = True
+    song.punch_out = True
+    return True, "Punch in/out · " + span(song)
+
+
+def cue_points(song):
+    """Sorted list of (time_beats, name) for Live's Arrangement locators."""
+    items = []
+    for cue in getattr(song, "cue_points", ()) or ():
+        try:
+            items.append((float(cue.time), str(getattr(cue, "name", "") or "")[:16]))
+        except LIVE_ERRORS:
+            continue
+    items.sort(key=lambda pair: pair[0])
+    return items
+
+
+def set_cue(song):
+    """Add or delete a locator at the current playhead / insert marker."""
+    fn = getattr(song, "set_or_delete_cue", None)
+    if not callable(fn):
+        return False, "Locators unavailable"
+    try:
+        fn()
+    except LIVE_ERRORS:
+        return False, "Couldn't update locator"
+    return True, "Locator at bar %d" % bar_of(song, song.current_song_time)
+
+
+def jump_cue(song, delta):
+    """Jump to the next (delta > 0) or previous (delta < 0) Arrangement locator."""
+    cues = cue_points(song)
+    if not cues:
+        return False, "No locators · press Set Cue to add one"
+    now = float(getattr(song, "current_song_time", 0.0) or 0.0)
+    if delta > 0:
+        fn = getattr(song, "jump_to_next_cue", None)
+        if callable(fn):
+            try:
+                fn()
+            except LIVE_ERRORS:
+                pass
+        else:
+            later = [t for t, _ in cues if t > now + EPSILON]
+            song.current_song_time = later[0] if later else cues[-1][0]
+    elif delta < 0:
+        fn = getattr(song, "jump_to_prev_cue", None)
+        if callable(fn):
+            try:
+                fn()
+            except LIVE_ERRORS:
+                pass
+        else:
+            earlier = [t for t, _ in cues if t < now - EPSILON]
+            song.current_song_time = earlier[-1] if earlier else cues[0][0]
+    landed = float(getattr(song, "current_song_time", now) or 0.0)
+    matched = next((name for t, name in cues if abs(t - landed) < SNAP and name), "")
+    label = matched if matched else "Locator"
+    return True, "%s · bar %d" % (label, bar_of(song, landed))
+
+
+def stamp_scene(song, scene_index=None, bars=2):
+    """Copy a Session scene's clips (or playing clips) onto the Arrangement at the loop brace / playhead."""
+    scenes = list(getattr(song, "scenes", ()) or ())
+    if scene_index is not None and 0 <= scene_index < len(scenes):
+        idx = scene_index
+    else:
+        selected = getattr(song.view, "selected_scene", None)
+        idx = scenes.index(selected) if selected in scenes else None
+    tracks = list(getattr(song, "visible_tracks", None) or getattr(song, "tracks", ()) or ())
+    to_stamp = []
+    if idx is not None:
+        for track in tracks:
+            slots = getattr(track, "clip_slots", ()) or ()
+            if idx < len(slots) and getattr(slots[idx], "has_clip", False) and slots[idx].clip is not None:
+                to_stamp.append((track, slots[idx].clip))
+    if not to_stamp:
+        for track in tracks:
+            playing = getattr(track, "playing_slot_index", -1)
+            slots = getattr(track, "clip_slots", ()) or ()
+            if 0 <= playing < len(slots) and getattr(slots[playing], "has_clip", False) and slots[playing].clip is not None:
+                to_stamp.append((track, slots[playing].clip))
+    if not to_stamp:
+        return False, "No clips in scene to stamp"
+    bar = bar_length(song)
+    loop_on = bool(getattr(song, "loop", False))
+    loop_len = float(getattr(song, "loop_length", 0.0) or 0.0)
+    dest = float(song.loop_start) if loop_on else max(0.0, (float(song.current_song_time) // bar) * bar)
+    if loop_on and loop_len > 0.0:
+        section_len = loop_len
+    else:
+        max_len = max((float(getattr(c, "length", 0.0) or 0.0) for _, c in to_stamp), default=0.0)
+        section_len = max(bar, math.ceil(max_len / bar) * bar) if max_len > 0 else (bars or 2) * bar
+    end_undo = _undo_step(song)
+    stamped = 0
+    try:
+        for track, clip in to_stamp:
+            try:
+                track.duplicate_clip_to_arrangement(clip, dest)
+                stamped += 1
+            except LIVE_ERRORS:
+                continue
+        if stamped:
+            if hasattr(song, "back_to_arranger"):
+                try:
+                    song.back_to_arranger = False
+                except LIVE_ERRORS:
+                    pass
+            song.loop_start = dest + section_len
+            song.loop_length = section_len
+            song.loop = True
+            if not song.is_playing:
+                song.current_song_time = dest + section_len
+    finally:
+        if end_undo is not None:
+            end_undo()
+    if not stamped:
+        return False, "Live couldn't stamp this scene"
+    return True, "Stamped %d clip%s · %s" % (stamped, "" if stamped == 1 else "s", _span_range(song, dest, section_len))

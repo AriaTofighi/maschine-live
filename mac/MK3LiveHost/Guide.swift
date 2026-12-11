@@ -18,7 +18,7 @@ enum PageGuide {
         Page(name: "Channel", button: "CHANNEL",
              summary: "Dedicated selected-track strip: Volume, Pan, Sends A–D, Cue and Master on Knobs 1–8 with quick Mute/Solo/Arm."),
         Page(name: "Arrange", button: "ARRANGER",
-             summary: "View the timeline alongside the MIDI clip. D5 widens the timeline and D6 switches between four and six tracks."),
+             summary: "View the timeline alongside the active MIDI or audio clip. D1 fits the loop to the clip, D2–D4 jump and set locators, D5 widens the timeline, D6 cycles 4/6/8 tracks, D7 toggles Loop, and D8 snaps to Playhead or returns from Session override. Touch Knobs 1–8 for a live HUD."),
         Page(name: "Session", button: "SCENE",
              summary: "Launch clips from a 4 × 4 block of the Session view. D1–D4 launch scenes, D5–D8 stop tracks, ERASE + pad deletes clips."),
         Page(name: "Keys", button: "KEYBOARD",

@@ -183,6 +183,100 @@ class ArrangementTests(unittest.TestCase):
         self.assertEqual(snap["mode"], "Step")
         self.assertEqual(snap["lights"][12], "clip")  # step 0 is HID bottom-left (index 12)
 
+    def test_create_clip_fit_loop_punch_and_retry_take(self):
+        from virtual_live import Transport
+        made = []
+        track = Obj(name="Keys", has_midi_input=True, is_frozen=False, arrangement_clips=[])
+
+        def creator(start, length):
+            c = Clip("Keys", start, start + length, track)
+            c.is_midi_clip = True
+            track.arrangement_clips.append(c)
+            made.append((start, length))
+            return c
+
+        track.create_midi_clip = creator
+        song = Song(time=9.0, loop=True, playing=False)
+        song.loop_start, song.loop_length = 8.0, 16.0
+        song.punch_in = song.punch_out = False
+        song.can_undo = True
+        song.events = []
+        song.undo = lambda: song.events.append("undo")
+        song.stop_playing = lambda: (setattr(song, "is_playing", False), song.events.append("stop"))
+        song.view.selected_track = track
+
+        ok, msg = arrangement.create_clip(song, track, bars=2)
+        self.assertTrue(ok)
+        self.assertEqual(made, [(8.0, 16.0)])
+        self.assertIn("4-bar clip", msg)
+        self.assertFalse(arrangement.create_clip(song, track, bars=2)[0])
+
+        song.loop_start, song.loop_length, song.loop = 0.0, 4.0, False
+        self.assertTrue(arrangement.fit_loop_to_clip(song, track.arrangement_clips[0])[0])
+        self.assertEqual((song.loop, song.loop_start, song.loop_length), (True, 8.0, 16.0))
+
+        self.assertEqual(arrangement.toggle_punch(song), (True, "Punch in/out · bars 3–6"))
+        self.assertTrue(song.punch_in and song.punch_out)
+        ok, msg = arrangement.record(song, 2, True)
+        self.assertTrue(ok and song.is_playing and song.record_mode)
+        self.assertEqual(song.current_song_time, 4.0)  # 1-bar pre-roll before bar 3 (beat 8)
+        self.assertIn("punch", msg)
+
+        ok, msg = arrangement.retry_take(song, True)
+        self.assertTrue(ok and song.is_playing and song.record_mode)
+        self.assertEqual(song.events, ["stop", "undo"])
+        self.assertEqual(song.current_song_time, 4.0)
+
+        app = Obj(view=Obj(is_view_visible=lambda name: name == "Arranger"))
+        t = Transport(application=lambda: app)
+        song.re_enable_automation_enabled = True
+        song.re_enable_automation = lambda: song.events.append("re_enable")
+        self.assertTrue(t.apply(dict(action="transport.auto_arm"), song))
+        self.assertEqual(song.events[-1], "re_enable")
+
+    def test_cues_stamp_scene_and_track_duplicate_audio(self):
+        from virtual_live import Transport, Parameter
+        t1 = Obj(name="Drums", color=0x112233, mute=False, solo=False, arm=True, has_midi_input=True,
+                 can_be_armed=True, is_frozen=False, devices=[], arrangement_clips=[], clip_slots=[],
+                 mixer_device=Obj(volume=Parameter()))
+        clip = Clip("Beat", 0.0, 8.0, t1)
+        clip.length = 8.0
+        t1.clip_slots = [Obj(has_clip=True, clip=clip)]
+        stamped = []
+        t1.duplicate_clip_to_arrangement = lambda c, pos: stamped.append((c.name, pos))
+        song = Song(time=0.0, loop=True, playing=False)
+        song.loop_start, song.loop_length = 16.0, 8.0
+        song.back_to_arranger = True
+        song.tracks = song.visible_tracks = [t1]
+        song.scenes = [object()]
+        song.view = Obj(selected_track=t1, selected_scene=song.scenes[0], detail_clip=None,
+                        highlighted_clip_slot=None, follow_song=False)
+        song.cue_points = [Obj(time=0.0, name="Intro"), Obj(time=16.0, name="Chorus")]
+        song.set_or_delete_cue = lambda: song.cue_points.append(Obj(time=8.0, name="Verse"))
+        self.assertTrue(arrangement.set_cue(song)[0])
+        self.assertEqual(arrangement.jump_cue(song, 1), (True, "Verse · bar 3"))
+        self.assertEqual(song.current_song_time, 8.0)
+
+        ok, msg = arrangement.stamp_scene(song)
+        self.assertTrue(ok)
+        self.assertEqual(stamped, [("Beat", 16.0)])
+        self.assertFalse(song.back_to_arranger)
+        self.assertEqual((song.loop_start, song.loop_length), (24.0, 8.0))
+        self.assertIn("Stamped 1 clip", msg)
+
+        duped = []
+        created_audio = []
+        song.begin_undo_step = lambda: None
+        song.end_undo_step = lambda: None
+        song.duplicate_track = lambda idx: duped.append(idx)
+        song.create_audio_track = lambda idx: (created_audio.append(idx), Obj(name="Audio 2"))[1]
+        app = Obj(view=Obj(is_view_visible=lambda name: name == "Arranger"))
+        t = Transport(application=lambda: app)
+        self.assertTrue(t.apply(dict(action="track.duplicate", index=0), song))
+        self.assertEqual(duped, [0])
+        self.assertTrue(t.apply(dict(action="track.new_audio"), song))
+        self.assertEqual(created_audio, [-1])
+
 
 if __name__ == "__main__":
     unittest.main()

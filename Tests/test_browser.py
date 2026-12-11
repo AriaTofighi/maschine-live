@@ -91,6 +91,21 @@ class BrowserTests(TestCase):
         (self.folder / "00.wav").unlink()
         self.assertFalse(self.command("soft", index=7))
 
+    def test_load_audio_sample_to_arrangement_timeline(self):
+        loaded = []
+        self.track.create_audio_clip = lambda path, pos: loaded.append((Path(path).name, pos))
+        self.song.loop = True
+        self.song.loop_start = 16.0
+        self.song.signature_numerator = 4
+        self.song.signature_denominator = 4
+        self.song.begin_undo_step = lambda: None
+        self.song.end_undo_step = lambda: None
+        self.pages.arranger = True
+        state = self.pages.snapshot(self.song)
+        self.assertIn("at bar 5", state["footer"])
+        self.assertTrue(self.command("soft", index=7))
+        self.assertEqual(loaded, [("00.wav", 16.0)])
+
     def test_live_categories_and_devices_open_like_folders(self):
         # Live reports is_folder False for category roots and devices, yet both hold presets.
         preset = Obj(name="Bass.adv", uri="query:Synths#Operator:Bass.adv", is_folder=False, is_loadable=True,

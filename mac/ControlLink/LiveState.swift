@@ -25,10 +25,14 @@ public struct LoopSettings: Decodable, Equatable {
     public var loopStart: Double?
     public var loopLength: Double?
     public var bar: Double?
+    public var playhead: Double?
+    public var punchIn: Bool?
+    public var punchOut: Bool?
 
     public init(bars: Int = 2, overdub: Bool = true, grid: Int = 2, triplet: Bool = false, strength: Int = 100,
                 gridLabel: String = "1/16", recordQuantize: Bool = false,
-                loopStart: Double? = nil, loopLength: Double? = nil, bar: Double? = nil) {
+                loopStart: Double? = nil, loopLength: Double? = nil, bar: Double? = nil,
+                playhead: Double? = nil, punchIn: Bool? = nil, punchOut: Bool? = nil) {
         self.bars = bars
         self.overdub = overdub
         self.grid = grid
@@ -39,6 +43,17 @@ public struct LoopSettings: Decodable, Equatable {
         self.loopStart = loopStart
         self.loopLength = loopLength
         self.bar = bar
+        self.playhead = playhead
+        self.punchIn = punchIn
+        self.punchOut = punchOut
+    }
+
+    public var playheadBarBeat: String {
+        let b = max(1.0, bar ?? 4.0)
+        let pos = max(0.0, playhead ?? 0.0)
+        let barNum = Int(floor(pos / b)) + 1
+        let beatNum = Int(floor(pos.truncatingRemainder(dividingBy: b))) + 1
+        return "\(barNum).\(beatNum)"
     }
 
     public var startBar: Int {
@@ -210,6 +225,11 @@ public struct LiveState: Decodable {
     public var follow: Bool?
     /// Live shows Arrangement View: REC, PATTERN, EVENTS and DUPLICATE work on the timeline.
     public var arranger: Bool?
+    public var backToArranger: Bool?
+    public var punchIn: Bool?
+    public var punchOut: Bool?
+    public var canCaptureMidi: Bool?
+    public var reEnableAuto: Bool?
     public var canMakePlayable: Bool?
     public var looper: LoopSettings?
     /// The 8 knobs on Drum, Keys and Chords: the sound the pads play.
@@ -251,6 +271,11 @@ public struct LiveState: Decodable {
         if let value = patch.deviceLocked { deviceLocked = value }
         if let value = patch.follow { follow = value }
         if let value = patch.arranger { arranger = value }
+        if let value = patch.backToArranger { backToArranger = value }
+        if let value = patch.punchIn { punchIn = value }
+        if let value = patch.punchOut { punchOut = value }
+        if let value = patch.canCaptureMidi { canCaptureMidi = value }
+        if let value = patch.reEnableAuto { reEnableAuto = value }
         if let value = patch.canMakePlayable { canMakePlayable = value }
         if let value = patch.looper { looper = value }
         if takeChanged { take = patch.take }

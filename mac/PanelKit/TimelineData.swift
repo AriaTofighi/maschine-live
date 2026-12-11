@@ -17,6 +17,22 @@ public struct ClipViewData: Decodable, Equatable {
     public let anchorNs: UInt64
     public let lanes: [Lane]
     public let notes: [[Double]]
+    public let isAudio: Bool?
+    public let filePath: String?
+    public let gainText: String?
+    public let pitchCoarse: Int?
+    public let warping: Bool?
+    public let looping: Bool?
+    public let muted: Bool?
+    public var waveform: Waveform? = nil
+
+    public var audio: Bool { isAudio == true }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, color, minPitch, maxPitch, isDrum, playing, recording, overdub
+        case tempo, beat, bar, loopStart, loopEnd, anchorNs, lanes, notes
+        case isAudio, filePath, gainText, pitchCoarse, warping, looping, muted
+    }
 
     public func playheadBeat(at now: UInt64, clockOffset: Double?) -> Double? {
         let length = loopEnd - loopStart
@@ -28,7 +44,8 @@ public struct ClipViewData: Decodable, Equatable {
 
     public func column(at beat: Double?) -> Int? {
         guard let beat, beat.isFinite, loopEnd > loopStart, bar > 0 else { return nil }
-        return 54 + Int(420 * max(0, min(0.999999, beat / (loopEnd - loopStart))))
+        let ratio = max(0, min(0.999999, beat / (loopEnd - loopStart)))
+        return audio ? 20 + Int(440 * ratio) : 54 + Int(420 * ratio)
     }
 
     var showsRecording: Bool { recording || overdub }
@@ -36,15 +53,19 @@ public struct ClipViewData: Decodable, Equatable {
     func rendersContent(as other: ClipViewData?) -> Bool {
         guard let other else { return false }
         return name == other.name && color == other.color && minPitch == other.minPitch && maxPitch == other.maxPitch &&
-            isDrum == other.isDrum && playing == other.playing && showsRecording == other.showsRecording &&
-            bar == other.bar && loopEnd - loopStart == other.loopEnd - other.loopStart &&
+            isDrum == other.isDrum && audio == other.audio && playing == other.playing &&
+            showsRecording == other.showsRecording && bar == other.bar &&
+            loopEnd - loopStart == other.loopEnd - other.loopStart &&
+            filePath == other.filePath && gainText == other.gainText &&
+            pitchCoarse == other.pitchCoarse && warping == other.warping &&
+            looping == other.looping && muted == other.muted && waveform == other.waveform &&
             lanes == other.lanes && notes == other.notes
     }
 }
 
 public struct ArrangeData: Decodable, Equatable {
     public struct Clip: Decodable, Equatable {
-        public let start, end: Double
+        public let start, end, loopLen: Double
         public let name: String
         public let color, midi: Int
         public let muted, targeted: Bool
@@ -57,12 +78,34 @@ public struct ArrangeData: Decodable, Equatable {
             midi = try values.decode(Int.self)
             muted = try values.decodeIfPresent(Bool.self) ?? false
             targeted = try values.decodeIfPresent(Bool.self) ?? false
+            loopLen = try values.decodeIfPresent(Double.self) ?? 0
+        }
+    }
+    public struct Cue: Decodable, Equatable {
+        public let time: Double
+        public let name: String
+        public init(time: Double, name: String) { self.time = time; self.name = name }
+        public init(from decoder: Decoder) throws {
+            var values = try decoder.unkeyedContainer()
+            time = try values.decode(Double.self)
+            name = try values.decode(String.self)
+        }
+    }
+    public struct KnobInfo: Decodable, Equatable {
+        public let label: String
+        public let value: String
+        public init(label: String, value: String) { self.label = label; self.value = value }
+        public init(from decoder: Decoder) throws {
+            var values = try decoder.unkeyedContainer()
+            label = try values.decode(String.self)
+            value = try values.decode(String.self)
         }
     }
     public struct Track: Decodable, Equatable {
         public let name: String
         public let color: Int
         public let selected, mute, solo, arm: Bool
+        public let group: String?
         public let clips: [Clip]
     }
     public let viewStart, bar, loopStart, loopLength, beat, tempo: Double
@@ -76,6 +119,8 @@ public struct ArrangeData: Decodable, Equatable {
     /// The target clip's range, sent even when it is scrolled out of view: clip.mute and clip.move name it.
     public let targetStart: Double?
     public let targetEnd: Double?
+    public let cues: [Cue]?
+    public let knobs: [KnobInfo]?
 
     public var rowCount: Int { min(8, max(4, rows ?? (dense ? 6 : 4))) }
 
@@ -101,6 +146,7 @@ public struct ArrangeData: Decodable, Equatable {
             loopOn == other.loopOn && loopStart == other.loopStart && loopLength == other.loopLength &&
             rowCount == other.rowCount && wide == other.wide && playing == other.playing &&
             recording == other.recording && targetLabel == other.targetLabel &&
-            targetStart == other.targetStart && targetEnd == other.targetEnd && tracks == other.tracks
+            targetStart == other.targetStart && targetEnd == other.targetEnd &&
+            cues == other.cues && knobs == other.knobs && tracks == other.tracks
     }
 }

@@ -102,6 +102,12 @@ final class Host: NSObject, NSApplicationDelegate {
     private var timelineTimer: Timer?
     var clipView: ClipViewData?
     var arranger = false
+    var backToArranger = false
+    var punchIn = false
+    var punchOut = false
+    var canCaptureMidi = false
+    var reEnableAuto = false
+    var lastArrangeCues = [ArrangeData.Cue]()
     /// The Pigments sound-design editor behind the Device page and the Sound Knobs. Macro names come from its state by id.
     let pigmentsEditor = PigmentsEditor()
     private var pigmentsLoadToken = 0
@@ -313,6 +319,12 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.timelineTimer = nil
                 self.clipView = nil
                 self.arranger = false
+                self.backToArranger = false
+                self.punchIn = false
+                self.punchOut = false
+                self.canCaptureMidi = false
+                self.reEnableAuto = false
+                self.lastArrangeCues = []
                 self.canMakePlayable = false
                 self.looper = LoopSettings()
                 self.sound = nil
@@ -706,9 +718,16 @@ final class Host: NSObject, NSApplicationDelegate {
         if let d = state.deviceLocked { self.deviceLocked = d }
         if let f = state.follow { self.follow = f }
         if let a = state.arranger { self.arranger = a }
+        if let b = state.backToArranger { self.backToArranger = b }
+        if let pIn = state.punchIn { self.punchIn = pIn }
+        if let pOut = state.punchOut { self.punchOut = pOut }
+        if let cap = state.canCaptureMidi { self.canCaptureMidi = cap }
+        if let re = state.reEnableAuto { self.reEnableAuto = re }
         if let p = state.canMakePlayable { self.canMakePlayable = p }
         if let l = state.looper { self.looper = l }
         self.clipView = state.clipView
+        controls.selectClipWaveformFile(state.clipView?.audio == true ? state.clipView?.filePath : nil)
+        if let cues = state.page?.arrange?.cues { self.lastArrangeCues = cues }
         if let previous = take, previous.state == "count-in",
            let next = state.take, ["recording", "overdub"].contains(next.state) {
             if previous.arranger == false {
@@ -832,7 +851,14 @@ final class Host: NSObject, NSApplicationDelegate {
             legend: controls.legend,
             recordLabel: take?.label,
             knobScope: controls.page?.mode == "Drum" ? sound.flatMap { $0.scope == "Kit" ? "Kit" : $0.scope == "Track" ? nil : "Pad" } : nil,
-            drumClipAvailable: clipView != nil
+            drumClipAvailable: clipView != nil,
+            arranger: arranger,
+            layering: looper.overdub,
+            punchIn: punchIn || (looper.punchIn == true),
+            punchOut: punchOut || (looper.punchOut == true),
+            backToArranger: backToArranger,
+            canCaptureMidi: canCaptureMidi,
+            arrangeHudActive: controls.showsArrangeHud
         )
     }
 
@@ -921,9 +947,11 @@ final class Host: NSObject, NSApplicationDelegate {
         if showClip {
             let labels = mode == "Drum" ? drumLabels : controls.page?.softLabels ?? []
             let active = mode == "Drum" ? (sound?.scope == "Kit" ? [4, 5] : [5]) : controls.page?.softActive ?? []
-            let beat = clipView?.playheadBeat(at: DispatchTime.now().uptimeNanoseconds, clockOffset: controls.clockOffset)
-            let recording = clipView?.recording == true || clipView?.overdub == true
-            liveFaces[1] = .clipView(clipView, playhead: beat, heldPitches: recording ? bank.activePitches : [],
+            var displayClip = clipView
+            displayClip?.waveform = controls.clipWaveform
+            let beat = displayClip?.playheadBeat(at: DispatchTime.now().uptimeNanoseconds, clockOffset: controls.clockOffset)
+            let recording = displayClip?.recording == true || displayClip?.overdub == true
+            liveFaces[1] = .clipView(displayClip, playhead: beat, heldPitches: recording ? bank.activePitches : [],
                                      softLabels: Array(labels.dropFirst(4)),
                                      softActive: Set(active.filter { $0 >= 4 }.map { $0 - 4 }), status: status)
         }
@@ -937,26 +965,25 @@ final class Host: NSObject, NSApplicationDelegate {
             timelineTimer = nil
         }
         if controls.patternHeld && arranger {
-            let start = looper.startBar
-            let end = looper.endBar
-            let len = looper.lengthBars
-            let lenText = abs(len.rounded() - len) < 0.05
-                ? "\(Int(len.rounded())) bar\(Int(len.rounded()) == 1 ? "" : "s")"
-                : String(format: "%.2g bars", len)
-            let spanText = start == end ? "Bar \(start)" : "Bars \(start)–\(end)"
-            let loopOverlay = ControlPage.knobOverlay(
-                title: looping ? "Loop Brace · \(spanText)" : "Loop Off · \(spanText)",
-                subtitle: lenText,
-                rows: [
-                    ("Position", "Bar \(start)", min(1.0, Double(max(0, start - 1)) / 64.0)),
-                    ("Start", "Bar \(start)", min(1.0, Double(max(0, start - 1)) / 64.0)),
-                    ("End", "Bar \(end + 1)", min(1.0, len / 16.0)),
-                    ("Playhead", "Scrub", 0.5),
-                    ("", "", 0), ("", "", 0), ("", "", 0), ("", "", 0)
-                ],
-                footer: "◀ ▶ shift section · SHIFT for beats · D5 bar 1"
+            let hud = PanelFace.PatternHUD(
+                startBar: looper.startBar,
+                endBar: looper.endBar,
+                lengthBars: looper.lengthBars,
+                loopStart: looper.loopStart ?? 0,
+                loopLength: looper.loopLength ?? (Double(looper.bars) * (looper.bar ?? 4)),
+                bar: looper.bar ?? 4,
+                playhead: looper.playhead ?? 0,
+                playheadLabel: looper.playheadBarBeat,
+                looping: looping,
+                overdub: looper.overdub,
+                punchIn: punchIn || (looper.punchIn == true),
+                punchOut: punchOut || (looper.punchOut == true),
+                cues: lastArrangeCues
             )
-            liveFaces = [.controls(loopOverlay, panel: 0, status: status), .controls(loopOverlay, panel: 1, status: status)]
+            if mode != "Arrange" || controls.page?.arrange == nil {
+                liveFaces[0] = .patternHUD(hud, panel: 0, status: status)
+            }
+            liveFaces[1] = .patternHUD(hud, panel: 1, status: status)
         } else if controls.showsSoundKnobs, let sound = sound.map(pigmentsLabels) {
             liveFaces = [.controls(sound, panel: 0, status: status), .controls(sound, panel: 1, status: status)]
         }
@@ -1353,12 +1380,12 @@ final class Host: NSObject, NSApplicationDelegate {
             lights.setWhiteButton(.play, brightness: livePlaying ? 63 : 16)
             lights.setWhiteButton(.stop, brightness: livePlaying ? 16 : 63)
             lights.setWhiteButton(.tap, brightness: 16)
-            lights.setWhiteButton(.auto, brightness: autoArm ? 63 : 12)
+            lights.setWhiteButton(.auto, brightness: (autoArm || (arranger && reEnableAuto)) ? 63 : 12)
             lights.setWhiteButton(.lock, brightness: deviceLocked ? 63 : 12)
             lights.setWhiteButton(.follow, brightness: follow ? 63 : 12)
             lights.setWhiteButton(.restart, brightness: looping ? 42 : 12)
             lights.setWhiteButton(.arranger, brightness: mode == "Arrange" ? 63 : arranger ? 36 : 12)
-            lights.setWhiteButton(.duplicate, brightness: 14)
+            lights.setWhiteButton(.duplicate, brightness: controls.duplicateHeld ? 63 : 14)
             lights.setWhiteButton(.macroSet, brightness: 14)
             lights.setWhiteButton(.variation, brightness: 14)
             // Pigments editor: SAMPLING holds mod assign, SHIFT + FILE saves.

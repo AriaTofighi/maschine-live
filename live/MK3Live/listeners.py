@@ -66,7 +66,9 @@ class StateListeners:
         watch = self.watch
         track = song.view.selected_track
         watch(song, "is_playing tempo metronome session_automation_record session_record arrangement_overdub "
-                    "loop loop_start loop_length record_mode signature_numerator signature_denominator")
+                    "loop loop_start loop_length record_mode signature_numerator signature_denominator "
+                    "back_to_arranger punch_in punch_out can_capture_midi re_enable_automation_enabled")
+        watch(song, "cue_points")
         def count_changed(*args):
             self.count_in_ns = time.monotonic_ns() if song.is_counting_in else None
             self.changed()
@@ -75,7 +77,9 @@ class StateListeners:
         watch(song.view, "selected_track selected_scene highlighted_clip_slot detail_clip", True)
         watch(song.view, "follow_song")
         watch(track, "name color mute solo arm", drum=pages.mode in ("Drum", "Keys", "Chords", "Step"))
+        watch(track.mixer_device, "volume panning")
         watch(track.mixer_device.volume, "value")
+        watch(getattr(track.mixer_device, "panning", None), "value")
         mode = pages.mode
         if can_show_clip_view(pages):
             slot, clip, owner = clip_view_target(song, pages)

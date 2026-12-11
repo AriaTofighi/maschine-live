@@ -205,12 +205,12 @@ class DrumControls:
                     layoutTrack=str(source.name)[:48] if source is not None else "", canReference=can_reference,
                     record=record, generation=self.generation)
 
-    def apply(self, cmd, song):
+    def apply(self, cmd, song, arranger=False, mode=None):
         # A mouse edit can have arrived since the last snapshot was sent.
         state = self.snapshot(song)
         if cmd.get("generation") != self.generation:
             return False
-        _, rack, slot, clip, _, _, candidate, can_reference = self.binding
+        target, rack, slot, clip, _, _, candidate, can_reference = self.binding
         action = cmd.get("action")
         if action == "drum.reference" and can_reference:
             self.reference = candidate
@@ -239,11 +239,21 @@ class DrumControls:
                 rack.view.selected_drum_pad = pad
                 return True
             if action == "drum.clear":
-                target_slot = getattr(song.view, "highlighted_clip_slot", None) or slot
-                target_clip = target_slot.clip if target_slot is not None and getattr(target_slot, "has_clip", False) else clip
+                if arranger:
+                    from . import arrangement
+                    detail = getattr(song.view, "detail_clip", None)
+                    if detail is not None and detail in getattr(target, "arrangement_clips", ()):
+                        target_clip = detail
+                    else:
+                        target_clip = arrangement.clip_at(song, target)
+                else:
+                    target_slot = getattr(song.view, "highlighted_clip_slot", None) or slot
+                    target_clip = target_slot.clip if target_slot is not None and getattr(target_slot, "has_clip", False) else clip
                 if target_clip is None or not getattr(target_clip, "is_midi_clip", False):
                     return False
-                existing = list(target_clip.get_notes_extended(note, 1, 0, max(1.0, float(target_clip.length))))
+                span = max(1.0, float(getattr(target_clip, "length", 0.0) or 0.0),
+                           float(getattr(target_clip, "loop_end", 0.0) or 0.0))
+                existing = list(target_clip.get_notes_extended(note, 1, 0, span))
                 if not existing:
                     return True
                 song.begin_undo_step()

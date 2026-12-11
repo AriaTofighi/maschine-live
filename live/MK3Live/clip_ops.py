@@ -4,8 +4,10 @@ from .looping import clip_name
 from .step import NOTE_NAMES, make_note, undo_step
 
 
-def resolve_edit_clip(song, arranger, route_track):
+def resolve_edit_clip(song, arranger, route_track, mode=None):
     if arranger:
+        if mode == "Arrange":
+            return None, arrangement.timeline_target(song)
         return None, arrangement.edit_clip(song, route_track)
     slot = getattr(song.view, "highlighted_clip_slot", None)
     if getattr(slot, "has_clip", False):
@@ -67,7 +69,7 @@ class ClipOps:
 
     def apply(self, cmd, song, pages, drums, looper):
         action = cmd["action"]
-        _, clip = resolve_edit_clip(song, pages.arranger, pages.route_track)
+        _, clip = resolve_edit_clip(song, pages.arranger, pages.route_track, mode=pages.mode)
         if action == "clip.paste":
             return self.paste(song, pages, clip)
         if action == "clip.clear_auto":
@@ -154,7 +156,7 @@ class ClipOps:
                     or slot not in getattr(owner, "clip_slots", ())):
                 return False, "Select an empty MIDI slot"
         elif clip is None and pages.arranger and source is not None:
-            target = pages.route_track or track
+            target = track if pages.mode == "Arrange" else (pages.route_track or track)
             if not getattr(target, "has_midi_input", False) or getattr(target, "is_frozen", False):
                 return False, "Select a MIDI track"
             with undo_step(song):

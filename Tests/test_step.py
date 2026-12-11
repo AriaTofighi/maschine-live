@@ -61,6 +61,22 @@ class StepTests(unittest.TestCase):
         self.assertTrue(self.cmd("soft", index=2))
         self.assertEqual(made, [(6, 12)])
 
+    def test_create_arrangement_clip_while_playing_anchors_to_loop_without_seeking(self):
+        made = []
+        self.track.name = "Kit"
+        self.track.arrangement_clips = []
+        self.track.create_midi_clip = lambda start, length: made.append((start, length))
+        self.song.is_playing = True
+        self.song.current_song_time = 2.0
+        self.song.loop = True
+        self.song.loop_start = 12.0
+        self.pages.arranger = True
+        frame = self.pages.snapshot(self.song)
+        self.assertEqual(frame["footer"], "Create a pattern at bar 5")
+        self.assertTrue(self.cmd("soft", index=1))
+        self.assertEqual(made, [(12.0, 6.0)])
+        self.assertEqual(self.song.current_song_time, 2.0)
+
     def arranger_track(self):
         self.track.name = "Kit"
         self.track.arrangement_clips = []

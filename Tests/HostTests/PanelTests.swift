@@ -323,4 +323,53 @@ final class PanelTests: XCTestCase {
         let layout15 = try makeLayout(liveSelected: 15)
         XCTAssertTrue(PanelFace.drums(layout15, selectedIndex: nil).rendersSame(as: second))
     }
+
+    func testAudioClipViewAndRetainedPlayheadMatchFullRedraw() throws {
+        let payload: [String: Any] = [
+            "name": "Vox Loop", "color": 0x33AAFF, "minPitch": 0, "maxPitch": 127,
+            "isDrum": false, "isAudio": true, "playing": true, "recording": false, "overdub": false,
+            "tempo": 120, "beat": 1.0, "bar": 4, "loopStart": 0, "loopEnd": 8, "anchorNs": 1_000_000_000,
+            "lanes": [], "notes": [], "gainText": "-3.0 dB", "pitchCoarse": 2, "warping": true, "looping": true
+        ]
+        var view = try JSONDecoder().decode(ClipViewData.self, from: JSONSerialization.data(withJSONObject: payload))
+        view.waveform = Waveform(peaks: (0..<96).map { Float($0 % 10) / 10 }, seconds: 4.0)
+        let first = PanelFace.clipView(view, playhead: 1.0, heldPitches: [], softLabels: [], softActive: [], status: nil)
+        let second = PanelFace.clipView(view, playhead: 4.5, heldPitches: [], softLabels: [], softActive: [], status: nil)
+        assertRetainedFrames([first, second])
+    }
+
+    func testArrangeHudCuesGroupBadgesAndPatternHudRenderCleanly() throws {
+        let payload: [String: Any] = [
+            "mode": "Arrange", "generation": 1,
+            "arrange": [
+                "viewStart": 0, "viewBars": 8, "bar": 4, "trackOffset": 0, "totalTracks": 1,
+                "dense": false, "wide": false, "loopOn": true, "loopStart": 4, "loopLength": 16,
+                "playing": true, "recording": false, "beat": 9, "anchorNs": 1_000_000_000, "tempo": 120,
+                "cues": [[4, "Verse"], [16, "Chorus"]],
+                "knobs": [["Position", "Bar 2"], ["Start", "Bar 2"], ["End", "Bar 5"], ["Playhead", "3.2"],
+                          ["Zoom", "8 bars"], ["Scroll", "Bars 1–8"], ["Vol", "-3 dB"], ["Cutoff", "1.2 kHz"]],
+                "tracks": [["name": "Lead", "color": 0x33AAFF, "selected": true, "mute": false,
+                            "solo": false, "arm": true, "group": "A", "clips": [[4, 20, "Hook", 0x33AAFF, 1, false, true, 8]]]]
+            ]
+        ]
+        let page = try JSONDecoder().decode(ControlPage.self, from: JSONSerialization.data(withJSONObject: payload))
+        let plainStatus = StatusContext(trackName: "Lead", trackColor: 0x33AAFF, playing: true, tempo: 120,
+                                        arranger: true, layering: false, punchIn: true, backToArranger: true,
+                                        arrangeHudActive: false)
+        var hudStatus = plainStatus
+        hudStatus.arrangeHudActive = true
+        hudStatus.touchedKnobs = [0]
+        XCTAssertNotEqual(MK3DisplayProtocol.rgb565(from: PanelFace.controls(page, panel: 0, status: plainStatus).render()),
+                          MK3DisplayProtocol.rgb565(from: PanelFace.controls(page, panel: 0, status: hudStatus).render()))
+
+        let hud = PanelFace.PatternHUD(startBar: 2, endBar: 5, lengthBars: 4, loopStart: 4, loopLength: 16,
+                                       bar: 4, playhead: 9, playheadLabel: "3.2", looping: true,
+                                       overdub: false, punchIn: true, punchOut: true,
+                                       cues: [.init(time: 4, name: "Verse")])
+        for panel in [0, 1] {
+            let img = try XCTUnwrap(PanelFace.patternHUD(hud, panel: panel, status: plainStatus).render().makeImage())
+            XCTAssertEqual(img.width, 480)
+            XCTAssertEqual(img.height, 272)
+        }
+    }
 }

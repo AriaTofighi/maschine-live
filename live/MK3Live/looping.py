@@ -68,7 +68,10 @@ class Looper:
         return dict(bars=self.bars, overdub=self.overdub, grid=self.grid, triplet=self.triplet,
                     strength=int(STRENGTHS[self.strength] * 100), gridLabel=self.grid_label(),
                     recordQuantize=record_q != 0,
-                    loopStart=round(loop_start, 2), loopLength=round(loop_length, 2), bar=bar)
+                    loopStart=round(loop_start, 2), loopLength=round(loop_length, 2), bar=bar,
+                    playhead=round(float(getattr(song, "current_song_time", 0.0) or 0.0), 2),
+                    punchIn=bool(getattr(song, "punch_in", False)),
+                    punchOut=bool(getattr(song, "punch_out", False)))
 
     def apply_setting(self, cmd, song):
         """PATTERN and EVENTS menus. Returns (ok, message)."""

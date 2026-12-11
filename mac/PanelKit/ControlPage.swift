@@ -70,6 +70,13 @@ public struct StatusContext: Equatable {
     public var knobScope: String?
     /// Drum D6 is available when Live provides a clip view.
     public var drumClipAvailable: Bool
+    public var arranger: Bool
+    public var layering: Bool
+    public var punchIn: Bool
+    public var punchOut: Bool
+    public var backToArranger: Bool
+    public var canCaptureMidi: Bool
+    public var arrangeHudActive: Bool
     /// Replaces the D1–D8 labels while a modifier menu is held.
     public var buttonMenu: ButtonMenu?
     /// Replaces both displays with what each button does on this page while SHIFT is held.
@@ -83,7 +90,9 @@ public struct StatusContext: Equatable {
                 masterMode: String = "", stripMode: String = "Pitch", noteRepeat: NoteRepeatStatus? = nil,
                 touchedKnobs: Set<Int> = [], toast: String? = nil, canMakePlayable: Bool = false,
                 buttonMenu: ButtonMenu? = nil, legend: [LegendLine]? = nil, recordLabel: String? = nil,
-                knobScope: String? = nil, drumClipAvailable: Bool = false) {
+                knobScope: String? = nil, drumClipAvailable: Bool = false,
+                arranger: Bool = false, layering: Bool = true, punchIn: Bool = false, punchOut: Bool = false,
+                backToArranger: Bool = false, canCaptureMidi: Bool = false, arrangeHudActive: Bool = false) {
         self.trackName = trackName
         self.trackColor = trackColor
         self.padMode = padMode
@@ -104,6 +113,13 @@ public struct StatusContext: Equatable {
         self.recordLabel = recordLabel
         self.knobScope = knobScope
         self.drumClipAvailable = drumClipAvailable
+        self.arranger = arranger
+        self.layering = layering
+        self.punchIn = punchIn
+        self.punchOut = punchOut
+        self.backToArranger = backToArranger
+        self.canCaptureMidi = canCaptureMidi
+        self.arrangeHudActive = arrangeHudActive
     }
 }
 

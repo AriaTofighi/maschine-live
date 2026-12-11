@@ -4,6 +4,11 @@ public struct Waveform: Equatable {
     public let peaks: [Float]
     public let seconds: Double
 
+    public init(peaks: [Float], seconds: Double) {
+        self.peaks = peaks
+        self.seconds = seconds
+    }
+
     public static func read(_ url: URL, cancelled: () -> Bool = { false }) throws -> Waveform? {
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let length = file.length

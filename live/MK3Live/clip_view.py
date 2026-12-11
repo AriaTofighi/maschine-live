@@ -73,7 +73,7 @@ def clip_view_target(song, pages):
             if getattr(slot, "has_clip", False) and any(recording_flags(slot.clip)):
                 return slot, slot.clip, track
 
-    slot, clip = resolve_edit_clip(song, pages.arranger, pages.route_track)
+    slot, clip = resolve_edit_clip(song, pages.arranger, pages.route_track, mode=pages.mode)
     if clip is not None:
         parent = getattr(clip, "canonical_parent", None)
         if getattr(clip, "is_arrangement_clip", pages.arranger):
@@ -141,19 +141,33 @@ class ClipViewReader:
             if playing:
                 beat = max(0., float(getattr(song, "current_song_time", 0.)) - origin)
         else:
-            if not getattr(clip, "is_midi_clip", False):
-                return None
             self.clip = clip
+            is_audio = not getattr(clip, "is_midi_clip", False)
             recording, overdub = recording_flags(clip) if playing else (False, False)
             playing = playing and bool(getattr(clip, "is_playing", False) or recording or overdub)
             start, end = bounds(clip)
+            if is_audio and end <= start and hasattr(clip, "start_time") and hasattr(clip, "end_time"):
+                start, end = 0., max(0., float(clip.end_time) - float(clip.start_time))
             if recording and not getattr(clip, "looping", False):
                 # A new take can have zero length, then grow with every recorded event.
                 end = max(end, start+size)
             if end <= start:
                 return None
             if playing:
-                beat = max(0., float(getattr(clip, "playing_position", start)) - start)
+                beat = max(0., float(getattr(clip, "playing_position", start) or start) - start)
+            if is_audio:
+                loop_key = (clip, start, end, origin, pages.arranger, "audio")
+                return dict(self.anchor.read(loop_key, beat % (end-start), playing, float(song.tempo)),
+                            name=clip_name(clip),
+                            color=int(getattr(clip, "color", 0) or 0),
+                            isAudio=True, isDrum=False, loopStart=start, loopEnd=end, bar=bar,
+                            recording=recording, overdub=False, minPitch=0, maxPitch=127, lanes=[], notes=[],
+                            filePath=str(getattr(clip, "file_path", "") or "")[:2048],
+                            gainText=str(getattr(clip, "gain_display_string", "") or "")[:16],
+                            pitchCoarse=int(getattr(clip, "pitch_coarse", 0) or 0),
+                            warping=bool(getattr(clip, "warping", False)),
+                            looping=bool(getattr(clip, "looping", False)),
+                            muted=bool(getattr(clip, "muted", False)))
             raw = clip.get_notes_extended(0, 128, start, end-start)
 
         rack = visible_rack(getattr(track, "devices", ()))
@@ -169,5 +183,5 @@ class ClipViewReader:
         return dict(self.anchor.read(loop_key, beat % (end-start), playing, float(song.tempo)),
                     name=clip_name(clip) if clip is not None else "Ready to record",
                     color=int(getattr(clip if clip is not None else track, "color", 0) or 0),
-                    isDrum=rack is not None, loopStart=start, loopEnd=end, bar=bar, recording=recording,
+                    isAudio=False, isDrum=rack is not None, loopStart=start, loopEnd=end, bar=bar, recording=recording,
                     overdub=overdub, minPitch=low, maxPitch=high, lanes=lanes, notes=notes)

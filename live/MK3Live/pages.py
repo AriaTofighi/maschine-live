@@ -74,6 +74,7 @@ class Pages:
         self.last_param = None  # (param, monotonic time) of the last Device/Mixer/Channel knob used
         self.arranger = False
         self.route_track = None
+        self.group_offset = 0
 
     @property
     def pad_mode(self):
@@ -377,7 +378,7 @@ class Pages:
             return dict(
                 mode=mode, generation=self.generation, title=title, subtitle=subtitle, rows=rows, footer="",
                 banks=list(self.layers), activeBank=self.layer,
-                softLabels=["Volume", "Pan", send_name[:12] if self.layer == 2 else "Sends", "Returns", "", "", "", "New track · " + group_slot(len(getattr(song, "visible_tracks", getattr(song, "tracks", ()))))],
+                softLabels=["Volume", "Pan", send_name[:12] if self.layer == 2 else "Sends", "Returns", "", "", "New audio", "New MIDI · " + group_slot(len(getattr(song, "visible_tracks", getattr(song, "tracks", ()))))],
                 softActive=active,
             )
         if mode == "Channel":

@@ -214,6 +214,10 @@ class Launcher:
             return False
         if action == "page.soft":
             if i < len(scenes):
+                if cmd.get("fine") is True:
+                    from . import arrangement
+                    ok, pages.notice = arrangement.stamp_scene(song, scene_index=self.y + i, bars=pages.looper_bars)
+                    return ok
                 scenes[i].fire()
                 return True
             if 4 <= i < 4 + len(tracks):

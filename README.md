@@ -41,10 +41,10 @@ Switch pages with the buttons on the MK3 or the page bar at the top of the windo
 | Page | MK3 button | What it does |
 | --- | --- | --- |
 | Drum | PAD MODE | Pads play the Drum Rack. Arrows change the Rack bank. Buttons 1–4 undo, redo, capture MIDI and quantize. Button 5 switches the knobs between the whole kit and the last pad you hit. Button 6 switches between the MIDI clip and pad details. Button 8 shows **Make playable** when the selected track isn't the one the pads play. |
-| Mixer | MIXER | Buttons 1–4 show Volume, Pan, Sends (press again for the next send) and Returns. Button 8 creates a new playable MIDI track. Knobs adjust. Arrows move 8 tracks. |
+| Mixer | MIXER | Buttons 1–4 show Volume, Pan, Sends (press again for the next send) and Returns. Button 7 creates a new audio track; Button 8 creates a new playable MIDI track. Knobs adjust. Arrows move 8 tracks. |
 | Device | PLUG-IN | Knobs edit the selected device. Hold SHIFT for fine moves. The 4-way knob picks a device and a bank, push it to enter a Rack. PLUG-IN again turns the device on or off. ERASE + PLUG-IN deletes it. |
 | Channel | CHANNEL | Knobs edit the selected track's volume, pan, sends and cue. Arrows pick the track. SHIFT + CHANNEL creates a new playable MIDI track from any page. |
-| Arrange | ARRANGER | View four or six timeline tracks beside the active MIDI clip. D5 spans both displays, D6 changes track density. SHIFT + ARRANGER switches Live’s desktop view. |
+| Arrange | ARRANGER | View four, six, or eight timeline tracks beside the active MIDI or audio clip. D1 fits loop to clip, D2–D4 jump/set locators, D5 spans both displays, D6 cycles track rows, D7 toggles Loop, D8 moves loop to playhead or exits Session override. Touch Knobs 1–8 for loop, zoom, scroll, track volume and sound/pan. SHIFT + ARRANGER switches Live’s desktop view. |
 | Session | SCENE | Pads launch a 4 × 4 block of clips. Top buttons launch scenes and stop tracks. Hold REC and press an empty slot to record. |
 | Keys | KEYBOARD | Pads play notes. Arrows change octave. The 4-way knob changes root and scale. Button 6 switches between the MIDI clip and pad details. Button 8 shows **Make playable** when needed. |
 | Chords | CHORDS | Pads play chords in Live's scale. Arrows change octave. NOTES strip mode strums. |
@@ -104,15 +104,17 @@ While Live shows Arrangement View, the same buttons build loops on the timeline.
 
 | Button | Arrangement View |
 | --- | --- |
-| REC | Sets the loop brace to the chosen length at the playhead, turns on MIDI Arrangement Overdub so each pass layers, and records. Press again to stop recording and keep playing. |
-| Hold PATTERN | D1–D4: 1, 2, 4 or 8 bars · D5: jump loop & playhead to bar 1 · D6: loop on/off · D7: layer on/off · D8: move loop to playhead · **Knobs 1–4:** slide Position, move Start edge, move End edge, scrub Playhead (hold SHIFT for beats) · **◀ ▶:** shift previous/next section · **4D encoder:** slide brace. |
-| Tap PATTERN | Moves the loop brace to the next section, same length. SHIFT + tap moves to the previous section. |
+| REC | Sets the loop brace to the chosen length at the playhead, turns on MIDI Arrangement Overdub when Layer is active, and records (with a 1-bar pre-roll when Punch is on). Press again to stop recording and keep playing. Hold **ERASE + REC** while recording to scrap the take and retry immediately. |
+| Hold PATTERN | Keeps the timeline visible on the left and opens the Loop & Playhead HUD on the right. D1–D4: 1, 2, 4 or 8 bars · D5: jump loop & playhead to bar 1 · D6: Punch in/out on/off · D7: Layer / Replace · D8: move loop to playhead · **Knobs 1–4:** slide Position, move Start edge, move End edge, scrub Playhead (hold SHIFT for beats) · **◀ ▶:** shift previous/next section · **4D encoder:** slide brace · **4D push:** fit loop to clip. |
+| Tap PATTERN | Creates an empty MIDI clip spanning the loop brace (or chosen bar length at the playhead). |
 | STOP | Stops playback. Press STOP again while stopped to rewind to the loop start (or bar 1). |
 | RESTART | Plays from the loop start. |
-| EVENTS | Quantizes the clip in Detail View, or the clip under the playhead where the pads play. |
-| DUPLICATE | Copies that clip right after itself. **SHIFT + DUPLICATE** copies every track's clips inside the loop brace to the next section and advances the brace. |
-| ERASE + REC / DUPLICATE | Deletes the active Arrangement clip. |
-| SHIFT + CHANNEL | Creates a new playable MIDI track right after the selected track (also Mixer D8). |
+| EVENTS | Quantizes the active clip (in Arrange Split View, always the targeted clip). |
+| DUPLICATE | Copies that clip right after itself. **SHIFT + DUPLICATE** copies every track's clips inside the loop brace to the next section and advances the brace. Hold **DUPLICATE + GROUP A–H** to duplicate that track. |
+| ERASE + REC / DUPLICATE | Deletes the active Arrangement clip (while recording, **ERASE + REC** scraps and retries the take). **ERASE + Drum Pad** clears that drum lane from the active Arrangement clip. |
+| SHIFT + SCENE | Stamps the selected (or playing) Session scene onto the Arrangement timeline and advances the loop brace. Also **SHIFT + D1–D4** on Session stamps that scene. |
+| SHIFT + CHANNEL | Creates a new playable MIDI track at the end of the Set (also Mixer D8; Mixer D7 creates an audio track). |
+| AUTO | Re-enables overridden Arrangement automation when active, otherwise toggles automation arm. |
 
 Session View keeps the clip-slot behaviour above. Press ARRANGER to open the timeline on the MK3 and in Live. SHIFT + ARRANGER toggles Live’s desktop view while keeping the current MK3 page.
 

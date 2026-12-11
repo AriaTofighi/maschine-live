@@ -24,7 +24,42 @@ public enum PanelFace: Equatable {
     case drums(DrumLayout, selectedIndex: Int? = nil, status: StatusContext? = nil)
     case drumDetail(pad: DrumLayout.Pad?, editTrack: String, tempo: Double, playing: Bool, volume: String,
                     recordTarget: String, status: StatusContext? = nil)
+    case patternHUD(PatternHUD, panel: Int, status: StatusContext? = nil)
     case marker(panel: Int, frame: Int)
+
+    public struct PatternHUD: Equatable {
+        public let startBar: Int
+        public let endBar: Int
+        public let lengthBars: Double
+        public let loopStart: Double
+        public let loopLength: Double
+        public let bar: Double
+        public let playhead: Double
+        public let playheadLabel: String
+        public let looping: Bool
+        public let overdub: Bool
+        public let punchIn: Bool
+        public let punchOut: Bool
+        public let cues: [ArrangeData.Cue]
+
+        public init(startBar: Int, endBar: Int, lengthBars: Double, loopStart: Double, loopLength: Double,
+                    bar: Double, playhead: Double, playheadLabel: String, looping: Bool, overdub: Bool,
+                    punchIn: Bool, punchOut: Bool, cues: [ArrangeData.Cue] = []) {
+            self.startBar = startBar
+            self.endBar = endBar
+            self.lengthBars = lengthBars
+            self.loopStart = loopStart
+            self.loopLength = loopLength
+            self.bar = bar
+            self.playhead = playhead
+            self.playheadLabel = playheadLabel
+            self.looping = looping
+            self.overdub = overdub
+            self.punchIn = punchIn
+            self.punchOut = punchOut
+            self.cues = cues
+        }
+    }
 
     // MARK: - Palette & Type
 
@@ -133,7 +168,8 @@ public enum PanelFace: Equatable {
         switch self {
         case .takeCue, .waiting, .marker: return nil
         case let .track(_, _, s), let .transport(_, _, s), let .controls(_, _, s), let .browser(_, _, _, s),
-             let .pigmentsBrowser(_, _, _, s), let .drums(_, _, s), let .pigmentsEditor(_, _, s): return s
+             let .pigmentsBrowser(_, _, _, s), let .drums(_, _, s), let .pigmentsEditor(_, _, s),
+             let .patternHUD(_, _, s): return s
         case let .clipView(_, _, _, _, _, s), let .drumDetail(_, _, _, _, _, _, s): return s
         }
     }
@@ -143,7 +179,7 @@ public enum PanelFace: Equatable {
         switch self {
         case .track, .drums, .waiting: return 0
         case .takeCue, .transport, .drumDetail, .clipView: return 1
-        case let .controls(_, panel, _), let .pigmentsEditor(_, panel, _): return panel
+        case let .controls(_, panel, _), let .pigmentsEditor(_, panel, _), let .patternHUD(_, panel, _): return panel
         case let .browser(_, detail, _, _), let .pigmentsBrowser(_, detail, _, _): return detail ? 1 : 0
         case let .marker(panel, _): return panel
         }
@@ -154,13 +190,17 @@ public enum PanelFace: Equatable {
         guard let a, let b else { return false }
         let range = (panel * 4)..<(panel * 4 + 4)
         if a.touchedKnobs.filter(range.contains) != b.touchedKnobs.filter(range.contains) ||
-            a.noteRepeat != b.noteRepeat || a.trackColor != b.trackColor || !chromeEqual(a, b) { return false }
+            a.noteRepeat != b.noteRepeat || a.trackColor != b.trackColor ||
+            a.arrangeHudActive != b.arrangeHudActive || !chromeEqual(a, b) { return false }
         if panel == 0 {
             return a.trackName == b.trackName && a.padMode == b.padMode && a.masterMode == b.masterMode
         }
         return a.playing == b.playing && a.recording == b.recording && a.tempo == b.tempo &&
             a.metronome == b.metronome && a.autoArm == b.autoArm &&
             a.deviceLocked == b.deviceLocked && a.stripMode == b.stripMode &&
+            a.arranger == b.arranger && a.layering == b.layering &&
+            a.punchIn == b.punchIn && a.punchOut == b.punchOut &&
+            a.backToArranger == b.backToArranger && a.canCaptureMidi == b.canCaptureMidi &&
             a.toast == b.toast && a.canMakePlayable == b.canMakePlayable && a.recordLabel == b.recordLabel &&
             a.knobScope == b.knobScope && a.drumClipAvailable == b.drumClipAvailable
     }
@@ -332,12 +372,26 @@ public enum PanelFace: Equatable {
             let labelWidth = max(80, measure(state.1, size: 13, weight: .semibold) + 4)
             text(state.1, 26, 265, size: 13, weight: .semibold, color: state.2 == .secondary ? .secondary : .text, width: 200, into: c)
             text(String(format: "%g BPM", (s.tempo * 10).rounded() / 10), 30 + min(200, labelWidth), 265, size: 13, weight: .semibold, width: 90, into: c)
-            var on = [String]()
-            if s.metronome { on.append("Metronome") }
-            if s.autoArm { on.append("Auto-arm") }
-            if s.deviceLocked { on.append("Device locked") }
-            if s.stripMode != "Pitch" { on.append("Strip: " + s.stripMode) }
-            text(on.joined(separator: "   "), 470, 265, size: 13, weight: .medium, color: .secondary, width: 260, align: .right, into: c)
+            var tokens = [(String, RGB)]()
+            if s.arranger {
+                if s.backToArranger { tokens.append(("Session!", .mute)) }
+                tokens.append((s.layering ? "Layer" : "Replace", s.layering ? .secondary : .mute))
+                if s.punchIn || s.punchOut { tokens.append(("Punch", .solo)) }
+                if s.canCaptureMidi && !s.recording { tokens.append(("Capture", .play)) }
+            }
+            if s.metronome { tokens.append(("Metronome", .secondary)) }
+            if s.autoArm { tokens.append(("Auto-arm", .secondary)) }
+            if s.deviceLocked { tokens.append(("Locked", .secondary)) }
+            if s.stripMode != "Pitch" { tokens.append(("Strip: " + s.stripMode, .secondary)) }
+            var rightX: CGFloat = 470
+            let minX: CGFloat = 200
+            for (token, color) in tokens.reversed() {
+                let w = measure(token, size: 13, weight: color == .secondary ? .medium : .semibold)
+                guard rightX - w >= minX else { break }
+                text(token, rightX, 265, size: 13, weight: color == .secondary ? .medium : .semibold,
+                     color: color, width: w + 2, align: .right, into: c)
+                rightX -= w + 12
+            }
         }
     }
 
@@ -633,6 +687,8 @@ public enum PanelFace: Equatable {
             Self.fill(Self.box(12, 16, 8, 240), accent, into: c)
             Self.text(title, 240, 83, size: 26, weight: .semibold, color: accent, width: 422, align: .center, into: c)
             Self.text(value, 240, 193, size: 80, weight: .bold, width: 430, align: .center, into: c)
+        case let .patternHUD(hud, panel, status):
+            Self.renderPatternHUD(hud, panel: panel, status: status, into: c)
         case let .marker(panel, frame):
             canvas.setFillColor(red: panel == 0 ? 0.4 : 0, green: 0.1, blue: panel == 1 ? 0.5 : 0, alpha: 1)
             canvas.fill(bounds)
@@ -679,7 +735,7 @@ public enum PanelFace: Equatable {
 
         switch page.mode {
         case "Arrange":
-            if let data = page.arrange { Self.drawArrangement(data, panel: panel, column: page.arrangementColumn, into: c) }
+            if let data = page.arrange { Self.drawArrangement(data, panel: panel, column: page.arrangementColumn, status: status, into: c) }
         case "Device", "Channel":
             if panel == 0 {
                 var detail = page.subtitle ?? ""
@@ -978,6 +1034,10 @@ extension PanelFace {
         let bars = max(1, ceil(length/view.bar))
         text((recording ? "● REC · " : "") + String(format: "%.0f bars", bars), 474, 48,
              color: recording ? .rec : .secondary, width: 148, align: .right, into: c)
+        if view.audio {
+            drawAudioClip(view, beat: beat, accent: accent, into: c)
+            return
+        }
 
         let heldNotes = recording ? held.map(Int.init) : []
         let pitches: [Int]
@@ -1040,6 +1100,42 @@ extension PanelFace {
         }
     }
 
+    private static func drawAudioClip(_ view: ClipViewData, beat: Double?, accent: RGB, into c: CGContext) {
+        let area = box(16, 62, 448, 128)
+        fill(area, .surface, radius: 8, into: c)
+        if let waveform = view.waveform, !waveform.peaks.isEmpty {
+            let mid = H - (62 + 64)
+            let waveColor = accent.mixed(into: .text, 0.35)
+            c.setFillColor(red: waveColor.r, green: waveColor.g, blue: waveColor.b, alpha: 1)
+            let step = 440.0 / Double(waveform.peaks.count)
+            for (i, peak) in waveform.peaks.enumerated() {
+                let h = max(2, CGFloat(min(1, peak)) * 108)
+                c.fill(CGRect(x: 20 + CGFloat(i) * CGFloat(step), y: mid - h / 2, width: max(1.5, CGFloat(step) - 1.5), height: h))
+            }
+        } else {
+            text("Audio clip", 240, 130, size: 14, weight: .medium, color: .tertiary, width: 420, align: .center, into: c)
+        }
+        if let column = view.column(at: beat) {
+            fill(box(Double(column), 62, 2, 128), view.playing ? .play : .secondary, into: c)
+        }
+        var badges = [(String, RGB)]()
+        if view.muted == true { badges.append(("Muted", .mute)) }
+        if view.warping == true { badges.append(("Warp", .play)) }
+        if view.looping == true { badges.append(("Loop", .text)) }
+        if let gain = view.gainText, !gain.isEmpty { badges.append((gain, .secondary)) }
+        if let pitch = view.pitchCoarse, pitch != 0 {
+            badges.append((pitch > 0 ? "+\(pitch) st" : "\(pitch) st", .secondary))
+        }
+        var bx: CGFloat = 16
+        for (label, color) in badges {
+            let w = measure(label, size: 12, weight: .semibold) + 14
+            guard bx + w <= 464 else { break }
+            fill(box(bx, 206, w, 22), .raised, radius: 5, into: c)
+            text(label, bx + w / 2, 221, size: 12, weight: .semibold, color: color, width: w - 6, align: .center, into: c)
+            bx += w + 8
+        }
+    }
+
     private static func arrangementPlayhead(_ column: Int?, panel: Int) -> Range<Int> {
         guard let column else { return 0..<0 }
         let local = column - panel * 480
@@ -1048,7 +1144,7 @@ extension PanelFace {
         return start < end ? start..<end : 0..<0
     }
 
-    private static func drawArrangement(_ data: ArrangeData, panel: Int, column: Int?, into c: CGContext) {
+    private static func drawArrangement(_ data: ArrangeData, panel: Int, column: Int?, status: StatusContext?, into c: CGContext) {
         guard panel == 0 || data.wide else { return }
         let origin = Double(panel*480)
         let left = panel == 0 ? 84.0 : 0.0
@@ -1064,8 +1160,18 @@ extension PanelFace {
             fill(box(left, top, right-left, height-2), i.isMultiple(of: 2) ? .surface : .raised, into: c)
             if panel == 0 {
                 fill(box(4, top, 78, height-2), track.selected ? .high : .surface, radius: 4, into: c)
-                fill(box(4, top, 4, height-2), .live(track.color), into: c)
-                text(track.name, 11, top + (rows == 8 ? 13 : 16), size: rows == 8 ? 9.5 : compact ? 10.5 : 12, width: rows == 8 ? 56 : 68, into: c)
+                let trackColor = RGB.live(track.color)
+                fill(box(4, top, 4, height-2), trackColor, into: c)
+                let hasGroup = track.group?.isEmpty == false
+                let nameWidth: CGFloat = hasGroup ? (rows == 8 ? 44 : 48) : (rows == 8 ? 56 : 68)
+                text(track.name, 11, top + (rows == 8 ? 13 : 16), size: rows == 8 ? 9.5 : compact ? 10.5 : 12, width: nameWidth, into: c)
+                if let group = track.group, !group.isEmpty {
+                    let pillW: CGFloat = 14, pillH: CGFloat = rows == 8 ? 12 : 14
+                    let pillTop = top + (rows == 8 ? 3 : 4)
+                    fill(box(64, pillTop, pillW, pillH), trackColor, radius: 3, into: c)
+                    text(group, 64 + pillW / 2, pillTop + (rows == 8 ? 10 : 11), size: rows == 8 ? 9 : 10,
+                         weight: .bold, color: trackColor.foreground, width: 12, align: .center, into: c)
+                }
                 var badgeX = 12.0
                 for (active, label, color) in [(track.mute, "M", RGB.mute), (track.solo, "S", .solo), (track.arm, "R", .rec)] where active {
                     if rows == 8 { fill(box(56 + badgeX, top+9, 4, 4), color, radius: 2, into: c) }
@@ -1084,23 +1190,43 @@ extension PanelFace {
                 text(String(format: "%.0f", floor(beat/data.bar)+1), pos+2, 49, size: 10, width: 30, into: c)
             }
         }
+        for cue in data.cues ?? [] {
+            let pos = x(cue.time)
+            guard pos >= left && pos < right - 2 else { continue }
+            fill(box(pos, 38, 2, 14), .mute, into: c)
+            if !cue.name.isEmpty, pos + 4 < right - 20 {
+                text(cue.name, pos + 4, 49, size: 9.5, weight: .semibold, color: .mute, width: min(56, right - pos - 6), into: c)
+            }
+        }
         c.saveGState()
         c.clip(to: box(left, 52, right - left, 192))
         for (i, track) in data.tracks.prefix(rows).enumerated() {
             let top = 54+Double(i)*height
+            let clipHeight = height - (rows == 8 ? 4 : 6)
             for clip in track.clips {
                 let clipStart = x(clip.start), clipEnd = x(clip.end)
                 let start = max(left, clipStart), end = min(right, clipEnd)
                 guard end > start else { continue }
                 let color = RGB.live(clip.color).mixed(into: .bg, clip.muted ? 0.21 : track.mute ? 0.42 : 1)
-                fill(box(max(left - 4, clipStart), top, end - max(left - 4, clipStart) + min(4, clipEnd - end), height - (rows == 8 ? 4 : 6)),
+                fill(box(max(left - 4, clipStart), top, end - max(left - 4, clipStart) + min(4, clipEnd - end), clipHeight),
                      color, radius: rows == 8 ? 3 : 4, into: c)
+                if clip.loopLen > 0.05 {
+                    var seam = clip.start + clip.loopLen
+                    while seam < clip.end - 0.01 {
+                        let sx = x(seam)
+                        if sx > start + 2 && sx < end - 2 {
+                            fill(box(sx, top + 2, 1, max(2, clipHeight - 4)), .bg, into: c)
+                        }
+                        seam += clip.loopLen
+                    }
+                }
                 if clip.muted || clip.targeted, end - start > 3 {
                     stroke(box(start+1, top+1, end-start-2, height - (rows == 8 ? 6 : 8)),
                            clip.targeted ? .text : .tertiary, radius: 3, width: clip.targeted ? 2 : 1, into: c)
                 }
                 if end-start >= 26, panel == 0 || clipStart >= left {
-                    text((clip.muted ? "Off · " : "") + clip.name, start+4, top+height/2, size: rows == 8 ? 9.5 : 11, color: color.foreground, width: end-start-8, into: c)
+                    let prefix = clip.muted && end - start >= 68 ? "Off · " : ""
+                    text(prefix + clip.name, start+4, top+height/2, size: rows == 8 ? 9.5 : 11, color: color.foreground, width: end-start-8, into: c)
                 }
             }
         }
@@ -1117,6 +1243,115 @@ extension PanelFace {
             fill(box(Double(playhead.lowerBound), 32, Double(playhead.count), 212),
                  data.recording ? .rec : data.playing ? .play : .text, into: c)
         }
+        if status?.arrangeHudActive == true, let knobs = data.knobs, !knobs.isEmpty {
+            let touched = status?.touchedKnobs ?? []
+            let startIdx = panel == 1 ? 4 : (!data.wide && touched.contains(where: { $0 >= 4 }) ? 4 : 0)
+            fill(box(0, 214, 480, 32), .bg, into: c)
+            let accent = RGB.live(status?.trackColor)
+            for col in 0..<4 {
+                let idx = startIdx + col
+                let cx = CGFloat(col * 120 + 4)
+                let card = box(cx, 216, 112, 28)
+                let isTouched = touched.contains(idx)
+                fill(card, isTouched ? .high : .surface, radius: 5, into: c)
+                if isTouched { stroke(card, accent, radius: 5, width: 1.5, into: c) }
+                if idx < knobs.count, !knobs[idx].label.isEmpty {
+                    text(knobs[idx].label, cx + 56, 227, size: 9.5, weight: .medium,
+                         color: isTouched ? .text : .secondary, width: 102, align: .center, into: c)
+                    text(knobs[idx].value, cx + 56, 240, size: 11, weight: .semibold,
+                         color: isTouched ? accent : .text, width: 102, align: .center, into: c)
+                }
+            }
+        }
+    }
+
+    private static func renderPatternHUD(_ hud: PatternHUD, panel: Int, status: StatusContext?, into c: CGContext) {
+        let accent = RGB.live(status?.trackColor)
+        if panel == 0 {
+            let len = hud.lengthBars
+            let lenText = abs(len.rounded() - len) < 0.05
+                ? "\(Int(len.rounded())) bar\(Int(len.rounded()) == 1 ? "" : "s")"
+                : String(format: "%.2g bars", len)
+            let spanText = hud.startBar == hud.endBar ? "Bar \(hud.startBar)" : "Bars \(hud.startBar)–\(hud.endBar)"
+            drawTitle(hud.looping ? "Loop · \(spanText)" : "Loop Off · \(spanText)", detail: lenText, into: c)
+
+            let area = box(12, 74, 456, 116)
+            fill(area, .surface, radius: 8, into: c)
+            let barLen = max(1.0, hud.bar)
+            let spanBars = max(16.0, ceil(max(len, 8.0) / 8.0) * 16.0)
+            let loopCenter = hud.loopStart + hud.loopLength / 2
+            let viewStart = max(0.0, floor((loopCenter / barLen - spanBars / 2) / 4.0) * 4.0 * barLen)
+            let viewSpan = spanBars * barLen
+            func rx(_ beat: Double) -> CGFloat { 20 + CGFloat((beat - viewStart) / viewSpan) * 440 }
+            let strideBars = max(1, Int(spanBars / 8))
+            for n in stride(from: 0, through: Int(spanBars), by: strideBars) {
+                let beat = viewStart + Double(n) * barLen
+                let px = rx(beat)
+                fill(box(px, 86, 1, 92), .high, into: c)
+                text(String(Int(floor(beat / barLen)) + 1), px + 3, 98, size: 10, color: .secondary, width: 32, into: c)
+            }
+            if hud.punchIn {
+                let preStart = max(viewStart, hud.loopStart - barLen)
+                let preX = rx(preStart), preEnd = rx(hud.loopStart)
+                if preEnd > preX {
+                    fill(box(preX, 114, preEnd - preX, 34), RGB.solo.mixed(into: .bg, 0.35), radius: 3, into: c)
+                }
+            }
+            let ls = max(20, min(460, rx(hud.loopStart)))
+            let le = max(20, min(460, rx(hud.loopStart + hud.loopLength)))
+            if le > ls {
+                fill(box(ls, 112, le - ls, 38), (hud.looping ? accent : .tertiary).mixed(into: .bg, 0.65), radius: 5, into: c)
+                fill(box(ls, 106, le - ls, 5), hud.looping ? .text : .tertiary, radius: 2, into: c)
+            }
+            for cue in hud.cues {
+                let cx = rx(cue.time)
+                guard cx >= 20 && cx <= 458 else { continue }
+                fill(box(cx, 82, 2, 16), .mute, into: c)
+                if !cue.name.isEmpty {
+                    text(cue.name, cx + 4, 92, size: 9, weight: .semibold, color: .mute, width: 52, into: c)
+                }
+            }
+            let px = rx(hud.playhead)
+            if px >= 20 && px <= 460 {
+                fill(box(px, 82, 2, 100), status?.recording == true ? .rec : status?.playing == true ? .play : .text, into: c)
+            }
+            text("Encoder: slide loop · ◀ ▶: section · Push: fit clip", 12, 224, size: 12.5,
+                 weight: .medium, color: .secondary, width: 456, into: c)
+        } else {
+            drawTitle("Loop & Playhead", detail: hud.overdub ? "Layer" : "Replace", into: c)
+            let cards: [(String, String, RGB)] = [
+                ("Position", "Bar \(hud.startBar)", .text),
+                ("Start", "Bar \(hud.startBar)", .text),
+                ("End", "Bar \(hud.endBar)", .text),
+                ("Playhead", hud.playheadLabel, status?.playing == true ? .play : .text)
+            ]
+            for (col, card) in cards.enumerated() {
+                let cx = CGFloat(col * 120 + 4)
+                let rect = box(cx, 66, 112, 114)
+                let touched = status?.touchedKnobs.contains(col) == true
+                fill(rect, touched ? .high : .surface, radius: 8, into: c)
+                if touched { stroke(rect, accent, radius: 8, width: 1.5, into: c) }
+                text(card.0, cx + 56, 94, size: 13, weight: .medium, color: touched ? .text : .secondary, width: 100, align: .center, into: c)
+                text(card.1, cx + 56, 144, size: 22, weight: .bold, color: card.2, width: 100, align: .center, into: c)
+                text("Knob \(col + 1)", cx + 56, 168, size: 11, weight: .medium, color: .tertiary, width: 100, align: .center, into: c)
+            }
+            let pills: [(String, Bool, RGB)] = [
+                (hud.looping ? "Loop: On" : "Loop: Off", hud.looping, .text),
+                (hud.overdub ? "REC: Layer" : "REC: Replace", !hud.overdub, .mute),
+                ((hud.punchIn || hud.punchOut) ? "Punch: On" : "Punch: Off", hud.punchIn || hud.punchOut, .solo)
+            ]
+            var px: CGFloat = 12
+            for (label, lit, color) in pills {
+                let w = measure(label, size: 12, weight: .semibold) + 16
+                fill(box(px, 194, w, 22), lit ? color.mixed(into: .bg, 0.28) : .surface, radius: 5, into: c)
+                if lit { stroke(box(px, 194, w, 22), color, radius: 5, width: 1, into: c) }
+                text(label, px + w / 2, 209, size: 12, weight: .semibold, color: lit ? color : .secondary, width: w - 6, align: .center, into: c)
+                px += w + 8
+            }
+            text("SHIFT + Knob: beats · ◀ ▶: section · Push: fit clip", 12, 236, size: 12,
+                 weight: .medium, color: .tertiary, width: 456, into: c)
+        }
+        drawStatus(status, panel: panel, into: c)
     }
 
     private func renderPlayheadChange(after previous: PanelFace?, into c: CGContext) -> [MK3DisplayProtocol.DirtyRect]? {
@@ -1136,7 +1371,8 @@ extension PanelFace {
             guard a.arrange?.rendersContent(as: b.arrange) ?? (b.arrange == nil),
                   Self.panelSliceEqual(a.softLabels, b.softLabels, start: p * 4, count: 4),
                   Self.activeEqual(a.softActive, b.softActive, panel: p),
-                  Self.statusEqualForPanel(st, s, panel: p) else { return nil }
+                  Self.statusEqualForPanel(st, s, panel: p),
+                  st?.arrangeHudActive != true, s?.arrangeHudActive != true else { return nil }
             regions = [a.arrangementColumn, b.arrangementColumn].map { Self.arrangementPlayhead($0, panel: p) }
             (top, bottom) = (32, 244)
         default: return nil

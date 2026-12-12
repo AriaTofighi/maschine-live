@@ -25,15 +25,18 @@ public struct CommandResult {
 public final class LiveBridge {
     public typealias Message = [String: Any]
     /// Set only around a physical input handler. Keep attribution local to the host.
+    @TaskLocal public static var hardwareReceivedNS: UInt64?
     @TaskLocal public static var hardwareOrigin: [String: String]?
     public var onSession: ((String?) -> Void)?
     public var onSnapshot: ((Message) -> Void)?
     public var onDecodedSnapshot: ((Message, DrumLayout?, ControlPage?) -> Void)?
     public var onMeter: ((String, Int, [Int]) -> Void)?
     public var onState: ((String, LiveState) -> Void)?
+    public var onUpdate: ((String, LiveState, Set<LiveState.Field>) -> Void)?
     private let decoder = JSONDecoder()
     private var decoded: LiveState?
     private var revision: Int?
+    public var onPublication: ((UInt64?, UInt64, LiveState) -> Void)?
     public var onClockOffset: ((Double) -> Void)?
     private var ping: UInt64?
     public var onTiming: ((Message) -> Void)?
@@ -193,13 +196,7 @@ public final class LiveBridge {
                     write(["kind": "resync", "session": session!])
                     break
                 }
-                decoded?.apply(changes, drumsChanged: msg.drumsChanged, pageChanged: msg.pageChanged,
-                               padNotesChanged: msg.padNotesChanged, padChordsChanged: msg.padChordsChanged,
-                               padLabelsChanged: msg.padLabelsChanged,
-                               takeChanged: msg.takeChanged, soundChanged: msg.soundChanged, clipViewChanged: msg.clipViewChanged,
-                               pigmentsChanged: msg.pigmentsChanged, pigmentsReadChanged: msg.pigmentsReadChanged,
-                               pigmentsRebuildChanged: msg.pigmentsRebuildChanged,
-                               synthChanged: msg.synthChanged)
+                decoded?.apply(changes, changed: msg.changed)
                 self.revision = revision
                 publish(msg, line: line)
             case "meter":
@@ -221,6 +218,8 @@ public final class LiveBridge {
                     trace["applyNs"] = msg.applyNs
                     trace["finishNs"] = msg.finishNs
                     trace["depth"] = msg.depth
+                    trace["benchmark"] = command["benchmark"]
+                    trace["hardwareReceivedNs"] = command["_receivedNs"]
                     trace["hardware"] = command["_hardware"]
                     trace["mode"] = command["mode"]
                     trace["action"] = action
@@ -243,9 +242,14 @@ public final class LiveBridge {
     }
 
     private func publish(_ msg: WireMessage, line: Data) {
-        if msg.pageChanged, let levels { decoded?.page?.applyMeters(levels.meters, generation: levels.generation) }
-        if let receiver = onState, let session, let decoded {
-            DispatchQueue.main.async { receiver(session, decoded) }
+        if msg.changed.contains(.page), let levels { decoded?.page?.applyMeters(levels.meters, generation: levels.generation) }
+        if let session, let decoded, onUpdate != nil || onState != nil {
+            let changed = msg.changed
+            DispatchQueue.main.async { [onState, onUpdate, onPublication, ns = msg.ns, start = msg.start] in
+                if let ns { onPublication?(start, ns, decoded) }
+                onUpdate?(session, decoded, changed)
+                onState?(session, decoded)
+            }
         }
         // Legacy dictionary observers can still inspect arbitrary fields from older scripts.
         guard onSnapshot != nil || onDecodedSnapshot != nil,
@@ -295,9 +299,10 @@ public final class LiveBridge {
 
     public func command(_ action: String, session expected: String?, fields: Message) {
         let origin = Self.hardwareOrigin
+        let received = Self.hardwareReceivedNS
         queue.async { [self] in
             guard self.authenticated, let id = self.session, id == expected else { return }
-            if action == "gesture.held" || action == "page.held" {
+            if ["gesture.held", "page.held", "sound.held", "transport.auto_held"].contains(action) {
                 // While Live is busy, a single queued renewal for this gesture is sufficient.
                 if self.inflight.values.contains(where: {
                     $0["action"] as? String == action && $0["gesture"] as? String == fields["gesture"] as? String
@@ -305,6 +310,7 @@ public final class LiveBridge {
             }
             var message = fields
             message["_hardware"] = origin
+            message["_receivedNs"] = received
             message["kind"] = "command"
             message["session"] = id
             message["action"] = action
@@ -338,7 +344,10 @@ public final class LiveBridge {
         var lhs = first, rhs = next
         lhs.removeValue(forKey: "delta")
         rhs.removeValue(forKey: "delta")
+        let firstReceived = lhs.removeValue(forKey: "_receivedNs")
+        rhs.removeValue(forKey: "_receivedNs")
         guard NSDictionary(dictionary: lhs).isEqual(to: rhs) else { return nil }
+        lhs["_receivedNs"] = firstReceived
         lhs["delta"] = a + b
         return lhs
     }
@@ -357,6 +366,7 @@ public final class LiveBridge {
             command["sentNs"] = DispatchTime.now().uptimeNanoseconds
             inflight[nextID] = command
             command.removeValue(forKey: "_hardware")
+            command.removeValue(forKey: "_receivedNs")
             write(command)
         }
     }

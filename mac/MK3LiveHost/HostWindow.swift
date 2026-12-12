@@ -416,9 +416,8 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
                                      insets: NSEdgeInsets(top: 8, left: 16, bottom: 16, right: 16))
         column.widthAnchor.constraint(equalToConstant: 392).isActive = true
         let bench = Host.makeWindow(title: "Diagnostics", content: column, utility: true)
-        bench.makeKeyAndOrderFront(nil)
         benchWindow = bench
-        inputTrace.setObserveLatest(true)
+        bench.makeKeyAndOrderFront(nil)
     }
 
     // MARK: Menus

@@ -1,5 +1,6 @@
 """Drive the production session worker and transport with an in-memory Live Song."""
 from pathlib import Path
+import select
 import sys
 import time
 from types import SimpleNamespace
@@ -295,11 +296,15 @@ if __name__ == "__main__":
             time.sleep(1.7)  # Longer than the former retry/disconnect deadline.
             song.is_playing = True
         song.start_playing = slow_play
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + (4200 if "--benchmark" in sys.argv else 8)
     try:
         while time.monotonic() < deadline:
-            transport.tick(connection.active, song)
-            time.sleep(0.012)
+            connection.tick(transport, song)
+            if "--loopback" in sys.argv and connection.active:
+                # Wake on a command rather than burning a core spinning or waiting for a timer.
+                select.select([connection.active.sock], [], [], 0.05)
+            else:
+                time.sleep(0.010 if "--benchmark" in sys.argv else 0.012)
             if song.view.selected_track.name == "Stopped from MK3":
                 assert len(transport.queue_wait_ms) == 4 and min(transport.queue_wait_ms) >= 0
                 time.sleep(0.1)

@@ -63,7 +63,7 @@ final class QuickFixTests: XCTestCase {
         var state = try XCTUnwrap(snapshot.fields)
         let delta = try JSONDecoder().decode(WireMessage.self, from: Data(
             #"{"v":1,"kind":"delta","base":1,"revision":2,"changes":{"follow":false}}"#.utf8))
-        state.apply(try XCTUnwrap(delta.fields), drumsChanged: false, pageChanged: false)
+        state.apply(try XCTUnwrap(delta.fields), changed: delta.changed)
         XCTAssertEqual(state.follow, false)
         XCTAssertEqual(state.canMakePlayable, true)
     }
@@ -77,7 +77,7 @@ final class QuickFixTests: XCTestCase {
             "selected": "Synth", "tempo": 120, "playing": false, "padMode": "Keys",
             "page": ["mode": "Keys", "generation": 1], "clipView": clipFields
         ])
-        XCTAssertTrue(snapshot.clipViewChanged)
+        XCTAssertTrue(snapshot.changed.contains(.clipView))
         var state = try XCTUnwrap(snapshot.fields)
         let original = try XCTUnwrap(state.clipView)
         XCTAssertEqual(original.notes, [[60, 1, 0.5, 100, 0]])
@@ -88,10 +88,9 @@ final class QuickFixTests: XCTestCase {
             let message = try decode(WireMessage.self, [
                 "v": 1, "kind": "delta", "base": revision - 1, "revision": revision, "changes": changes
             ])
-            state.apply(try XCTUnwrap(message.fields), drumsChanged: message.drumsChanged,
-                        pageChanged: message.pageChanged, clipViewChanged: message.clipViewChanged)
+            state.apply(try XCTUnwrap(message.fields), changed: message.changed)
             host.receiveSnapshot("clip-test", state: state)
-            return message.clipViewChanged
+            return message.changed.contains(.clipView)
         }
 
         XCTAssertFalse(try apply(["tempo": 122], revision: 2))

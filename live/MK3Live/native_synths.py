@@ -16,7 +16,8 @@ import time
 from .devices import LIVE_ERRORS
 from .param_io import grouped, is_number, name_of, norm_of, raw_of, same, text_of, write
 
-PAD_PAGES = ("Drum", "Keys", "Chords")
+from .sound import editor_focus
+
 SCOPES = ("device", "sound")
 MAX_BANK = 8
 MAX_WATCH = 48
@@ -306,21 +307,9 @@ class SynthControl:
                     return None
         return None
 
-    def focus(self, song, pages, reference=None, scope=None):
-        """(scope, device) the host is editing: the Device page's device, or the pads' sound device."""
-        mode = pages.mode
-        if scope is None:
-            scope = "sound" if mode in PAD_PAGES else "device" if mode == "Device" else None
-        if scope == "sound":
-            pad_mode = mode if mode in PAD_PAGES else pages.pad_mode if pages.pad_mode in PAD_PAGES else "Keys"
-            return scope, pages.sound.target(song, pad_mode, reference)[1]
-        if scope == "device":
-            return scope, pages.device(song)
-        return None, None
-
     def snapshot(self, song, pages, reference=None, refresh=False):
         """The `synth` state field, or None when no supported synth is in focus."""
-        scope, device = self.focus(song, pages, reference)
+        scope, device = editor_focus(song, pages, reference)
         if device is None:
             return None
         if not refresh and self.miss is not None and same(self.miss, device):
@@ -364,7 +353,7 @@ class SynthControl:
 
     def _scoped(self, song, pages, reference):
         """The scope's bank when it still drives the synth in focus, else None."""
-        scope, device = self.focus(song, pages, reference)
+        scope, device = editor_focus(song, pages, reference)
         bank = self.banks.get(scope) if scope else None
         if bank is None or device is None:
             return None
@@ -477,7 +466,7 @@ class SynthControl:
         wanted = cmd.get("deviceId")
         if type(wanted) is int:
             return self.by_id(wanted)
-        loc = locate(self.focus(song, pages, reference)[1] or pages.device(song))
+        loc = locate(editor_focus(song, pages, reference)[1] or pages.device(song))
         return loc.synth if loc is not None else None
 
     def _bind(self, cmd, song, pages, reference):
@@ -490,7 +479,7 @@ class SynthControl:
         pages.bank_cache = pages.sound.bank_cache = None
         if not indices:
             return True, ""
-        _, device = self.focus(song, pages, reference, scope)
+        _, device = editor_focus(song, pages, reference, scope)
         loc = locate(device, song)
         if loc is None:
             return False, "No synth here"

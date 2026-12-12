@@ -106,7 +106,7 @@ class Transport:
             self.end_touch()
         finally:
             self.listeners.clear()
-            self.listeners.count_in_ns = None
+            self.listeners.count_in_ns = self.listeners.selection_ns = None
             self.listener_binding = None
             self.listeners.structure()
             self.drums = None
@@ -385,10 +385,10 @@ class Transport:
         except (AttributeError, RuntimeError, TypeError):
             return False
 
-    def _performance_slot(self, song):
+    def _performance_slot(self, song, route=None):
         """The armed MK3 track and its slot in the selected scene, or (None, None)."""
         try:
-            target, _ = performance_route(song)
+            target, _ = route or performance_route(song)
             scenes = list(song.scenes)
             if target is None or target.is_frozen or song.view.selected_scene not in scenes:
                 return None, None
@@ -457,7 +457,7 @@ class Transport:
             return True
         return False
 
-    def _take(self, song, now):
+    def _take(self, song, now, route):
         try:
             if getattr(song, "is_counting_in", False):
                 if self.listeners.count_in_ns is None:
@@ -469,7 +469,7 @@ class Transport:
             elif self._arranger():
                 take = arrangement.take(song)
             else:
-                _, slot = self._performance_slot(song)
+                _, slot = self._performance_slot(song, route)
                 take = self.looper.take(slot, bar_length(song))
         except (AttributeError, RuntimeError, TypeError, ValueError):
             take = None
@@ -927,6 +927,17 @@ class Transport:
             index = cmd.get("index")
             if type(index) is not int:
                 return False
+            if cmd.get("benchmark"):
+                tracks = self._visible_tracks(song)
+                if (self.track_offset or index not in (0, 1) or cmd.get("autoArm") or
+                        any(getattr(t, "can_be_armed", False) and t.arm for t in tracks[:8]) or
+                        [t.name for t in tracks[:8]] != ["MK3 Probe %d" % i for i in range(8)]):
+                    return False
+                if cmd.get("listenerOnly"):
+                    # Reproduce a selection originating in Live. Do not request a
+                    # refresh here. The normal selected_track listener must do it.
+                    song.view.selected_track = tracks[index]
+                    return True
             return self._select_track_index(song, index, auto_arm=cmd.get("autoArm") is True)
         if action == "track.bank":
             delta = cmd.get("delta", 0)
@@ -1061,15 +1072,15 @@ class Transport:
         if self.touch is not None and time.monotonic() >= self.touch_deadline:
             self.end_touch()
         deadline = time.monotonic() + 0.002
-        changed = False
+        changed = mode_reply = False
         for _ in range(32):
             if time.monotonic() >= deadline or session.closed.is_set():
                 break
             try:
-                queued_at, cmd = session.commands.get_nowait()
+                arrived_ns, cmd = session.commands.get_nowait()
             except queue.Empty:
                 break
-            self.queue_wait_ms.append((time.monotonic() - queued_at) * 1000)
+            self.queue_wait_ms.append((time.monotonic_ns() - arrived_ns) / 1e6)
             self.message = None
             self.retry = False
             cid = cmd.get("id")
@@ -1097,11 +1108,18 @@ class Transport:
             extra = {"message": message[:96]} if message else {}
             if self.retry and not ok:
                 extra["retry"] = True
-            session.reply("result", id=cid, ok=ok, arrivedNs=int(queued_at * 1e9), applyNs=applied_start,
+            session.reply("result", id=cid, ok=ok, arrivedNs=arrived_ns, applyNs=applied_start,
                           finishNs=time.monotonic_ns(), depth=session.commands.qsize(), **extra)
-            if cmd.get("action") not in ("page.held", "gesture.held"):
+            act = str(cmd.get("action"))
+            if act == "track.select" and ok and cmd.get("benchmark") and cmd.get("listenerOnly"):
+                continue
+            if act not in ("page.held", "gesture.held", "sound.held", "transport.auto_held"):
                 changed = True
-                act = str(cmd.get("action"))
+                if act == "page.mode" and ok:
+                    mode_reply = True
+                if act not in ("sound.nudge", "parameter.nudge") and not (
+                        act == "page.nudge" and self.pages.mode in ("Device", "Mixer")):
+                    self.listeners.notes_dirty = True
                 if act in ("page.mode", "page.padMode", "edit.drums", "device.lock", "track.select", "track.bank",
                            "track.make_playable", "track.new_midi", "track.new_audio", "track.duplicate",
                            "arrange.stamp_scene", "view.back_to_arranger", "loop.punch", "loop.fit_clip",
@@ -1117,7 +1135,6 @@ class Transport:
             return
         self.next_state = now + 0.015
         mode = self.pages.mode
-        pad_mode = self.pages.pad_mode
         # Some optional LOM properties have no listeners. Reconcile those at a low rate.
         reconcile = now >= self.reconcile_at
         if reconcile:
@@ -1153,6 +1170,19 @@ class Transport:
         if not refresh:
             return
         self.listeners.dirty = False
+        # Share one read only after the command batch. Edits always resolve their targets afresh.
+        try:
+            route = performance_route(song)
+        except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+            route = (None, ["Pad routing unavailable"])
+        self.pages.sound.snapshot_route = route
+        try:
+            self._publish(session, song, now, route, reconcile, resync, mode_reply)
+        finally:
+            self.pages.sound.snapshot_route = None
+
+    def _publish(self, session, song, now, route, reconcile, resync, mode_reply):
+        mode, pad_mode = self.pages.mode, self.pages.pad_mode
         selected_track = song.view.selected_track
         try:
             same_track = selected_track == self.route_track
@@ -1162,7 +1192,7 @@ class Transport:
             self.listeners.route_dirty = False
             self.route_track = selected_track
             try:
-                target = performance_route(song)[0]
+                target = route[0]
                 self.route_broken = target is None
                 self.can_make_playable = can_make_playable(song, target)
             except (AttributeError, RuntimeError, TypeError, ValueError):
@@ -1170,7 +1200,7 @@ class Transport:
         if (mode in ("Keys", "Chords") or pad_mode in ("Keys", "Chords")) and (reconcile or self.listeners.routing_dirty):
             self.listeners.routing_dirty = False
             try:
-                target, notices = performance_route(song)
+                target, notices = route[0], list(route[1])
                 if target is not None and target != song.view.selected_track:
                     notices.insert(0, "Pads play " + str(target.name)[:48])
                 self.keys_routing_notice = " · ".join(notices)
@@ -1179,13 +1209,13 @@ class Transport:
         if (mode in ("Drum", "Step") or pad_mode == "Drum") and mode not in ("Keys", "Chords") and (reconcile or self.listeners.drums_dirty or self.drums is None):
             self.listeners.drums_dirty = False
             try:
-                self.drums = self.drum_controls.snapshot(song)
+                self.drums = self.drum_controls.snapshot(song, route)
             except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
                 # Live can invalidate track/device wrappers while a Set is changing.
                 self.drums = {"target": "", "status": "Drum routing unavailable", "pads": []}
         self.bind(song.view.selected_track)
         self.pages.arranger = self._arranger()
-        self.pages.route_track = self._route_track(song)
+        self.pages.route_track = route[0]
         self.pages.group_offset = self.track_offset
         playing = bool(song.is_playing)
         # Arrangement selection can change under the playhead even when no current clip is playing.
@@ -1205,10 +1235,14 @@ class Transport:
             if mode in ("Keys", "Chords") and self.offers_playable(mode) and len(page.get("softLabels") or ()) == 8:
                 page["softLabels"] = page["softLabels"][:7] + ["Make playable"]
         try:
-            clip_view = self.clip_reader.snapshot(song, self.pages, bars=self.looper.bars)
+            reuse = (self.listeners.notes_watched and not self.listeners.notes_dirty
+                     and not (reconcile or resync or self.listeners.rebind or self.listener_binding is None))
+            self.listeners.notes_dirty = False
+            clip_view = self.clip_reader.snapshot(song, self.pages, bars=self.looper.bars, reuse_notes=reuse)
         except arrangement.LIVE_ERRORS:
+            self.listeners.notes_dirty = True
             clip_view = None
-        take = self._take(song, now)
+        take = self._take(song, now, route)
         if take is None and clip_view and (clip_view["recording"] or clip_view["overdub"]):
             # Live can record a Session slot outside the currently selected scene.
             self.next_take = now + 0.15
@@ -1283,13 +1317,19 @@ class Transport:
             if session.incremental:
                 for row in page.get("rows", []):
                     row.pop("meter", None)
-        if resync or state != self.previous:
+        if resync or mode_reply or state != self.previous:
             self.revision += 1
             if self.previous is None or resync or not session.incremental:
                 session.reply("snapshot", revision=self.revision, **state)
             else:
                 changes = {key: value for key, value in state.items() if value != self.previous.get(key)}
-                session.reply("delta", base=self.revision-1, revision=self.revision, changes=changes)
+                if mode_reply:
+                    changes["page"] = page
+                timing = {}
+                if "selected" in changes:
+                    timing = dict(start=self.listeners.selection_ns, ns=time.monotonic_ns())
+                    self.listeners.selection_ns = None
+                session.reply("delta", base=self.revision-1, revision=self.revision, changes=changes, **timing)
             self.previous = state
         if session.incremental and meter and (resync or meter != self.last_meter):
             session.put_meter(*meter)

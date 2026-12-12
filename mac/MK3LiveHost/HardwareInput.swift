@@ -1,4 +1,5 @@
 import Foundation
+import ControlLink
 import MK3Kit
 
 /// The HID run loop owns IOKit registrations until teardown completes.
@@ -45,13 +46,14 @@ final class HardwareInput {
     // Button/encoder callbacks may change the routing of subsequent pads. Keep those pads
     // behind pending controls, then return to direct performance delivery once main catches up.
     func deliverControl(affectsPads: Bool = true, _ body: @escaping () -> Void) {
+        let received = DispatchTime.now().uptimeNanoseconds
         let epoch = lock.withLock {
             if affectsPads { pending += 1 }
             return generation
         }
         DispatchQueue.main.async {
             guard self.lock.withLock({ self.generation == epoch }) else { return }
-            body()
+            LiveBridge.$hardwareReceivedNS.withValue(received, operation: body)
             if affectsPads { self.lock.withLock { self.pending -= 1 } }
         }
     }

@@ -1,5 +1,4 @@
 """Live-thread controller pages. Bind every relative edit to its published target."""
-import time
 from .drums import group_slot
 from .banks import EFFECT_CONTROLS, device_banks, is_unconfigured_pigments, param_bipolar, param_norm
 from .arrange_page import ArrangePage
@@ -11,40 +10,16 @@ from .pigments import PigmentsControl, same
 from .native_synths import SynthControl
 from .session_pages import Chords, KeyState, Keys, Launcher
 from .sound import Sound
+from .parameters import ParameterGestures, name, nudge, parameter_row
 
 
-def name(obj):
-    return str(getattr(obj, "name", "") or "")[:48]
-
-
-def nudge(param, steps, fine=False):
-    if param is None or not getattr(param, "is_enabled", True) or type(steps) is not int or abs(steps) > 1024:
-        return False
-    unit = 1 if getattr(param, "is_quantized", False) else (param.max - param.min) / (1270 if fine else 127)
-    param.value = max(param.min, min(param.max, param.value + steps * unit))
-    return True
-
-
-def _row_from_param(param, format_fn):
-    if param is None:
-        return dict(label="", value="", norm=0.0, bipolar=False, quantized=False, disabled=True)
-    enabled = bool(getattr(param, "is_enabled", True))
-    return dict(
-        automation=int(getattr(param, "automation_state", 0) or 0), label=name(param),
-        value=format_fn(param)[:32] if enabled else "Disabled",
-        norm=round(param_norm(param), 4),
-        bipolar=param_bipolar(param),
-        quantized=bool(getattr(param, "is_quantized", False)),
-        disabled=not enabled,
-    )
-
-
-class Pages:
+class Pages(ParameterGestures):
     nudge_studio = staticmethod(nudge)
     modes = ("Drum", "Arrange", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser")
     layers = ("Volume", "Pan", "Send", "Mute", "Solo", "Arm")
 
     def __init__(self, highlight=None, browser=None, library_config=None, application=None, log=None, defer_loads=False):
+        super().__init__()
         self.places = Places(browser, library_config, application, log=log, defer_loads=defer_loads)
         self.arrange = ArrangePage()
         self.performance_mode = "Drum"
@@ -72,7 +47,6 @@ class Pages:
         self.notice = None   # One-shot message a page sets for the host's toast.
         self.binding = None
         self.generation = 0
-        self.gestures = {}
         self.formatted = []
         self.bank_cache = None
         self.sound = Sound()
@@ -81,7 +55,6 @@ class Pages:
         self.synth = SynthControl()
         self.sound.synth = self.synth
         self.places.swapper = self
-        self.last_param = None  # (param, monotonic time) of the last Device/Mixer/Channel knob used
         self.arranger = False
         self.route_track = None
         self.group_offset = 0
@@ -102,14 +75,6 @@ class Pages:
                 self.highlight(*(rect or (-1, -1, -1, -1, False)))
             self.ring = rect
 
-    def end(self, index):
-        touch = self.gestures.pop(index, None)
-        if touch and touch[1] is not None:
-            try:
-                touch[1].end_gesture()
-            except (AttributeError, RuntimeError, TypeError, ValueError):
-                pass   # Live can delete the device while the encoder is touched.
-
     def touched_param(self):
         """The parameter of the knob touched or turned most recently, on any page, for the Perform strip."""
         picks = [p for p in (self.last_param, self.sound.last_param) if p is not None]
@@ -123,10 +88,7 @@ class Pages:
 
     def expire(self):
         self.sound.expire()
-        now = time.monotonic()
-        for index, (_, _, deadline) in list(self.gestures.items()):
-            if now >= deadline:
-                self.end(index)
+        super().expire()
 
     def close(self):
         self.sound.close()
@@ -405,7 +367,7 @@ class Pages:
             for i in range(min(4, len(return_tracks))):
                 labels[2 + i] = name(return_tracks[i])[:14]
             for lbl, param in zip(labels, params):
-                row = _row_from_param(param, self.format_value)
+                row = parameter_row(param, self.format_value)
                 row["label"] = lbl
                 rows.append(row)
             mute_on = bool(getattr(track, "mute", False))
@@ -433,7 +395,7 @@ class Pages:
         chain_names = [name(d)[:16] for d in devices[:8]]
         active_dev = devices.index(device) if device in devices else 0
         title = (name(device) if device else "No Device")
-        rows = [_row_from_param(p, self.format_value) for p in params]
+        rows = [parameter_row(p, self.format_value) for p in params]
         # Window of up to 8 bank tabs aligned to Screen Buttons D1-D8
         win = (self.device_bank // 8) * 8
         visible_banks = bank_names[win:win + 8]
@@ -645,27 +607,4 @@ class Pages:
             return True
         if type(index) is not int or not 0 <= index < len(params):
             return False
-        param = params[index]
-        token = cmd.get("gesture")
-        touch = self.gestures.get(index)
-        if action == "page.touch" and token:
-            self.end(index)
-            self.gestures[index] = (token, None, time.monotonic() + 0.75)
-            if param is not None:
-                self.last_param = (param, time.monotonic())
-            return True
-        if token and (not touch or touch[0] != token):
-            return False
-        if action == "page.release" and token:
-            self.end(index)
-            return True
-        if action == "page.held" and token:
-            self.gestures[index] = (token, touch[1], time.monotonic() + 0.75)
-            return True
-        if action == "page.nudge" and param is not None and param.is_enabled:
-            self.last_param = (param, time.monotonic())
-            if touch and token and touch[1] is None:
-                param.begin_gesture()
-                self.gestures[index] = (token, param, time.monotonic() + 0.75)
-            return nudge(param, step, cmd.get("fine") is True)
-        return False
+        return self.adjust(cmd, index, params[index], step)

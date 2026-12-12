@@ -65,6 +65,20 @@ def write_notes(clip):
         ET.SubElement(events, "PerNoteEvent", TimeOffset=pos, Value=level)
 
 
+def build_probe(core, destination):
+    root = read(core / "Templates/8-Track Template.als")
+    song = root.find("LiveSet")
+    tracks = song.findall("Tracks/AudioTrack")
+    if len(tracks) != 8 or song.findall(".//AudioClip") or song.findall(".//MidiClip"):
+        raise ValueError("Expected the empty 8-track template")
+    for i, track in enumerate(tracks):
+        name(track, "MK3 Probe %d" % i)
+        put(track, "DeviceChain/MainSequencer/Recorder/IsArmed", "false")
+        put(track, "DeviceChain/MainSequencer/MonitoringEnum", 2)
+    put(song, "HighlightedTrackIndex", 0)
+    write(destination / "MK3 Probe.als", root)
+
+
 def build_sets(core, destination):
     templates = core / "Templates"
     root = read(templates / "Quick Start Beat.als")
@@ -205,6 +219,7 @@ if __name__ == "__main__":
     parser.add_argument("--pigments-set", type=Path, help="Optional local Set containing a Pigments VST3 patch")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
+    build_probe(args.core, args.output)
     build_sets(args.core, args.output)
     tones(args.output / "MK3 Auditions")
     if args.pigments_set:

@@ -55,11 +55,35 @@ final class VerificationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("verified-live.json")
         let log = LiveVerificationLog(file: url)
-        XCTAssertTrue(try log.record(control: "button.play", page: "Drum", action: "transport.play"))
-        XCTAssertFalse(try log.record(control: "button.play", page: "Drum", action: "transport.play"))
-        XCTAssertTrue(try log.record(control: "button.play", page: "Mixer", action: "transport.play"))
-        XCTAssertTrue(try log.record(control: "button.play", page: "Mixer", action: "Started playback", observed: true))
-        XCTAssertEqual(LiveVerificationLog(file: url).checks, log.checks)
+        let updated = expectation(description: "initial load and three distinct checks")
+        updated.expectedFulfillmentCount = 4
+        var counts = [Int]()
+        log.onUpdate = { result in
+            XCTAssertTrue(Thread.isMainThread)
+            counts.append((try? result.get().count) ?? -1)
+            updated.fulfill()
+        }
+        log.record(control: "button.play", page: "Drum", action: "transport.play")
+        log.record(control: "button.play", page: "Drum", action: "transport.play")
+        log.record(control: "button.play", page: "Mixer", action: "transport.play")
+        log.record(control: "button.play", page: "Mixer", action: "Started playback", observed: true)
+        log.finishAndWait()
+        wait(for: [updated], timeout: 2)
+        XCTAssertEqual(counts, [0, 1, 2, 3])
+        let checks = try JSONDecoder().decode([LiveCheck].self, from: Data(contentsOf: url))
+        XCTAssertEqual(checks.map(\.page), ["Drum", "Mixer", "Mixer"])
+        XCTAssertEqual(checks.map(\.observed), [false, false, true])
+    }
+
+    func testUnreadableVerificationHistoryIsNeverOverwritten() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = Data("broken".utf8)
+        try original.write(to: url)
+        let log = LiveVerificationLog(file: url)
+        log.record(control: "button.play", page: "Drum", action: "transport.play")
+        log.finishAndWait()
+        XCTAssertEqual(try Data(contentsOf: url), original)
     }
 
     func testOnlySuccessfulHardwareRepliesConfirmLive() {

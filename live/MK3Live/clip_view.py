@@ -118,9 +118,10 @@ def drum_lanes(rack, pitches):
 class ClipViewReader:
     def __init__(self):
         self.anchor = PlayheadAnchor()
+        self.note_cache = None
         self.slot = self.clip = None
 
-    def snapshot(self, song, pages, *, bars=None):
+    def snapshot(self, song, pages, *, bars=None, reuse_notes=False):
         self.slot = self.clip = None
         if not can_show_clip_view(pages):
             return None
@@ -128,7 +129,7 @@ class ClipViewReader:
         self.slot = slot
         bar = bar_length(song)
         size = (bars or pages.looper_bars or 2) * bar
-        start, end, beat, raw = 0., size, 0., ()
+        start, end, beat, notes = 0., size, 0., []
         playing = bool(song.is_playing)
         recording = overdub = False
         origin = 0.
@@ -172,11 +173,20 @@ class ClipViewReader:
                             warping=bool(getattr(clip, "warping", False)),
                             looping=bool(getattr(clip, "looping", False)),
                             muted=bool(getattr(clip, "muted", False)))
-            raw = clip.get_notes_extended(0, 128, start, end-start)
+            key = (clip, start, end)
+            try:
+                cached = reuse_notes and not (recording or overdub) and self.note_cache and self.note_cache[0] == key
+            except arrangement.LIVE_ERRORS:
+                cached = False
+            if cached:
+                notes = self.note_cache[1]
+            else:
+                raw = clip.get_notes_extended(0, 128, start, end-start)
+                notes = [[int(n.pitch), round(float(n.start_time)-start, 3), round(float(n.duration), 3),
+                          int(n.velocity), int(n.mute)] for n in islice(raw, 256)]
+                self.note_cache = None if recording or overdub else (key, notes)
 
         rack = visible_rack(getattr(track, "devices", ()))
-        notes = [[int(note.pitch), round(float(note.start_time)-start, 3), round(float(note.duration), 3),
-                  int(note.velocity), int(note.mute)] for note in islice(raw, 256)]
         pitches = {note[0] for note in notes}
         if rack is not None:
             low, high, lanes = 0, 127, drum_lanes(rack, pitches)

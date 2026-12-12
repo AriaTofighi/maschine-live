@@ -49,6 +49,7 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
     private var buttons = [HardwareControl: HardwareKey]()
     private var names = [HardwareControl: String]()
     private var controlOrder = [HardwareControl]()
+    private lazy var guideTimer = MainLoopTimer(every: 0.1) { [weak self] in self?.pollGuide() }
     private var guide: CaptureEvidence?
     private var sampleOffset = 0
     private var historyLoaded = false
@@ -277,7 +278,8 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         captureError = nil
         guide = CaptureEvidence()
         sampleOffset = 0
-        host.inputTrace.start()
+        host.inputTrace.start(velocity: host.velocityMode.rawValue)
+        guideTimer.active = true
         host.captureButton.title = "Stop Capture"
         advanceGuide()
         refresh()
@@ -286,6 +288,7 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
     @discardableResult
     func stopGuide() -> Bool {
         guard guide != nil, let host = owner else { return false }
+        guideTimer.active = false
         guide = nil
         saving = host.inputTrace.file
         host.inputTrace.stop()
@@ -451,8 +454,7 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         guard let host = owner else { return }
         updateCaptureGuidance()
         let layer = layerChoice.selectedSegment
-        let log = host.liveVerification
-        let verified = Set(log.checks.map(\.control))
+        let verified = Set(host.verifiedChecks.map(\.control))
         let tint: NSColor = [NSColor.white, .systemTeal, .systemGreen][layer]
         let padTint: NSColor = [NSColor(srgbRed: 0.72, green: 0.84, blue: 1, alpha: 1), .systemTeal, .systemGreen][layer]
         var count = 0, partials = 0
@@ -490,7 +492,7 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
             midiValue.attributedStringValue = mark(info?.attributed == true ? "Note \(note)" : "Note \(note) · inferred", .systemGreen)
             midiValue.toolTip = info?.attributed == true ? nil : "Matched by the default note map in an older capture"
         } else { midiValue.attributedStringValue = mark("—", Theme.tertiaryText) }
-        let checks = log.checks.filter { $0.control == selected.key }
+        let checks = host.verifiedChecks.filter { $0.control == selected.key }
         if let last = checks.last {
             liveValue.attributedStringValue = mark(last.observed ? "Observed" : "Confirmed", .systemGreen)
         } else {
@@ -499,7 +501,7 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         var lines = checks.reversed().map {
             "\($0.page) · \($0.action)\n\($0.date.formatted(date: .abbreviated, time: .shortened))"
         }
-        if let error = log.loadError { lines.append(error.localizedDescription) }
+        if let error = host.verificationError { lines.append(error.localizedDescription) }
         detail.string = lines.joined(separator: "\n\n")
         detail.scrollToBeginningOfDocument(nil)
         details.isHidden = lines.isEmpty
@@ -510,13 +512,17 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
     // MARK: Hardware lights
 
     /// Coalesces LED updates to one redraw per run-loop turn.
-    func scheduleLights() {
+    private var pendingLights: MK3LEDFrame?
+
+    func scheduleLights(_ frame: MK3LEDFrame? = nil) {
+        pendingLights = frame
         guard !lightsPending else { return }
         lightsPending = true
         DispatchQueue.main.async { [weak self] in
             guard let self, let host = self.owner else { return }
             self.lightsPending = false
-            self.lastLights = host.ledFrame()
+            self.lastLights = self.pendingLights ?? host.ledFrame()
+            self.pendingLights = nil
             if !self.checking { self.applyLights(self.lastLights) }
         }
     }

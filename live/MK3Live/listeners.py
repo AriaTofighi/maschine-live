@@ -8,17 +8,27 @@ from .drums import visible_rack
 
 class StateListeners:
     def __init__(self):
+        self.selection_ns = None
         self.count_in_ns = None
         self.subscriptions = []
+        self.routing = []
+        self.routing_key = None
+        self.routing_tracks = ()
         # Each consumer of a routing or drum change clears its own flag.
         self.drums_dirty = True     # Drum pad snapshot
         self.routing_dirty = True   # Keys and Chords routing notice
         self.route_dirty = True     # Make playable availability
+        self.notes_dirty = True
+        self.notes_watched = False
         self.dirty = True
         self.rebind = True
 
     def changed(self, *args):
         self.dirty = True
+
+    def notes_changed(self, *args):
+        self.notes_dirty = True
+        self.changed()
 
     def drums_changed(self, *args):
         self.drums_dirty = self.routing_dirty = self.route_dirty = True
@@ -26,19 +36,29 @@ class StateListeners:
 
     def structure(self, *args):
         self.rebind = True
+        self.notes_dirty = True
         self.drums_changed()
 
     def clear(self):
-        subscriptions, self.subscriptions = self.subscriptions, []
+        self._remove(self.subscriptions)
+        self._remove(self.routing)
+        self.routing_key = None
+        self.routing_tracks = ()
+
+    @staticmethod
+    def _remove(subscriptions):
         for remove, callback in subscriptions:
             try:
                 remove(callback)
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 pass  # The target can already have disappeared from the Set (incl. Boost.Python.ArgumentError).
+        subscriptions.clear()
 
-    def watch(self, obj, names, structural=False, drum=False, callback=None):
+    def watch(self, obj, names, structural=False, drum=False, callback=None, bucket=None):
         if obj is None:
-            return
+            return False
+        added = False
+        subscriptions = self.subscriptions if bucket is None else bucket
         callback = callback or (self.structure if structural else self.drums_changed if drum else self.changed)
         for prop in names.split():
             add = getattr(obj, "add_" + prop + "_listener", None)
@@ -46,9 +66,12 @@ class StateListeners:
             if add and remove:
                 try:
                     add(callback)
-                    self.subscriptions.append((remove, callback))
+                    subscriptions.append((remove, callback))
+                    added = True
                 except (RuntimeError, TypeError, ValueError):
                     pass
+
+        return added
 
     def watch_pigments(self, device):
         """A Rack's Pigments: its parameters and the chain name carrying the id both feed the `pigments` state."""
@@ -94,8 +117,34 @@ class StateListeners:
             self.changed()
         return changed
 
+    def _bind_routing(self, song, keys, drums):
+        # These registrations depend on the MIDI tracks and page family, not the selection.
+        # Keep live references so a deleted track cannot alias a new one via a recycled id.
+        tracks = getattr(song, "tracks", ()) if keys or drums else ()
+        midi = tuple(t for t in tracks if t.has_midi_input)
+        armable = tuple(t.can_be_armed for t in midi) if keys else ()
+        key = (keys, drums, armable)
+        if (self.routing_key == key and len(midi) == len(self.routing_tracks) and
+                all(t is old for t, old in zip(midi, self.routing_tracks))):
+            return
+        self._remove(self.routing)
+        routing = "arm current_monitoring_state input_routing_type input_routing_channel"
+        # Keep callbacks distinct from selected-track registrations on the same property.
+        callback = self.structure if drums else self.drums_changed
+
+        def changed(*args):
+            callback()
+
+        for index, item in enumerate(midi):
+            if drums:
+                self.watch(item, routing + " devices", callback=changed, bucket=self.routing)
+            if keys and armable[index]:
+                self.watch(item, "name" if drums else routing + " name", callback=changed, bucket=self.routing)
+        self.routing_tracks = midi
+        self.routing_key = key
+
     def bind(self, song, pages, drums):
-        self.clear()
+        self._remove(self.subscriptions)
         self.rebind = False
         watch = self.watch
         track = song.view.selected_track
@@ -108,20 +157,32 @@ class StateListeners:
             self.changed()
         watch(song, "is_counting_in", callback=count_changed)
         watch(song, "tracks visible_tracks return_tracks scenes", True)
-        watch(song.view, "selected_track selected_scene highlighted_clip_slot detail_clip", True)
+        def selection_changed(*args):
+            self.selection_ns = time.monotonic_ns()
+            self.structure()
+        watch(song.view, "selected_track", callback=selection_changed)
+        watch(song.view, "selected_scene highlighted_clip_slot detail_clip", True)
         watch(song.view, "follow_song")
         watch(track, "name color mute solo arm", drum=pages.mode in ("Drum", "Keys", "Chords", "Step"))
         watch(track.mixer_device, "volume panning")
         watch(track.mixer_device.volume, "value automation_state")
         watch(getattr(track.mixer_device, "panning", None), "value")
         mode = pages.mode
+        # Group LEDs and playable pads are independent of the active screen.
+        visible = getattr(song, "visible_tracks", None)
+        groups = list(visible if visible is not None else getattr(song, "tracks", ()))[pages.group_offset:pages.group_offset + 8]
+        for item in groups:
+            if item != track:
+                watch(item, "mute color")
+        self.notes_watched = False
         if can_show_clip_view(pages):
             slot, clip, owner = clip_view_target(song, pages)
             watch(slot, "has_clip", True)
             highlighted = getattr(song.view, "highlighted_clip_slot", None)
             if highlighted != slot:
                 watch(highlighted, "has_clip", True)
-            watch(clip, "notes looping loop_start loop_end length playing_status is_recording is_overdubbing name color")
+            self.notes_watched = watch(clip, "notes", callback=self.notes_changed)
+            watch(clip, "looping loop_start loop_end length playing_status is_recording is_overdubbing name color")
             route = pages.route_track or track
             if not pages.arranger and getattr(route, "has_midi_input", False):
                 watch(route, "playing_slot_index", True)
@@ -145,11 +206,11 @@ class StateListeners:
         if mode == "Arrange":
             for item in pages.arrange.visible_tracks(song):
                 if item != track:
-                    watch(item, "name color mute solo arm")
+                    watch(item, "name solo arm" if item in groups else "name color mute solo arm")
                 watch(item, "arrangement_clips", True)
         if mode == "Mixer":
             for strip in pages.strips(song):
-                watch(strip, "mute solo arm color")
+                watch(strip, "solo arm" if strip in groups else "mute solo arm color")
                 if strip != track:
                     watch(strip, "name")
                 watch(strip.mixer_device, "sends", True)
@@ -189,14 +250,12 @@ class StateListeners:
                 watch(slot, "is_triggered playing_status")
                 if slot and slot.has_clip:
                     watch(slot.clip, "name color playing_status is_triggered")
-        elif mode in ("Keys", "Chords") or pages.pad_mode in ("Keys", "Chords"):
+        keys = mode in ("Keys", "Chords") or pages.pad_mode in ("Keys", "Chords")
+        drum_page = mode in ("Drum", "Step") or (pages.pad_mode == "Drum" and mode not in ("Keys", "Chords"))
+        self._bind_routing(song, keys, drum_page)
+        if keys:
             watch(song, "root_note scale_name scale_mode scale_intervals")
-            for item in getattr(song, "tracks", ()):
-                if item.has_midi_input and item.can_be_armed:
-                    watch(item, "arm current_monitoring_state input_routing_type input_routing_channel", drum=True)
-                    if item != track:
-                        watch(item, "name", drum=True)
-        elif mode == "Step":
+        if mode == "Step":
             watch(song.view.highlighted_clip_slot, "has_clip", True)
             watch(pages.steps.clip, "notes looping loop_start loop_end playing_status")
         if mode in ("Drum", "Keys", "Chords") and pages.sound.binding:
@@ -206,10 +265,7 @@ class StateListeners:
             self.watch_synth(pages.sound.device, pages.synth)
             for param in pages.sound.params:
                 watch(param, "value is_enabled automation_state")
-        if mode in ("Drum", "Step") or (pages.pad_mode == "Drum" and mode not in ("Keys", "Chords")):
-            for item in getattr(song, "tracks", ()):
-                if item.has_midi_input:
-                    watch(item, "arm current_monitoring_state input_routing_type input_routing_channel devices", True)
+        if drum_page:
             if drums.binding:
                 target, rack, slot, clip = drums.binding[:4]
                 watch(target, "color is_frozen", drum=True)

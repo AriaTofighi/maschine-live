@@ -115,7 +115,7 @@ class ResultMessageTests(unittest.TestCase):
 
     def send(self, action, **fields):
         self.cid += 1
-        self.session.commands.put((time.monotonic(), dict(fields, id=self.cid, action=action)))
+        self.session.commands.put((time.monotonic_ns(), dict(fields, id=self.cid, action=action)))
         self.control.tick(self.session, self.song)
         while True:
             reply = self.session.replies.get_nowait()

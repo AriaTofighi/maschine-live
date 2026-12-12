@@ -150,8 +150,9 @@ class DrumControls:
         self.binding = None
         self.generation = 0
 
-    def snapshot(self, song):
-        track, notices = performance_route(song)
+    def snapshot(self, song, route=None):
+        track, notices = route or performance_route(song)
+        notices = list(notices)
         rack = slot = clip = None
         pads = []
         scene_number = 0

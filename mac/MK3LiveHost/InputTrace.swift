@@ -4,7 +4,7 @@ import os
 final class InputTrace {
     static let captureDirectory = URL.applicationSupportDirectory.appendingPathComponent("MK3Live/Captures")
     enum Kind: String {
-        case pad, knob, button, encoder, strip, midiSent, frameQueued, frameWritten, padMidiSent
+        case pad, knob, button, encoder, strip, midiSent, frameQueued, frameWritten, padMidiSent, velocityMode
     }
 
     struct Sample {
@@ -79,25 +79,29 @@ final class InputTrace {
         if let toSave { enqueueSave(toSave.0, to: toSave.1) }
     }
 
-    func start() {
+    func start(velocity: Int? = nil) {
         let stamp = Date().ISO8601Format().replacingOccurrences(of: ":", with: "-")
         let file = directory.appendingPathComponent("mk3-input-\(stamp)-\(UUID()).tsv")
         state.withLock { s in
             guard !s.active else { return }
             s.file = file
             s.samples.removeAll(keepingCapacity: true)
+            if let velocity {
+                s.samples.append(Sample(time: DispatchTime.now().uptimeNanoseconds, kind: .velocityMode,
+                                        index: 0, value: velocity, span: 0))
+            }
             s.full = false
             s.active = true
             s.dirty = true
         }
     }
 
-    func toggle() -> Bool {
+    func toggle(velocity: Int? = nil) -> Bool {
         if isActive {
             stop()
             return false
         }
-        start()
+        start(velocity: velocity)
         return true
     }
 

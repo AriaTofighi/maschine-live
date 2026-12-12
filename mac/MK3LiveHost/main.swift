@@ -29,15 +29,18 @@ final class Host: NSObject, NSApplicationDelegate {
         }
     }
     lazy var device = DeviceSurface(host: self)
-    lazy var liveVerification = LiveVerificationLog()
+    private lazy var verification = LiveVerificationLog()
+    private(set) var verifiedChecks = [LiveCheck]()
+    private(set) var verificationError: Error?
     var bridge: LiveBridge?
+    var liveBenchmark: LiveBenchmark?
     private var activity: NSObjectProtocol?
     var session: String? { didSet { updateActivity() } }
     var livePlaying = false
     var generation = 0
-    var gesture: String?
+    var gesture: String? { didSet { volumeRenewal.active = gesture != nil } }
     var residual = 0.0
-    var lastHeartbeat = 0.0
+    private lazy var volumeRenewal = MainLoopTimer(every: 0.2) { [weak self] in self?.sendVolume("gesture.held") }
     let liveStatus = Text.label("", size: 12, color: Theme.secondaryText)
     let panels = MK3DisplayEngine()
     let velocityChoice = NSPopUpButton()
@@ -99,7 +102,7 @@ final class Host: NSObject, NSApplicationDelegate {
     var deviceLocked = false
     var follow = false
     var showClipOnDrum = true
-    private var timelineTimer: Timer?
+    private lazy var timeline = MainLoopTimer(every: 1/30) { [weak self] in self?.advanceTimeline() }
     var clipView: ClipViewData?
     var arranger = false
     var backToArranger = false
@@ -156,7 +159,12 @@ final class Host: NSObject, NSApplicationDelegate {
     var frame = 0
     var inputStarted = false { didSet { updateActivity() } }
     var panelReady = false
-    var timer: Timer?
+    private lazy var diagnostics = MainLoopTimer(every: 0.1) { [weak self] in
+        guard let self, let (sample, count, full) = self.inputTrace.takeStatus() else { return }
+        let label = sample.map { "\($0.kind) \($0.index) · \($0.value)" } ?? "No input yet"
+        self.events.stringValue = label + "  ·  \(count) captured" + (full ? " (buffer full)" : "")
+        if full { self.captureButton.title = "Start Capture" }
+    }
     private var desktopRelease: Timer?
     private(set) lazy var hitButton = Controls.push("Test Pad", target: self, action: #selector(hitPad))
     private(set) lazy var liveButtons: [NSButton] = [
@@ -192,6 +200,7 @@ final class Host: NSObject, NSApplicationDelegate {
 
     /// Live hasn't indexed a freshly exported preset yet: try again for about three seconds.
     func handleResult(_ result: CommandResult) {
+        if result.action == "page.mode", !result.ok { controls.modeRejected(result.fields) }
         if result.action.hasPrefix("synth.") {
             nativeEditor.commandResult(result)
             if !result.ok, let message = result.message, !message.isEmpty { showToast(message) }
@@ -332,8 +341,6 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.looping = false
                 self.deviceLocked = false
                 self.follow = false
-                self.timelineTimer?.invalidate()
-                self.timelineTimer = nil
                 self.clipView = nil
                 self.arranger = false
                 self.backToArranger = false
@@ -375,8 +382,15 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.updateLEDs()
                 self.refreshPanels()
             }
+            liveBenchmark = LiveBenchmark(host: self)
+            if liveBenchmark != nil {
+                server.onPublication = { [weak self] start, ns, state in
+                    self?.liveBenchmark?.published(ns, listener: start, state: state)
+                }
+            }
             server.onTiming = { [weak self] trace in
                 guard let self else { return }
+                self.liveBenchmark?.result(trace)
                 if self.commandTimings.count == 256 { self.commandTimings.removeFirst() }
                 self.commandTimings.append(trace)
                 if let check = LiveCheck.acknowledged(trace) {
@@ -385,7 +399,7 @@ final class Host: NSObject, NSApplicationDelegate {
             }
             server.onResult = { [weak self] result in self?.handleResult(result) }
             server.onClockOffset = { [weak self] offset in self?.controls.clockOffset = offset }
-            server.onState = { [weak self] id, state in self?.receiveSnapshot(id, state: state) }
+            server.onUpdate = { [weak self] id, state, changed in self?.receiveSnapshot(id, state: state, changed: changed) }
             server.onMeter = { [weak self] id, generation, levels in
                 guard let self, self.session == id, self.controls.applyMeters(levels, generation: generation),
                       let page = self.controls.page else { return }
@@ -400,6 +414,18 @@ final class Host: NSObject, NSApplicationDelegate {
             try server.start()
             bridge = server
         } catch { bridgeError = error.localizedDescription }
+        verification.onUpdate = { [weak self] result in
+            guard let self else { return }
+            do {
+                self.verifiedChecks = try result.get()
+                self.verificationError = nil
+                if self.device.checking { self.device.refresh() }
+            } catch {
+                self.verificationError = error
+                self.captureSaveStatus.stringValue = "Live verification unavailable: " + error.localizedDescription
+                self.device.showError(error)
+            }
+        }
         buildInterface()
         pigmentsEditor.backend = pigments
         pigmentsEditor.libraryRoot = abletonUserLibraryURL
@@ -557,27 +583,14 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.renderPanels()
             } else if self.benchTimer != nil {
                 self.finishBenchmark(completed: false)
+            } else {
+                self.renderPanels()
             }
         }
-        timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            let now = ProcessInfo.processInfo.systemUptime
-            self.controls.heartbeat(now)
-            if self.gesture != nil, now - self.lastHeartbeat >= 0.2 {
-                self.lastHeartbeat = now
-                self.sendVolume("gesture.held")
-            }
-            self.device.pollGuide()
-            let benchVisible = self.benchWindow?.occlusionState.contains(.visible) == true
-            self.inputTrace.setObserveLatest(benchVisible)
-            if benchVisible,
-               let (sample, count, full) = self.inputTrace.takeStatus() {
-                let label = sample.map { "\($0.kind) \($0.index) · \($0.value)" } ?? "No input yet"
-                self.events.stringValue = label + "  ·  \(count) captured" + (full ? " (buffer full)" : "")
-                if full { self.captureButton.title = "Start Capture" }
-            }
-        }
-        if let timer { RunLoop.main.add(timer, forMode: .common) }
+        if liveBenchmark?.hardware != false { startHardwareMonitoring() }
+    }
+
+    func startHardwareMonitoring() {
         hardwarePresence.start { [weak self] present in
             guard let self else { return }
             if present {
@@ -631,14 +644,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func recordLiveCheck(_ key: String, page: String, action: String, observed: Bool = false) {
-        do {
-            if try liveVerification.record(control: key, page: page, action: action, observed: observed) {
-                device.refresh()
-            }
-        } catch {
-            captureSaveStatus.stringValue = "Couldn’t save Live verification: " + error.localizedDescription
-            device.showError(error)
-        }
+        verification.record(control: key, page: page, action: action, observed: observed)
     }
 
     func turnKnob(_ i: Int, delta: Int, span: Int) {
@@ -676,7 +682,6 @@ final class Host: NSObject, NSApplicationDelegate {
         if button == .knobTouch1 {
             if down, self.session != nil, self.generation != 0 {
                 self.gesture = UUID().uuidString
-                self.lastHeartbeat = ProcessInfo.processInfo.systemUptime
                 self.sendVolume("gesture.begin")
             } else { self.endTouch() }
         }
@@ -732,7 +737,7 @@ final class Host: NSObject, NSApplicationDelegate {
         updateIndicators()
     }
 
-    func receiveSnapshot(_ id: String, state: LiveState) {
+    func receiveSnapshot(_ id: String, state: LiveState, changed: Set<LiveState.Field> = Set(LiveState.Field.allCases)) {
         guard session == id, let name = state.selected, let bpm = state.tempo,
               let playing = state.playing else { return }
         let next = state.generation ?? 0
@@ -801,9 +806,13 @@ final class Host: NSObject, NSApplicationDelegate {
             nativeEditor.loadNotice(notice.text)
             showToast(notice.text)
         }
-        pigmentsEditor.receive(device: state.pigments, read: state.pigmentsRead, rebuild: state.pigmentsRebuild)
-        nativeEditor.receive(device: state.synth, values: state.synthValues, options: state.synthOptions,
-                             matrix: state.synthMatrix, read: state.synthRead, load: state.synthLoad)
+        if !changed.isDisjoint(with: [.pigments, .pigmentsRead, .pigmentsRebuild]) {
+            pigmentsEditor.receive(device: state.pigments, read: state.pigmentsRead, rebuild: state.pigmentsRebuild)
+        }
+        if !changed.isDisjoint(with: [.synth, .synthValues, .synthOptions, .synthMatrix, .synthRead, .synthLoad]) {
+            nativeEditor.receive(device: state.synth, values: state.synthValues, options: state.synthOptions,
+                                 matrix: state.synthMatrix, read: state.synthRead, load: state.synthLoad)
+        }
         controls.receiveSound(state.sound)
         decoupledPadNotes = state.padNotes
         decoupledPadChords = state.padChords
@@ -812,7 +821,9 @@ final class Host: NSObject, NSApplicationDelegate {
         if let page = state.page, controls.page != page || controls.waitingForMode { controls.receive(page) }
         pigmentsEditor.receive(page: controls.page)
         nativeEditor.receive(page: controls.page)
-        applyLayout()
+        if !changed.isDisjoint(with: [.drums, .page, .padMode, .padNotes, .padChords]) {
+            applyLayout()
+        }
         updateDesktopControls()
         updateLiveFaces()
         updateLEDs()
@@ -1010,15 +1021,6 @@ final class Host: NSObject, NSApplicationDelegate {
                                      softLabels: Array(labels.dropFirst(4)),
                                      softActive: Set(active.filter { $0 >= 4 }.map { $0 - 4 }), status: status)
         }
-        let animate = livePlaying && (mode == "Arrange" || showClip && clipView?.playing == true)
-        if animate && timelineTimer == nil {
-            let timer = Timer(timeInterval: 1/30, repeats: true) { [weak self] _ in self?.advanceTimeline() }
-            RunLoop.main.add(timer, forMode: .common)
-            timelineTimer = timer
-        } else if !animate {
-            timelineTimer?.invalidate()
-            timelineTimer = nil
-        }
         if controls.patternHeld && arranger {
             let hud = PanelFace.PatternHUD(
                 startBar: looper.startBar,
@@ -1079,6 +1081,7 @@ final class Host: NSObject, NSApplicationDelegate {
     @objc func changeVelocity() {
         velocityMode = VelocityMode(rawValue: velocityChoice.indexOfSelectedItem) ?? .defaultMode
         if velocityMode != .fixed { lastDynamicVelocity = velocityMode }
+        inputTrace.record(.velocityMode, 0, velocityMode.rawValue, captureOnly: true)
         performance.setVelocity(velocityMode)
         updateLEDs()
     }
@@ -1373,18 +1376,39 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func updateLEDs(currentBank: PadBank? = nil, peaking: Set<Int>? = nil) {
-        device.scheduleLights()
-        ledDirty = true
-        guard !ledPending, mk3Connected else { return }
+        guard mk3Connected, !ledPending else {
+            ledDirty = mk3Connected
+            device.scheduleLights()
+            return
+        }
         ledDirty = false
         ledPending = true
+        let probe = liveBenchmark?.activeInput
         let value = ledFrame(currentBank: currentBank, peaking: peaking)
+        liveBenchmark?.record("ledGenerated", at: DispatchTime.now().uptimeNanoseconds, input: probe)
+        device.scheduleLights(value)
         ledQueue.async {
+            let prior = probe != nil ? self.hid.pushCount : 0
             self.hid.push(frame: value)
+            if probe != nil, self.hid.pushCount > prior, self.hid.lastPushResults == (0, 0) {
+                let time = DispatchTime.now().uptimeNanoseconds
+                DispatchQueue.main.async { self.liveBenchmark?.record("ledWritten", at: time, input: probe) }
+            }
             DispatchQueue.main.async {
                 self.ledPending = false
                 if self.ledDirty { self.updateLEDs() }
             }
+        }
+    }
+
+    static func convertRows(_ canvas: CGContext, _ dirtyRegions: [MK3DisplayProtocol.DirtyRect], into pixels: inout [UInt8]) {
+        // Meter bars and playhead strips often cover exactly the same rows.
+        var convertedThrough = 0
+        for region in dirtyRegions.sorted(by: { $0.y.lowerBound < $1.y.lowerBound }) {
+            let start = max(convertedThrough, region.y.lowerBound)
+            guard start < region.y.upperBound else { continue }
+            convertedThrough = region.y.upperBound
+            MK3DisplayProtocol.rgb565(from: canvas, rows: start..<convertedThrough, into: &pixels)
         }
     }
 
@@ -1557,6 +1581,7 @@ final class Host: NSObject, NSApplicationDelegate {
         panelMode.isEnabled = false
         frameRate.isEnabled = false
         rate.stringValue = "Measuring…"
+        timeline.active = false
         benchStart = DispatchTime.now().uptimeNanoseconds
         benchTimer = Timer(timeInterval: 1.0 / [20.0, 25.0, 30.0][frameRate.selectedSegment], repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -1583,10 +1608,13 @@ final class Host: NSObject, NSApplicationDelegate {
     var previewVisible: Bool { window?.occlusionState.contains(.visible) == true }
 
     @objc private func previewVisibilityChanged(_ note: Notification) {
-        guard let changed = note.object as? NSWindow,
-              changed === window else { return }
-        if changed.occlusionState.contains(.visible) {
-            submittedFaces = [nil, nil]
+        guard let changed = note.object as? NSWindow else { return }
+        let visible = changed.occlusionState.contains(.visible)
+        if changed === benchWindow {
+            inputTrace.setObserveLatest(visible)
+            diagnostics.active = visible
+        } else if changed === window {
+            if visible { submittedFaces = [nil, nil] }
             renderPanels()
         }
     }
@@ -1632,7 +1660,16 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func renderPanels(continuous: Bool = false) {
-        let animating = (previewVisible || panelReady) && wantedFaces.contains(where: {
+        let preview = previewVisible
+        let visible = preview || panelReady
+        timeline.active = visible && livePlaying && benchTimer == nil && wantedFaces.contains { face in
+            switch face {
+            case let .clipView(view, _, _, _, _, _): return view?.playing == true
+            case let .controls(page, _, _): return page.mode == "Arrange" && page.arrange != nil
+            default: return false
+            }
+        }
+        let animating = visible && wantedFaces.contains(where: {
             if case .waiting(_, .some) = $0 { return true }
             return false
         })
@@ -1660,12 +1697,11 @@ final class Host: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + sample.remaining, execute: tick)
             }
         }
+        guard visible else { return }
         let changed = wantedFaces.indices.filter { !wantedFaces[$0].rendersSame(as: submittedFaces[$0]) }
         guard !changed.isEmpty else { return }
         if !continuous { urgentRender = true }
         guard !renderPending else { return }
-        let preview = previewVisible
-        guard preview || panelReady else { return }
         if !urgentRender && DispatchTime.now() < nextRender {
             if scheduledRender == nil {
                 let work = DispatchWorkItem { [weak self] in
@@ -1688,6 +1724,7 @@ final class Host: NSObject, NSApplicationDelegate {
             submittedFaces[panel] = faces[panel]
             if sendToHardware { inputTrace.record(.frameQueued, panel, 1, captureOnly: true) }
         }
+        let probe = liveBenchmark?.activeInput
         renderQueue.async {
             var images = [(Int, CGImage)]()
             // Both displays often show the same face (Waiting for Live): draw and convert it once.
@@ -1695,6 +1732,9 @@ final class Host: NSObject, NSApplicationDelegate {
             let mirroredBefore = mirrored && self.drawnFaces[0] == self.drawnFaces[1] && self.pixelsValid[1]
             var firstRegions: [MK3DisplayProtocol.DirtyRect]?
             for panel in changed {
+                let written: ((UInt64) -> Void)? = probe.map { input in
+                    { [weak host = self] time in host?.liveBenchmark?.record("usb\(panel)", at: time, input: input) }
+                }
                 let canvas = self.canvases[panel]
                 if mirrored, panel == 1, let source = self.canvases[0].data, let target = canvas.data {
                     memcpy(target, source, canvas.bytesPerRow * canvas.height)
@@ -1705,7 +1745,7 @@ final class Host: NSObject, NSApplicationDelegate {
                         // Same dirty regions only if this display showed what the other did before.
                         let regions = mirroredBefore ? firstRegions : nil
                         if regions?.isEmpty != true {
-                            self.panels.send(display: 1, pixels565: self.pixels[1], dirtyRegions: regions)
+                            self.panels.send(display: 1, pixels565: self.pixels[1], dirtyRegions: regions, written: written)
                         }
                     } else {
                         self.pixelsValid[1] = false
@@ -1721,12 +1761,10 @@ final class Host: NSObject, NSApplicationDelegate {
                     if syncFull {
                         MK3DisplayProtocol.rgb565(from: canvas, rows: 0..<canvas.height, into: &self.pixels[panel])
                         self.pixelsValid[panel] = true
-                        self.panels.send(display: panel, pixels565: self.pixels[panel], dirtyRegions: nil)
+                        self.panels.send(display: panel, pixels565: self.pixels[panel], dirtyRegions: nil, written: written)
                     } else if !dirtyRegions.isEmpty {
-                        for region in dirtyRegions {
-                            MK3DisplayProtocol.rgb565(from: canvas, rows: region.y, into: &self.pixels[panel])
-                        }
-                        self.panels.send(display: panel, pixels565: self.pixels[panel], dirtyRegions: dirtyRegions)
+                        Self.convertRows(canvas, dirtyRegions, into: &self.pixels[panel])
+                        self.panels.send(display: panel, pixels565: self.pixels[panel], dirtyRegions: dirtyRegions, written: written)
                     }
                 } else {
                     self.pixelsValid[panel] = false
@@ -1734,7 +1772,9 @@ final class Host: NSObject, NSApplicationDelegate {
                 if preview, let image = canvas.makeImage() { images.append((panel, image)) }
             }
             let completed = images
+            let rendered = probe != nil ? DispatchTime.now().uptimeNanoseconds : 0
             DispatchQueue.main.async {
+                self.liveBenchmark?.record("rendered", at: rendered, input: probe)
                 if self.previewVisible {
                     for (panel, image) in completed {
                         let frame = NSImage(cgImage: image, size: NSSize(width: 480, height: 272))
@@ -1759,7 +1799,7 @@ final class Host: NSObject, NSApplicationDelegate {
 
     @objc func toggleCapture() {
         if device.stopGuide() { return }
-        captureButton.title = inputTrace.toggle() ? "Stop Capture" : "Start Capture"
+        captureButton.title = inputTrace.toggle(velocity: velocityMode.rawValue) ? "Stop Capture" : "Start Capture"
         device.updateCaptureGuidance()
     }
 
@@ -1797,9 +1837,9 @@ final class Host: NSObject, NSApplicationDelegate {
         NotificationCenter.default.removeObserver(self)
         hardwarePresence.stop()
         bridge?.stop()
-        timer?.invalidate()
         stopInput()
         inputTrace.finishAndWait()
+        verification.finishAndWait()
         midi = nil
         if lockFD >= 0 { close(lockFD) }
     }

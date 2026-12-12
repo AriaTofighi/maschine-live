@@ -406,6 +406,33 @@ class TimelineRefreshTests(unittest.TestCase):
         self.track.arrangement_clips.append(clip)
         return clip
 
+    def test_note_cache_tracks_listener_edits_recording_and_resync(self):
+        clip = self.add_clip("Notes", 0., 16.)
+        edited = observe(clip, "notes")
+        with patch.object(clip, "get_notes_extended", wraps=clip.get_notes_extended) as read:
+            self.tick(10., 0.)
+            self.tick(10.25, .5)
+            self.assertEqual(read.call_count, 1)
+            clip.notes = [note(70, 5.)]
+            edited[0]()
+            self.tick(10.26, .52)
+            self.assertEqual(self.transport.previous["clipView"]["notes"][0][0], 70)
+            self.assertEqual(read.call_count, 2)
+            self.session.resync.set()
+            self.tick(10.27, .54)
+            self.assertEqual(read.call_count, 3)
+            clip.is_overdubbing = True
+            self.tick(10.52, 1.)
+            self.tick(10.78, 1.5)
+            self.assertEqual(read.call_count, 5)
+
+    def test_no_note_cache_without_listener(self):
+        clip = self.add_clip("Unwatched", 0., 16.)
+        self.tick(10., 0.)
+        clip.notes = [note(64, 5.)]
+        self.tick(10.25, .5)
+        self.assertEqual(self.transport.previous["clipView"]["notes"][0][0], 64)
+
     def test_arrange_follow_and_clip_handoff_refresh_before_reconciliation(self):
         self.add_clip("First", 30., 32.)
         self.add_clip("Second", 32., 36.)

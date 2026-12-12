@@ -290,6 +290,30 @@ final class NativeSynthEditorTests: XCTestCase {
         XCTAssertFalse(rig.all("synth.set").isEmpty)
     }
 
+    func testSwitchDuringPendingBlendAllowsNextDeviceToBlend() {
+        let rig = NativeRig()
+        let freq = rig.index("Flt 1 Freq")
+        func blend() {
+            rig.settleReads()
+            for value in [0.2, 0.8] {
+                rig.values[freq] = (value, value, false)
+                rig.editor.storeSnapshot()
+                rig.settleReads()
+            }
+            rig.editor.recallSnapshot()
+            rig.sent.removeAll()
+            XCTAssertTrue(rig.editor.knobTurned(7, delta: 64, span: 127, fine: false))
+        }
+        blend()
+        rig.device.id = 2
+        rig.push()
+        rig.advance(0.1)
+        XCTAssertTrue(rig.all("synth.set").isEmpty)
+        blend()
+        rig.advance(0.1)
+        XCTAssertEqual(rig.all("synth.set").count, 1)
+    }
+
     func testVariationLeavesChoicesPitchAndLevelsAlone() throws {
         let rig = NativeRig()
         rig.editor.stepSection(1)    // Osc 1: Pos, Effects, Gain, Transp, Detune, Pan, On

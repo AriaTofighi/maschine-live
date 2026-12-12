@@ -88,7 +88,8 @@ final class NativeSynthEditor: SoundEditor {
     private var auditionToken = 0
 
     /// The New synth menu (SHIFT+PLUG-IN): level 0 lists the synths, level 1 a synth's Init, patches and presets.
-    private struct Launcher {
+    private final class Launcher {
+        var patches: [[String]]?
         var index = 0
         var cls: String?
         var items = [String]()
@@ -117,7 +118,7 @@ final class NativeSynthEditor: SoundEditor {
     private var session = Session()
     private var blendOpen = false
     private var blendFraction = 0.0
-    private var blendFlushPending = false
+    private var pendingBlend: UUID?
     private var blendToken = 0
 
     private struct BankRequest: Equatable {
@@ -166,6 +167,8 @@ final class NativeSynthEditor: SoundEditor {
         pendingLoad = nil
         pendingRecall = nil
         session = Session()
+        pendingBlend = nil
+        blendToken += 1
         blendOpen = false
     }
 
@@ -251,6 +254,8 @@ final class NativeSynthEditor: SoundEditor {
         }
         let sessionKey = "\(device.id)"
         if session.key != sessionKey {
+            pendingBlend = nil
+            blendToken += 1
             session = Session(key: sessionKey)
             requestBaseline()
         }
@@ -586,11 +591,10 @@ final class NativeSynthEditor: SoundEditor {
     }
 
     func menuBack() {
-        if var launcher {
+        if let launcher {
             if launcher.cls != nil {
                 launcher.cls = nil
                 launcher.index = launcher.parentIndex
-                self.launcher = launcher
             } else {
                 self.launcher = nil
             }
@@ -610,10 +614,9 @@ final class NativeSynthEditor: SoundEditor {
     }
 
     func menuMove(_ delta: Int) {
-        if var launcher {
+        if let launcher {
             let count = launcher.cls == nil ? Self.order.count : launcher.items.count
             launcher.index = max(0, min(count - 1, launcher.index + delta))
-            self.launcher = launcher
             onChange()
             return
         }
@@ -690,19 +693,30 @@ final class NativeSynthEditor: SoundEditor {
 
     func openLauncher() {
         menu = nil
-        launcher = Launcher()
+        let current = Launcher()
+        launcher = current
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak current, store] in
+            let patches = Self.order.map(store.list)
+            DispatchQueue.main.async { [weak self, weak current] in
+                guard let self, let current, self.launcher === current else { return }
+                current.patches = patches
+                if current.cls == nil { self.onChange() }
+            }
+        }
         onChange()
     }
 
     private func launcherPush() {
-        guard var current = launcher else { return }
+        guard let current = launcher else { return }
         guard let cls = current.cls else {
             let cls = Self.order[current.index]
             current.parentIndex = current.index
             current.cls = cls
-            current.items = ["Init"] + store.list(cls) + ["Browse presets…"]
+            // An immediate push may beat the scan. Resolve just that folder and
+            // freeze the visible choices so a late completion cannot shift selection.
+            let names = current.patches?[current.index] ?? store.list(cls)
+            current.items = ["Init"] + names + ["Browse presets…"]
             current.index = 0
-            launcher = current
             onChange()
             return
         }
@@ -1040,12 +1054,12 @@ final class NativeSynthEditor: SoundEditor {
         guard session.snapshots[0] != nil, session.snapshots[1] != nil else { return }
         blendFraction = max(0, min(1, blendFraction + Double(delta) / Double(max(1, span))))
         scheduleBlendClose()
-        guard !blendFlushPending else { return }
-        blendFlushPending = true
-        let key = session.key
+        guard pendingBlend == nil else { return }
+        let request = UUID()
+        pendingBlend = request
         schedule(Self.blendInterval) { [weak self] in
-            guard let self, self.session.key == key else { return }
-            self.blendFlushPending = false
+            guard let self, self.pendingBlend == request else { return }
+            self.pendingBlend = nil
             self.sendBlend()
         }
     }
@@ -1320,7 +1334,8 @@ final class NativeSynthEditor: SoundEditor {
             } else {
                 view.menuTitle = "New synth · replaces the track's instrument"
                 view.menuRows = Self.order.indices.map { i in
-                    PigmentsEditorView.MenuRow(title: Self.kinds[Self.order[i]] ?? "", detail: "\(store.list(Self.order[i]).count) MK3",
+                    PigmentsEditorView.MenuRow(title: Self.kinds[Self.order[i]] ?? "",
+                                               detail: launcher.patches.map { "\($0[i].count) MK3" } ?? "…",
                                                selected: i == launcher.index)
                 }
             }

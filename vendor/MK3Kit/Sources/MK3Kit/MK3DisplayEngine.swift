@@ -91,6 +91,7 @@ public final class MK3DisplayEngine {
     private struct PendingFrame {
         var pixels: [UInt8]
         var dirtyRegions: [MK3DisplayProtocol.DirtyRect]?
+        var written: ((UInt64) -> Void)?
     }
     private let pendingLock = NSLock()
     private var pending: [Int: PendingFrame] = [:]
@@ -152,7 +153,9 @@ public final class MK3DisplayEngine {
         send(display: display, pixels565: pixels565, dirtyRegions: regions)
     }
 
-    public func send(display: Int, pixels565: [UInt8], dirtyRegions: [MK3DisplayProtocol.DirtyRect]?) {
+    /// The optional completion follows the newest coalesced frame and runs on main only after a successful write.
+    public func send(display: Int, pixels565: [UInt8], dirtyRegions: [MK3DisplayProtocol.DirtyRect]?,
+                     written: ((UInt64) -> Void)? = nil) {
         guard display == 0 || display == 1 else {
             assertionFailure("MK3DisplayEngine: display 只能是 0(左)或 1(右)")
             return
@@ -173,10 +176,10 @@ public final class MK3DisplayEngine {
                 } else {
                     merged = nil
                 }
-                pending[display] = PendingFrame(pixels: pixels565, dirtyRegions: merged)
+                pending[display] = PendingFrame(pixels: pixels565, dirtyRegions: merged, written: written)
                 return false
             }
-            pending[display] = PendingFrame(pixels: pixels565, dirtyRegions: dirtyRegions)
+            pending[display] = PendingFrame(pixels: pixels565, dirtyRegions: dirtyRegions, written: written)
             return true
         }
         guard needsWorker else { return }
@@ -185,7 +188,7 @@ public final class MK3DisplayEngine {
             guard let frame = self.pendingLock.withLock({ self.pending.removeValue(forKey: display) }) else {
                 return   // already taken by a newer frame
             }
-            self.transmit(display: display, pixels565: frame.pixels, dirtyRegions: frame.dirtyRegions)
+            self.transmit(display: display, pixels565: frame.pixels, dirtyRegions: frame.dirtyRegions, completion: frame.written)
         }
     }
 
@@ -320,7 +323,7 @@ public final class MK3DisplayEngine {
         return packet
     }
 
-    private func transmit(display: Int, pixels565: [UInt8], dirtyRegions: [MK3DisplayProtocol.DirtyRect]?) {
+    private func transmit(display: Int, pixels565: [UInt8], dirtyRegions: [MK3DisplayProtocol.DirtyRect]?, completion: ((UInt64) -> Void)?) {
         guard let pipe else { return }
         do {
             if !regionWrites {
@@ -368,7 +371,10 @@ public final class MK3DisplayEngine {
                 updateLastSent(display: display, pixels: pixels565, region: nil)
             }
             let completed = DispatchTime.now().uptimeNanoseconds
-            DispatchQueue.main.async { self.onFrameWritten?(display, completed) }
+            DispatchQueue.main.async {
+                completion?(completed)
+                self.onFrameWritten?(display, completed)
+            }
         } catch {
             // Transfer failed (cable unplugged / interface taken) → release and report; if
             // automatic retry is enabled, claim again later.

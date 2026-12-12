@@ -114,10 +114,10 @@ final class PageControls: NSObject {
         return true
     }
 
-    private var tokens = [Int: String]()
+    private var tokens = [Int: String]() { didSet { updateRenewal() } }
     var clockOffset: Double?
     private var anchor: BeatAnchor?
-    private var ledTimer: Timer?
+    private lazy var ledTimer = MainLoopTimer(every: 1/60) { [weak self] in self?.advance() }
     private(set) var playhead: Int?
 
     // Modifiers & decoupled modes
@@ -134,7 +134,7 @@ final class PageControls: NSObject {
     var swingHeld = false
     var muteHeld = false
     private var autoHeld = false
-    private var autoWriting = false
+    private var autoWriting = false { didSet { updateRenewal() } }
     var soloHeld = false
     var duplicateHeld = false
     private var muteUsedAsChord = false
@@ -165,6 +165,7 @@ final class PageControls: NSObject {
     private(set) var touched = Set<Int>()
     private var blockedTouches = Set<Int>()
     private var remainder = Array(repeating: 0.0, count: 8)
+    private var modeRequest = 0
     private var pendingMode: String? { didSet { updatePadRouting() } }
 
     private func updatePadRouting() {
@@ -178,7 +179,7 @@ final class PageControls: NSObject {
     /// The Device page is showing a sound editor (Pigments or a native synth), or the New synth menu is open.
     var editorOn: Bool { host.nativeEditor.launcherOpen || (page?.mode == "Device" && pendingMode == nil && host.activeEditor != nil) }
 
-    private var lastHeartbeat = 0.0
+    private lazy var renewal = MainLoopTimer(every: 0.2) { [weak self] in self?.heartbeat() }
     private var lastStrumPitch: UInt8?
 
     init(host: Host) { self.host = host }
@@ -204,18 +205,11 @@ final class PageControls: NSObject {
         duplicateUsedAsChord = false
         menuUsed = false
         legend = nil
-        soundKnobsTimer?.invalidate()
-        soundKnobsTimer = nil
-        soundKnobsUntil = 0
-        arrangeHudTimer?.invalidate()
-        arrangeHudTimer = nil
-        arrangeHudUntil = 0
+        hideKnobOverlay()
         lastSoundGeneration = nil
         browserRemainder = Array(repeating: 0.0, count: 4)
         loopRemainder = Array(repeating: 0.0, count: 4)
-        for pending in pendingPadReleases.values { pending.item.cancel() }
-        pendingPadReleases.removeAll()
-        controlPadPeaks.removeAll()
+        cancelPendingPads()
         padGate.reset()
         modPads.removeAll()
         tokens.removeAll()
@@ -238,6 +232,7 @@ final class PageControls: NSObject {
             remainder = Array(repeating: 0, count: 8)
         }
         let modeChanged = page?.mode != next.mode
+        if modeChanged { hideKnobOverlay() }
         page = next
         host.syncRepeatMode(page: next.mode)
         if modeChanged && next.mode != "Browser" && pigmentsBrowserActive {
@@ -266,14 +261,7 @@ final class PageControls: NSObject {
 
     private func updateAnchor(_ next: BeatAnchor?) {
         anchor = next
-        if anchor?.running == true && ledTimer == nil {
-            let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.advance() }
-            RunLoop.main.add(timer, forMode: .common)
-            ledTimer = timer
-        } else if anchor?.running != true {
-            ledTimer?.invalidate()
-            ledTimer = nil
-        }
+        ledTimer.active = anchor?.running == true
         advance()
     }
 
@@ -293,6 +281,11 @@ final class PageControls: NSObject {
 
     func select(_ mode: String, workspace: String = "") {
         guard host.session != nil, modes.contains(mode) else { reset(); return }
+        if pendingMode == nil, page?.mode == mode, (page?.workspace ?? "") == workspace,
+           !["Arrange", "Browser"].contains(mode),
+           !["Drum", "Keys", "Chords"].contains(mode) || host.activePadMode == mode {
+            return
+        }
         host.input.setControlPage(true)
         if mode != page?.mode {
             // Only flush held performance notes if switching into a control-pad mode (Step/Session) or changing pad modes.
@@ -300,19 +293,19 @@ final class PageControls: NSObject {
             recordHeld = false
         }
         if mode != "Browser" && pigmentsBrowserActive { pigmentsBrowserActive = false }
-        for pending in pendingPadReleases.values { pending.item.cancel() }
-        pendingPadReleases.removeAll()
-        controlPadPeaks.removeAll()
-        soundKnobsTimer?.invalidate()
-        soundKnobsTimer = nil
-        soundKnobsUntil = 0
-        arrangeHudTimer?.invalidate()
-        arrangeHudTimer = nil
-        arrangeHudUntil = 0
+        cancelPendingPads()
+        hideKnobOverlay()
         host.endTouch()
         cancelTouches()
         pendingMode = mode
-        dispatch("page.mode", fields: ["mode": mode, "workspace": workspace])
+        modeRequest += 1
+        dispatch("page.mode", fields: ["mode": mode, "workspace": workspace, "request": modeRequest])
+    }
+
+    func modeRejected(_ fields: [String: Any]) {
+        guard fields["request"] as? Int == modeRequest else { return }
+        pendingMode = nil
+        if let page { showMode(page.mode) }
     }
 
     func send(_ action: String, _ fields: [String: Any] = [:]) {
@@ -404,7 +397,7 @@ final class PageControls: NSObject {
             if down, let sound = host.sound {
                 host.bridge?.command("sound.bank", session: host.session,
                                      fields: ["delta": button == .arrowLeft ? -1 : 1, "generation": sound.generation])
-                showSoundKnobs()
+                showKnobOverlay()
             }
             return true
         }
@@ -663,8 +656,7 @@ final class PageControls: NSObject {
                 blockedTouches.remove(i)
                 remainder[i] = 0
                 if let token = tokens.removeValue(forKey: i) { knob("release", ["gesture": token, "index": i]) }
-                showSoundKnobs()
-                showArrangeHud()
+                showKnobOverlay()
             }
             host.updateLiveFaces(continuous: true)
             guard let page else { return false }
@@ -673,7 +665,7 @@ final class PageControls: NSObject {
                 return true
             }
             if down && pendingMode == nil && page.mode == "Arrange" {
-                showArrangeHud()
+                showKnobOverlay()
                 if i >= 6 {
                     let token = UUID().uuidString
                     tokens[i] = token
@@ -976,38 +968,10 @@ final class PageControls: NSObject {
         let hardwareNoteOn = hardware && flags == 0x1 && pressure >= pressLimit
         let hardwareNoteOff = hardware && (flags == 0x2 || flags == 0x3)
 
-        // SAMPLING held in the Pigments editor: the pads are mod sources and play nothing.
-        if (host.activeEditor?.modAssignActive == true && (controlPads.contains(index) || !bank.isDown(index))) || modPads.contains(index) {
-            if controlPads.contains(index) {
-                if hardwareNoteOff || pressure <= releaseLimit {
-                    handleControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
-                                            hardware: hardware, hardwareNoteOff: hardwareNoteOff, nowNS: nowNS) { [weak self] in
-                        self?.modPads.remove(index)
-                        self?.host.schedulePadFeedback()
-                    }
-                    return true
-                }
-                cancelPendingPadRelease(index)
-                controlPadPeaks[index] = max(controlPadPeaks[index] ?? 0, pressure)
-                return true
-            }
-            if hardwareNoteOff {
-                padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
-                return true
-            }
-            if acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
-                                      hardware: hardware, hardwareNoteOn: hardwareNoteOn, nowNS: nowNS) {
-                controlPads.insert(index)
-                modPads.insert(index)
-                controlPadPeaks[index] = pressure
-                host.activeEditor?.modPad(printed: PadBank.printedIndex(index), erase: eraseHeld, page: host.shiftHeld ? 1 : 0)
-                host.schedulePadFeedback()
-            }
-            return true
-        }
-
-        // Keep a performance press and its release on the same input path even when SHIFT changes.
-        if !controlPads.contains(index) && (host.shiftHeld || bank.isDown(index)) {
+        let held = controlPads.contains(index)
+        let modulation = (host.activeEditor?.modAssignActive == true && (held || !bank.isDown(index))) || modPads.contains(index)
+        // A performance press and release stay together even when SHIFT changes.
+        if !modulation && !held && (host.shiftHeld || bank.isDown(index)) {
             if hardwareNoteOff && bank.isDown(index) {
                 padGate.recordRelease(index, peak: pressLimit, pressure: pressure, releaseLimit: releaseLimit,
                                       nowNS: nowNS, blockTail: true)
@@ -1015,101 +979,53 @@ final class PageControls: NSObject {
             return false
         }
 
-        // Note Repeat intercepts pads while held/latched on performance pages
-        if host.noteRepeater.isEnabled && !["Session", "Step"].contains(page?.mode ?? "") {
-            let pitches: [UInt8]
-            if let chords = bank.chords, chords.indices.contains(index), !chords[index].isEmpty {
-                pitches = chords[index]
-            } else {
-                pitches = bank.notes[index] < 128 ? [bank.notes[index]] : []
-            }
-            let vel = host.velocityMode.velocity(peak: pressure, response: host.padResponse, pad: index)
-            if controlPads.contains(index) {
-                if hardwareNoteOff || pressure <= releaseLimit {
-                    handleControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
-                                            hardware: hardware, hardwareNoteOff: hardwareNoteOff, nowNS: nowNS) { [weak self] in
-                        self?.host.noteRepeater.updatePad(index, pitches: pitches, velocity: vel, down: false)
-                        self?.host.schedulePadFeedback()
-                    }
-                    return true
-                }
-                cancelPendingPadRelease(index)
-                controlPadPeaks[index] = max(controlPadPeaks[index] ?? 0, pressure)
-                host.noteRepeater.updatePad(index, pitches: pitches, velocity: vel, down: true)
-                host.schedulePadFeedback()
-                return true
-            }
-            if hardwareNoteOff {
-                padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
-                return true
-            }
-            if acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
-                                      hardware: hardware, hardwareNoteOn: hardwareNoteOn, nowNS: nowNS) {
-                controlPads.insert(index)
-                controlPadPeaks[index] = pressure
-                host.noteRepeater.updatePad(index, pitches: pitches, velocity: vel, down: true)
-                host.schedulePadFeedback()
-            }
-            return true
-        }
+        let grid = ["Session", "Step"].contains(page?.mode ?? "")
+        let repeating = !modulation && !grid && host.noteRepeater.isEnabled
+        let drum = !modulation && !repeating && !grid && (page?.mode == "Drum" || host.activePadMode == "Drum")
+            && (muteHeld || soloHeld || selectHeld || eraseHeld)
+        guard held || modulation || repeating || drum || grid || pendingMode != nil else { return false }
 
-        // Drum Pad quick Mute / Solo / Select / Erase modifiers!
-        if (page?.mode == "Drum" || host.activePadMode == "Drum") && !["Session", "Step"].contains(page?.mode ?? "") &&
-            (muteHeld || soloHeld || selectHeld || eraseHeld) {
-            if controlPads.contains(index) {
-                if hardwareNoteOff || pressure <= releaseLimit {
-                    handleControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
-                                            hardware: hardware, hardwareNoteOff: hardwareNoteOff, nowNS: nowNS) { [weak self] in
-                        self?.host.schedulePadFeedback()
-                    }
-                    return true
-                }
-                cancelPendingPadRelease(index)
-                controlPadPeaks[index] = max(controlPadPeaks[index] ?? 0, pressure)
-                return true
-            }
-            if hardwareNoteOff {
-                padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
-                return true
-            }
-            if acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
-                                      hardware: hardware, hardwareNoteOn: hardwareNoteOn, nowNS: nowNS) {
-                controlPads.insert(index)
-                controlPadPeaks[index] = pressure
-                let note = Int(bank.notes[index])
-                if muteHeld { muteUsedAsChord = true; host.drumPadAction("drum.mute", note: note) }
-                else if soloHeld { soloUsedAsChord = true; host.drumPadAction("drum.solo", note: note) }
-                else if selectHeld { host.drumPadAction("drum.select", note: note) }
-                else if eraseHeld { host.drumPadAction("drum.clear", note: note) }
-                host.schedulePadFeedback()
-            }
-            return true
-        }
-
-        if controlPads.contains(index) {
+        if held {
             if hardwareNoteOff || pressure <= releaseLimit {
                 handleControlPadRelease(index, pressure: pressure, releaseLimit: releaseLimit,
                                         hardware: hardware, hardwareNoteOff: hardwareNoteOff, nowNS: nowNS) { [weak self] in
-                    self?.host.schedulePadFeedback()
-                    self?.send("padUp", ["index": index])
+                    guard let self else { return }
+                    if modulation { self.modPads.remove(index) }
+                    else if repeating { self.host.noteRepeater.updatePad(index, pitches: [], velocity: 0, down: false) }
+                    else if !drum { self.send("padUp", ["index": index]) }
+                    self.host.schedulePadFeedback()
                 }
                 return true
             }
             cancelPendingPadRelease(index)
             controlPadPeaks[index] = max(controlPadPeaks[index] ?? 0, pressure)
-            return true
-        }
-        guard pendingMode != nil || ["Session", "Step"].contains(page?.mode ?? "") else { return false }
-        if hardwareNoteOff {
+            if !repeating { return true }
+        } else if hardwareNoteOff {
             padGate.blockUntilRelease(index, pressure: pressure, releaseLimit: releaseLimit)
             return true
         }
-        if acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
+        if held || acceptsControlPadOnset(index, pressure: pressure, pressLimit: pressLimit, releaseLimit: releaseLimit,
                                          hardware: hardware, hardwareNoteOn: hardwareNoteOn, nowNS: nowNS) {
-            controlPads.insert(index)
-            controlPadPeaks[index] = pressure
+            if !held {
+                controlPads.insert(index)
+                controlPadPeaks[index] = pressure
+            }
             host.schedulePadFeedback()
-            if page?.mode == "Step" && selectHeld {
+            if modulation {
+                modPads.insert(index)
+                host.activeEditor?.modPad(printed: PadBank.printedIndex(index), erase: eraseHeld, page: host.shiftHeld ? 1 : 0)
+            } else if repeating {
+                let chord = bank.chords?[index] ?? []
+                let pitches = chord.isEmpty ? (bank.notes[index] < 128 ? [bank.notes[index]] : []) : chord
+                let velocity = host.velocityMode.velocity(peak: pressure, response: host.padResponse, pad: index)
+                host.noteRepeater.updatePad(index, pitches: pitches, velocity: velocity, down: true)
+            } else if drum {
+                let note = Int(bank.notes[index])
+                if muteHeld { muteUsedAsChord = true; host.drumPadAction("drum.mute", note: note) }
+                else if soloHeld { soloUsedAsChord = true; host.drumPadAction("drum.solo", note: note) }
+                else if selectHeld { host.drumPadAction("drum.select", note: note) }
+                else if eraseHeld { host.drumPadAction("drum.clear", note: note) }
+            } else if page?.mode == "Step" && selectHeld {
                 send("pitch", ["index": Int(bank.notes[index])])
             } else {
                 let vel = Int(host.velocityMode.velocity(peak: pressure, response: host.padResponse, pad: index))
@@ -1120,10 +1036,14 @@ final class PageControls: NSObject {
         return true
     }
 
-    func resetPads() {
+    private func cancelPendingPads() {
         for pending in pendingPadReleases.values { pending.item.cancel() }
         pendingPadReleases.removeAll()
         controlPadPeaks.removeAll()
+    }
+
+    func resetPads() {
+        cancelPendingPads()
         padGate.reset()
         for i in controlPads { send("padUp", ["index": i]) }
         controlPads.removeAll()
@@ -1220,40 +1140,31 @@ final class PageControls: NSObject {
         }
     }
 
-    private(set) var arrangeHudUntil = 0.0
-    private var arrangeHudTimer: Timer?
-
-    var showsArrangeHud: Bool {
-        page?.mode == "Arrange" && (!touched.isEmpty || ProcessInfo.processInfo.systemUptime < arrangeHudUntil)
-    }
-
-    private func showArrangeHud() {
-        guard page?.mode == "Arrange" else { return }
-        arrangeHudUntil = ProcessInfo.processInfo.systemUptime + 1.5
-        arrangeHudTimer?.invalidate()
-        let timer = Timer(timeInterval: 1.55, repeats: false) { [weak self] _ in self?.host.updateLiveFaces() }
-        RunLoop.main.add(timer, forMode: .common)
-        arrangeHudTimer = timer
-    }
-
-    /// Drum, Keys and Chords: the knobs edit the sound the pads play.
+    /// Drum, Keys and Chords edit the sound the pads play. Arrange uses the same
+    /// touch and timeout behavior for its position and loop controls.
     var soundPage: Bool { ["Drum", "Keys", "Chords"].contains(page?.mode ?? "") && host.sound != nil }
+    private var knobOverlay: Timer?
+    private var showingKnobs: Bool { !touched.isEmpty || knobOverlay != nil }
+    var showsArrangeHud: Bool { page?.mode == "Arrange" && showingKnobs }
+    var showsSoundKnobs: Bool { soundPage && showingKnobs }
 
-    /// Show the sound's knobs on both displays while a knob is touched and for a moment after.
-    private(set) var soundKnobsUntil = 0.0
-    private var soundKnobsTimer: Timer?
-
-    var showsSoundKnobs: Bool {
-        soundPage && (!touched.isEmpty || ProcessInfo.processInfo.systemUptime < soundKnobsUntil)
+    private func hideKnobOverlay() {
+        knobOverlay?.invalidate()
+        knobOverlay = nil
     }
 
-    private func showSoundKnobs() {
-        guard soundPage else { return }
-        soundKnobsUntil = ProcessInfo.processInfo.systemUptime + 1.5
-        soundKnobsTimer?.invalidate()
-        let timer = Timer(timeInterval: 1.55, repeats: false) { [weak self] _ in self?.host.updateLiveFaces() }
+    private func showKnobOverlay() {
+        guard soundPage || page?.mode == "Arrange" else { return }
+        if let knobOverlay {
+            knobOverlay.fireDate = Date(timeIntervalSinceNow: 1.5)
+            return
+        }
+        let timer = Timer(timeInterval: 1.5, repeats: false) { [weak self] _ in
+            self?.knobOverlay = nil
+            self?.host.updateLiveFaces()
+        }
         RunLoop.main.add(timer, forMode: .common)
-        soundKnobsTimer = timer
+        knobOverlay = timer
     }
 
     /// A knob gesture or turn: the sound's knobs on pad pages, the page's own knobs elsewhere.
@@ -1336,20 +1247,19 @@ final class PageControls: NSObject {
                 fields["punch"] = true
             }
             knob("nudge", fields)
-            if sound {
-                showSoundKnobs()
-                host.updateLiveFaces(continuous: true)
-            } else if page.mode == "Arrange" {
-                showArrangeHud()
+            if sound || page.mode == "Arrange" {
+                showKnobOverlay()
                 host.updateLiveFaces(continuous: true)
             }
         }
         return true
     }
 
-    func heartbeat(_ now: Double) {
-        guard now - lastHeartbeat >= 0.2 else { return }
-        lastHeartbeat = now
+    private func updateRenewal() {
+        renewal.active = autoWriting || !tokens.isEmpty
+    }
+
+    private func heartbeat() {
         if autoWriting { host.bridge?.command("transport.auto_held", session: host.session, fields: [:]) }
         for (i, token) in tokens { knob("held", ["index": i, "gesture": token]) }
     }

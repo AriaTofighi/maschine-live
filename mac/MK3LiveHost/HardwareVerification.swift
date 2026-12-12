@@ -156,29 +156,43 @@ struct LiveCheck: Codable, Equatable {
     }
 }
 
-/// First successful check per distinct control, page and action. Main-thread owned.
+/// A serial writer owns the log. The inspector only sees published, durable snapshots.
 final class LiveVerificationLog {
-    let file: URL
-    private(set) var checks = [LiveCheck]()
-    private(set) var loadError: Error?
+    private let writer = DispatchQueue(label: "mk3live.verification-writer", qos: .utility)
+    private let file: URL
+    private var saved = [LiveCheck]()
+    private var readError: Error?
+    var onUpdate: ((Result<[LiveCheck], Error>) -> Void)?
 
     init(file: URL = URL.applicationSupportDirectory.appendingPathComponent("MK3Live/verified-live.json")) {
         self.file = file
-        do { checks = try JSONDecoder().decode([LiveCheck].self, from: Data(contentsOf: file)) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile {}
-        catch { loadError = error }
+        writer.async { [self] in
+            do { saved = try JSONDecoder().decode([LiveCheck].self, from: Data(contentsOf: file)) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile {}
+            catch { readError = error; publish(.failure(error)); return }
+            publish(.success(saved))
+        }
     }
 
-    @discardableResult
-    func record(control: String, page: String, action: String, observed: Bool = false) throws -> Bool {
-        if let loadError { throw loadError }
-        guard !checks.contains(where: {
-            $0.control == control && $0.page == page && $0.action == action && $0.observed == observed
-        }) else { return false }
-        let next = checks + [LiveCheck(control: control, page: page, action: action, observed: observed, date: Date())]
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(next).write(to: file, options: .atomic)
-        checks = next
-        return true
+    private func publish(_ result: Result<[LiveCheck], Error>) {
+        DispatchQueue.main.async { [weak self] in self?.onUpdate?(result) }
     }
+
+    func record(control: String, page: String, action: String, observed: Bool = false) {
+        let check = LiveCheck(control: control, page: page, action: action, observed: observed, date: Date())
+        writer.async { [self] in
+            guard readError == nil, !saved.contains(where: {
+                $0.control == control && $0.page == page && $0.action == action && $0.observed == observed
+            }) else { return }
+            do {
+                let next = saved + [check]
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(next).write(to: file, options: .atomic)
+                saved = next
+                publish(.success(next))
+            } catch { publish(.failure(error)) }
+        }
+    }
+
+    func finishAndWait() { writer.sync {} }
 }

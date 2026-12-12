@@ -78,7 +78,7 @@ class HardwareBench(ControlSurface):
             self._intervals.append((now - self._previous) * 1000)
         self._previous = now
         try:
-            self._transport.tick(self._bridge.active, self.song())
+            self._bridge.tick(self._transport, self.song())
         except Exception as error:
             session = self._bridge.active
             if session is not None:
@@ -93,6 +93,9 @@ class HardwareBench(ControlSurface):
             self.log_message("MK3Live timer ran off the control-surface thread; probe stopped")
             self._stop_timer()
             self._wrong_thread = False
+        # Inspect the selected plug-in once per timing window, outside the command path.
+        if len(self._intervals) < 256:
+            return
         try:
             dev = self._transport.pages.device(self.song())
             pig = dev if is_pigments_device(dev) else find_pigments_in_rack(dev)
@@ -107,16 +110,15 @@ class HardwareBench(ControlSurface):
                     self.log_message("MK3Live Pigments bound dev=%r total=%d first10=%s" % (sig[0], sig[1], ", ".join(pinfo)))
         except Exception:
             pass
-        if len(self._intervals) >= 256:
-            self._transport.timing = timing_summary(self._intervals)
-            self.log_message(
-                "MK3Live timer requested=4 ms, actual ms %s playing=%s | tick ms %s | command queue wait ms %s"
-                % (timing_summary(self._intervals), self.song().is_playing,
-                   timing_summary(self._tick_ms), timing_summary(self._transport.queue_wait_ms))
-            )
-            self._intervals.clear()
-            self._tick_ms.clear()
-            self._transport.queue_wait_ms.clear()
+        self._transport.timing = timing_summary(self._intervals)
+        self.log_message(
+            "MK3Live timer requested=4 ms, actual ms %s playing=%s | tick ms %s | command queue wait ms %s"
+            % (self._transport.timing, self.song().is_playing,
+               timing_summary(self._tick_ms), timing_summary(self._transport.queue_wait_ms))
+        )
+        self._intervals.clear()
+        self._tick_ms.clear()
+        self._transport.queue_wait_ms.clear()
 
     def _stop_timer(self):
         if self._timer is not None:

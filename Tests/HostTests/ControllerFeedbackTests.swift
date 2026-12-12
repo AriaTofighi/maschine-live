@@ -7,6 +7,18 @@ import PanelKit
 @testable import MK3LiveHost
 
 final class ControllerFeedbackTests: XCTestCase {
+    func testReselectingDrumKeepsDirectPadDelivery() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "test"
+        host.controls.receive(try page("Drum", 1))
+        host.handleButton(.padMode, down: true)
+        host.handleButton(.padMode, down: false)
+        XCTAssertFalse(host.controls.waitingForMode)
+        XCTAssertTrue(host.input.deliverPerformance {})
+        XCTAssertFalse(host.controls.pad(0, pressure: 1024, flags: 1, hardware: true))
+    }
+
     func testFixedVelocityButtonRestoresDynamicSelection() {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()

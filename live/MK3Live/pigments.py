@@ -14,7 +14,8 @@ from .banks import is_pigments_device, param_norm
 from .devices import LIVE_ERRORS
 from .param_io import grouped, name_of, same, write
 
-PAD_PAGES = ("Drum", "Keys", "Chords")
+from .sound import PAD_PAGES, editor_focus
+
 SCOPES = ("device", "sound")
 MAX_NAMES = 128        # Live shows at most 128 configured parameters per plug-in.
 MAX_NAME_CHARS = 32
@@ -204,21 +205,9 @@ class PigmentsControl:
     def after_swap(self):
         self.bank = self.read_state = self.cache = self.miss = None
 
-    def focus(self, song, pages, reference=None, scope=None):
-        """(scope, device) the host is editing: the Device page's device, or the pads' sound device."""
-        mode = pages.mode
-        if scope is None:
-            scope = "sound" if mode in PAD_PAGES else "device" if mode == "Device" else None
-        if scope == "sound":
-            pad_mode = mode if mode in PAD_PAGES else pages.pad_mode if pages.pad_mode in PAD_PAGES else "Keys"
-            return scope, pages.sound.target(song, pad_mode, reference)[1]
-        if scope == "device":
-            return scope, pages.device(song)
-        return None, None
-
     def snapshot(self, song, pages, reference=None, refresh=False):
         """The `pigments` state field, or None when no Pigments is in focus."""
-        scope, device = self.focus(song, pages, reference)
+        scope, device = editor_focus(song, pages, reference)
         if device is None:
             return None
         if not refresh and self.miss is not None and same(self.miss, device):
@@ -293,7 +282,7 @@ class PigmentsControl:
         pages.bank_cache = pages.sound.bank_cache = None
         if not indices:
             return True, ""
-        _, device = self.focus(song, pages, reference, scope)
+        _, device = editor_focus(song, pages, reference, scope)
         loc = locate(device, song)
         if loc is None:
             return False, "No Pigments here"
@@ -307,7 +296,7 @@ class PigmentsControl:
         """The Pigments a read or write goes to: the one in focus. A bank bound to another Pigments (the focus moved to a
         new device before the host re-sent its bank) is dropped, so values never cross devices. When the host names the
         device (`deviceId`), a Pigments with another id is refused."""
-        device = self.focus(song, pages, reference)[1] or pages.device(song)
+        device = editor_focus(song, pages, reference)[1] or pages.device(song)
         loc = locate(device, song)
         if loc is None:
             target = None
@@ -357,7 +346,7 @@ class PigmentsControl:
         name = cmd.get("name")
         if not isinstance(name, str) or not name.strip():
             return False, "Bad name"
-        _, device = self.focus(song, pages, reference, "sound" if pages.mode in PAD_PAGES else "device")
+        _, device = editor_focus(song, pages, reference, "sound" if pages.mode in PAD_PAGES else "device")
         loc = locate(device, song)
         target = loc.top if loc is not None and loc.top is not None else loc.rack if loc is not None else None
         if target is None:
@@ -393,7 +382,7 @@ class PigmentsControl:
 
     def _rebuild_target(self, song, pages, reference, replace_id):
         """(Located, None) for the Pigments to rebuild, else (None, why)."""
-        focused = locate(self.focus(song, pages, reference, None)[1] or pages.device(song), song)
+        focused = locate(editor_focus(song, pages, reference, None)[1] or pages.device(song), song)
         if replace_id:
             wanted = replace_id.lower()
             matches = [loc for loc in self._candidates(song) if loc.id == wanted]

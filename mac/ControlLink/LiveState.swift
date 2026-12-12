@@ -463,15 +463,15 @@ public struct LiveState: Decodable {
     public var synthRead: SynthReadResult?
     public var synthLoad: SynthLoadStatus?
 
-    /// The `synth*` keys a message carries.
-    public static let synthKeys: Set<String> = ["synth", "synthValues", "synthOptions", "synthMatrix", "synthRead", "synthLoad"]
+    // Missing fields retain their previous value. Explicit null clears a nullable field.
+    public enum Field: String, CodingKey, CaseIterable {
+        case padMode
+        case drums, page, padNotes, padChords, padLabels, take, sound, clipView
+        case pigments, pigmentsRead, pigmentsRebuild
+        case synth, synthValues, synthOptions, synthMatrix, synthRead, synthLoad
+    }
 
-    mutating func apply(_ patch: Self, drumsChanged: Bool, pageChanged: Bool,
-                        padNotesChanged: Bool = false, padChordsChanged: Bool = false, padLabelsChanged: Bool = false,
-                        takeChanged: Bool = false,
-                        soundChanged: Bool = false, clipViewChanged: Bool = false,
-                        pigmentsChanged: Bool = false, pigmentsReadChanged: Bool = false, pigmentsRebuildChanged: Bool = false,
-                        synthChanged: Set<String> = []) {
+    mutating func apply(_ patch: Self, changed: Set<Field>) {
         if let value = patch.selected { selected = value }
         if let value = patch.playing { playing = value }
         if let value = patch.tempo { tempo = value }
@@ -479,8 +479,8 @@ public struct LiveState: Decodable {
         if let value = patch.volume { volume = value }
         if let value = patch.timing { timing = value }
         if let value = patch.scriptVersion { scriptVersion = value }
-        if drumsChanged { drums = patch.drums }
-        if pageChanged { page = patch.page }
+        if changed.contains(.drums) { drums = patch.drums }
+        if changed.contains(.page) { page = patch.page }
         if let value = patch.padMode { padMode = value }
         if let value = patch.tracks { tracks = value }
         if let value = patch.selectedColor { selectedColor = value }
@@ -498,23 +498,23 @@ public struct LiveState: Decodable {
         if let value = patch.reEnableAuto { reEnableAuto = value }
         if let value = patch.canMakePlayable { canMakePlayable = value }
         if let value = patch.looper { looper = value }
-        if takeChanged { take = patch.take }
-        if clipViewChanged { clipView = patch.clipView }
-        if soundChanged { sound = patch.sound }
+        if changed.contains(.take) { take = patch.take }
+        if changed.contains(.clipView) { clipView = patch.clipView }
+        if changed.contains(.sound) { sound = patch.sound }
         if let value = patch.clock { clock = value }
         if let value = patch.loadNotice { loadNotice = value }
-        if pigmentsChanged { pigments = patch.pigments }
-        if pigmentsReadChanged { pigmentsRead = patch.pigmentsRead }
-        if pigmentsRebuildChanged { pigmentsRebuild = patch.pigmentsRebuild }
-        if synthChanged.contains("synth") { synth = patch.synth }
-        if synthChanged.contains("synthValues") { synthValues = patch.synthValues }
-        if synthChanged.contains("synthOptions") { synthOptions = patch.synthOptions }
-        if synthChanged.contains("synthMatrix") { synthMatrix = patch.synthMatrix }
-        if synthChanged.contains("synthRead") { synthRead = patch.synthRead }
-        if synthChanged.contains("synthLoad") { synthLoad = patch.synthLoad }
-        if padNotesChanged { padNotes = patch.padNotes }
-        if padChordsChanged { padChords = patch.padChords }
-        if padLabelsChanged { padLabels = patch.padLabels }
+        if changed.contains(.pigments) { pigments = patch.pigments }
+        if changed.contains(.pigmentsRead) { pigmentsRead = patch.pigmentsRead }
+        if changed.contains(.pigmentsRebuild) { pigmentsRebuild = patch.pigmentsRebuild }
+        if changed.contains(.synth) { synth = patch.synth }
+        if changed.contains(.synthValues) { synthValues = patch.synthValues }
+        if changed.contains(.synthOptions) { synthOptions = patch.synthOptions }
+        if changed.contains(.synthMatrix) { synthMatrix = patch.synthMatrix }
+        if changed.contains(.synthRead) { synthRead = patch.synthRead }
+        if changed.contains(.synthLoad) { synthLoad = patch.synthLoad }
+        if changed.contains(.padNotes) { padNotes = patch.padNotes }
+        if changed.contains(.padChords) { padChords = patch.padChords }
+        if changed.contains(.padLabels) { padLabels = patch.padLabels }
     }
 }
 
@@ -528,15 +528,11 @@ struct WireMessage: Decodable {
     let message: String?
     let levels: [Int]?
     let fields: LiveState?
-    let drumsChanged, pageChanged, padNotesChanged, padChordsChanged, padLabelsChanged, takeChanged, clipViewChanged, soundChanged: Bool
-    let pigmentsChanged, pigmentsReadChanged, pigmentsRebuildChanged: Bool
-    let synthChanged: Set<String>
+    let changed: Set<LiveState.Field>
 
     private enum Keys: String, CodingKey {
         case v, kind, session, nonce, proof, start, ns, arrivedNs, applyNs, finishNs
-        case generation, revision, base, id, depth, ok, retry, message, levels, drums, page, changes, padNotes, padChords, padLabels, take, sound, clipView
-        case pigments, pigmentsRead, pigmentsRebuild
-        case synth, synthValues, synthOptions, synthMatrix, synthRead, synthLoad
+        case generation, revision, base, id, depth, ok, retry, message, levels, changes
     }
 
     init(from decoder: Decoder) throws {
@@ -562,48 +558,14 @@ struct WireMessage: Decodable {
         levels = try c.decodeIfPresent([Int].self, forKey: .levels)
         if kind == "snapshot" {
             fields = try LiveState(from: decoder)
-            drumsChanged = true
-            pageChanged = true
-            padNotesChanged = true
-            padChordsChanged = true
-            padLabelsChanged = true
-            takeChanged = true
-            clipViewChanged = true
-            soundChanged = true
-            pigmentsChanged = true
-            pigmentsReadChanged = true
-            pigmentsRebuildChanged = true
-            synthChanged = LiveState.synthKeys
+            changed = Set(LiveState.Field.allCases)
         } else if kind == "delta", c.contains(.changes), !(try c.decodeNil(forKey: .changes)) {
             let patch = try c.superDecoder(forKey: .changes)
             fields = try LiveState(from: patch)
-            let keys = try patch.container(keyedBy: Keys.self)
-            drumsChanged = keys.contains(.drums)
-            pageChanged = keys.contains(.page)
-            padNotesChanged = keys.contains(.padNotes)
-            padChordsChanged = keys.contains(.padChords)
-            padLabelsChanged = keys.contains(.padLabels)
-            takeChanged = keys.contains(.take)
-            clipViewChanged = keys.contains(.clipView)
-            soundChanged = keys.contains(.sound)
-            pigmentsChanged = keys.contains(.pigments)
-            pigmentsReadChanged = keys.contains(.pigmentsRead)
-            pigmentsRebuildChanged = keys.contains(.pigmentsRebuild)
-            synthChanged = Set(keys.allKeys.map(\.stringValue)).intersection(LiveState.synthKeys)
+            changed = Set(try patch.container(keyedBy: LiveState.Field.self).allKeys)
         } else {
             fields = nil
-            drumsChanged = false
-            pageChanged = false
-            padNotesChanged = false
-            padChordsChanged = false
-            padLabelsChanged = false
-            takeChanged = false
-            clipViewChanged = false
-            soundChanged = false
-            pigmentsChanged = false
-            pigmentsReadChanged = false
-            pigmentsRebuildChanged = false
-            synthChanged = []
+            changed = []
         }
     }
 }

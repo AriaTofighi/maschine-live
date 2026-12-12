@@ -1148,11 +1148,14 @@ extension PanelFace {
         }
         c.saveGState()
         c.clip(to: box(54, 68, 420, 174))
+        // On playhead ticks Core Graphics clips to two thin strips. Skip paths and
+        // colour calculations outside their bounds, leaving room for stroked notes.
+        let visible = c.boundingBoxOfClipPath.insetBy(dx: -1, dy: 0)
         for n in view.notes where n.count == 5 && n[0] >= 0 && n[0] < 128 {
-            guard let row = pitches.firstIndex(of: Int(n[0])) else { continue }
             let x = 54+max(0, n[1])/length*420
             let w = min(474-x, max(3, n[2]/length*420))
-            guard w > 0 else { continue }
+            guard w > 0, x < visible.maxX, x + w > visible.minX,
+                  let row = pitches.firstIndex(of: Int(n[0])) else { continue }
             let rect = box(x, 69+Double(row)*height, w, max(1, height-2))
             let lane = view.lanes.first { $0.pitch == Int(n[0]) }
             let color = (lane.map { RGB.live($0.color) } ?? accent).mixed(into: .bg, 0.45+0.55*n[3]/127)
@@ -1180,9 +1183,13 @@ extension PanelFace {
             let waveColor = accent.mixed(into: .text, 0.35)
             c.setFillColor(red: waveColor.r, green: waveColor.g, blue: waveColor.b, alpha: 1)
             let step = 440.0 / Double(waveform.peaks.count)
+            let visible = c.boundingBoxOfClipPath
+            let width = max(1.5, step - 1.5)
             for (i, peak) in waveform.peaks.enumerated() {
+                let x = 20 + Double(i) * step
+                guard x < visible.maxX, x + width > visible.minX else { continue }
                 let h = max(2, CGFloat(min(1, peak)) * 108)
-                c.fill(CGRect(x: 20 + CGFloat(i) * CGFloat(step), y: mid - h / 2, width: max(1.5, CGFloat(step) - 1.5), height: h))
+                c.fill(CGRect(x: x, y: mid - h / 2, width: width, height: h))
             }
         } else {
             text("Audio clip", 240, 130, size: 14, weight: .medium, color: .tertiary, width: 420, align: .center, into: c)

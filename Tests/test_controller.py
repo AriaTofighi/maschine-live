@@ -24,7 +24,7 @@ class VolumeTests(unittest.TestCase):
             cid = self.cid
         command = dict(id=cid, generation=self.control.generation, target="volume", gesture="touch")
         command.update(fields)
-        self.session.commands.put((time.monotonic(), dict(command, action=action)))
+        self.session.commands.put((time.monotonic_ns(), dict(command, action=action)))
         self.tick()
 
     def test_listener_refresh_rebind_and_idle_work(self):
@@ -244,9 +244,104 @@ class VolumeTests(unittest.TestCase):
             raise RuntimeError("boom")
 
         tr.apply = boom
-        sess.commands.put((time.monotonic(), dict(id=1, action="page.soft", index=7)))
-        sess.commands.put((time.monotonic(), dict(id=2, action="page.soft", index=7)))
+        sess.commands.put((time.monotonic_ns(), dict(id=1, action="page.soft", index=7)))
+        sess.commands.put((time.monotonic_ns(), dict(id=2, action="page.soft", index=7)))
         tr.tick(sess, self.song)
         self.assertEqual(len(logs), 1)
         self.assertIn("page.soft", logs[0])
         self.assertIn("RuntimeError: boom", logs[0])
+
+
+class FeedbackTests(unittest.TestCase):
+    def setUp(self):
+        from virtual_live import FakeSong, FakeTrack
+        self.song = FakeSong(FakeTrack("A"), FakeTrack("B"))
+        self.song.root_note = 0
+        self.song.scale_mode = True
+        self.song.scale_name = "Major"
+        self.control = Transport()
+        self.session = Session("test", incremental=True)
+        self.tick()
+        self.cid = 0
+
+    def tick(self):
+        self.control.tick(self.session, self.song)
+        messages = []
+        while not self.session.replies.empty():
+            messages.append(self.session.replies.get_nowait())
+        return messages
+
+    def select(self, mode):
+        self.cid += 1
+        self.session.commands.put((time.monotonic_ns(), dict(id=self.cid, action="page.mode", mode=mode)))
+        result, delta = self.tick()
+        self.assertTrue(result["ok"])
+        self.assertEqual(delta["changes"]["page"]["mode"], mode)
+
+    def test_selection_timestamp_survives_take_snapshot_and_expires_on_publish(self):
+        self.song.view.selected_track = self.song.tracks[1]
+        observed = time.monotonic_ns()
+        self.control.listeners.selection_ns = observed
+        self.control.listeners.structure()
+        delta = self.tick()[0]
+        self.assertEqual(delta["start"], observed)
+        self.assertGreaterEqual(delta["ns"], observed)
+        self.assertIsNone(self.control.listeners.selection_ns)
+
+    def test_routing_reused_on_selection_and_released_on_replacement_and_disconnect(self):
+        from virtual_live import FakeTrack
+        a, b = self.song.tracks
+        a.can_be_armed = b.can_be_armed = True
+        self.select("Drum")
+        callback = a._listeners["input_routing_type"][0]
+        self.cid += 1
+        self.session.commands.put((time.monotonic_ns(), dict(id=self.cid, action="track.select", index=1)))
+        self.assertTrue(self.tick()[0]["ok"])
+        self.assertIs(self.song.view.selected_track, b)
+        self.assertIs(a._listeners["input_routing_type"][0], callback)
+        self.assertEqual(a.listener_count("input_routing_type"), 1)
+        other = FakeTrack("Replacement")
+        other.can_be_armed = True
+        self.song.tracks[0] = other
+        self.song.fire("tracks")
+        self.tick()
+        self.assertEqual(a.listener_count("input_routing_type"), 0)
+        self.assertEqual(other.listener_count("input_routing_type"), 1)
+        self.select("Keys")
+        other.fire("input_routing_type")
+        self.assertTrue(self.control.listeners.routing_dirty)
+        self.assertEqual(other.listener_count("devices"), 0)
+        self.control.disconnect()
+        self.assertEqual(other.listener_count("input_routing_type"), 0)
+        self.assertEqual(self.control.listeners.routing_tracks, ())
+
+    def test_benchmark_rejects_an_armed_fixture(self):
+        from virtual_live import FakeSong, FakeTrack
+        self.song = FakeSong(*(FakeTrack("MK3 Probe %d" % i) for i in range(8)))
+        self.song.tracks[7].can_be_armed = self.song.tracks[7].arm = True
+        self.session.commands.put((time.monotonic_ns(), dict(id=1, action="track.select", index=1, benchmark=1)))
+        self.assertFalse(self.tick()[0]["ok"])
+        self.assertIs(self.song.view.selected_track, self.song.tracks[0])
+
+    def test_benchmark_cannot_select_tracks_in_a_normal_set(self):
+        initial = self.song.view.selected_track
+        self.session.commands.put((time.monotonic_ns(), dict(id=1, action="track.select", index=1, benchmark=1)))
+        result = self.tick()[0]
+        self.assertFalse(result["ok"])
+        self.assertIs(initial, self.song.view.selected_track)
+
+    def test_same_page_ack_and_group_feedback(self):
+        self.select("Drum")
+        other = self.song.tracks[1]
+        other.mute = True
+        other.fire("mute")
+        self.assertTrue(self.tick()[0]["changes"]["tracks"][1]["mute"])
+
+    def test_scale_follows_pad_mode_under_device(self):
+        self.select("Keys")
+        self.select("Device")
+        self.song.root_note = 2
+        self.song.fire("root_note")
+        self.assertIn("padNotes", self.tick()[0]["changes"])
+        self.control.disconnect()
+        self.assertEqual(self.song.listener_count("root_note"), 0)

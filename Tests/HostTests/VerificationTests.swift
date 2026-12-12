@@ -227,7 +227,7 @@ final class VerificationTests: XCTestCase {
         XCTAssertFalse(events.pressed)
         XCTAssertFalse(host.controls.eventsHeld)
         click(events)
-        XCTAssertEqual(sent, ["clip.create", "clip.quantize"])
+        XCTAssertEqual(sent, ["clip.create", "page.mode"])
     }
 
     func testFaceplateLatchesModifiersAndMirrorsLights() throws {

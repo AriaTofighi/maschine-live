@@ -47,6 +47,28 @@ class StepTests(unittest.TestCase):
         frame = self.pages.snapshot(self.song)
         return self.pages.apply(dict(action="page."+action, generation=frame["generation"], **fields), self.song)
 
+    def test_held_step_edits_and_locks_use_hid_order(self):
+        for i in (12,13,14):
+            self.assertTrue(self.cmd("padDown",index=i,velocity=70))
+        self.assertTrue(self.cmd("nudge",index=4,delta=20,held=[14,12]))
+        self.assertEqual([n.velocity for n in self.clip.notes],[70,70,90])
+        self.assertTrue(self.cmd("nudge",index=0,delta=8,held=[14,12]))
+        self.assertEqual([n.velocity for n in self.clip.notes],[78,70,98])
+        writes = []
+        self.pages.last_param = (Obj(name="Pan",min=-1,max=1,is_enabled=True),1)
+        self.clip.automation_envelope = lambda p:Obj(insert_step=lambda *a:writes.append(a))
+        self.assertTrue(self.cmd("nudge",index=7,delta=25,held=[14,12]))
+        self.assertEqual(writes,[(1.5,0.25,0.5),(2,0.25,0.5)])
+
+    def test_fill_keeps_existing_hits_and_stays_in_loop(self):
+        for i in (12,15):
+            self.assertTrue(self.cmd("padDown",index=i,velocity=77))
+        self.assertTrue(self.cmd("soft",index=5,held=[15,12]))
+        self.assertEqual(sorted((n.start_time,n.velocity) for n in self.clip.notes),
+                         [(1.5,77),(1.75,100),(2,100),(2.25,77)])
+        self.assertTrue(self.cmd("soft",index=5,held=[15,12]))
+        self.assertEqual(len(self.clip.notes),4)
+
     def test_create_arrangement_clip_from_empty_step_page(self):
         made = []
         self.track.name = "Kit"

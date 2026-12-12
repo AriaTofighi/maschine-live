@@ -68,6 +68,7 @@ class Transport:
         self.generation = 0
         self.touch = None
         self.touch_deadline = 0
+        self.auto_punch = None
         self.queue_wait_ms = deque(maxlen=512)
         self.clip_ops = ClipOps()
         self.clip_reader = ClipViewReader()
@@ -90,7 +91,17 @@ class Transport:
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 pass
 
+    def end_auto_punch(self):
+        # Only undo an arm change made by this gesture.
+        punch, self.auto_punch = self.auto_punch, None
+        if punch:
+            try:
+                punch[0].session_automation_record = False
+            except arrangement.LIVE_ERRORS:
+                pass
+
     def disconnect(self):
+        self.end_auto_punch()
         try:
             self.end_touch()
         finally:
@@ -106,6 +117,8 @@ class Transport:
             self.moved_from = None
             self.pages.places.load_notice = None
             self.pages.sound.reset()
+            from .studio import Studio
+            self.pages.studio = Studio()
             self.pages.pigments.reset()
             self.pages.synth.reset()
             self.pages.last_param = None
@@ -532,9 +545,34 @@ class Transport:
 
     def apply(self, cmd, song):
         action = cmd.get("action")
+        if action in ("page.nudge", "sound.nudge") and cmd.get("punch") is True:
+            if not song.is_playing or not (song.record_mode or getattr(song, "session_record", False)):
+                self.message = "Start recording before AUTO + turn"
+                return False
+            if not song.session_automation_record:
+                song.session_automation_record = True
+                self.auto_punch = (song, time.monotonic() + 0.9)
+                ok = False
+                try:
+                    ok = self._apply(cmd, song)
+                    return ok
+                finally:
+                    if not ok:
+                        self.end_auto_punch()
+        return self._apply(cmd, song)
+
+    def _apply(self, cmd, song):
+        action = cmd.get("action")
         self.pages.arranger = self._arranger()
         self.pages.route_track = self._route_track(song)
         self.pages.group_offset = self.track_offset
+        if action == "transport.auto_end":
+            self.end_auto_punch()
+            return True
+        if action == "transport.auto_held":
+            if self.auto_punch:
+                self.auto_punch = (song, time.monotonic() + 0.9)
+            return True
         if action == "page.soft" and cmd.get("index") == 6 and self.pages.mode == "Mixer":
             return self._new_audio_track(song)
         if action == "page.soft" and cmd.get("index") == 7 and self.pages.mode == "Mixer":
@@ -585,6 +623,7 @@ class Transport:
                 self.application().view.show_view("Arranger")
             elif action == "page.mode" and cmd.get("mode") == "Browser":
                 self._show_device_chain_if_other_clip(song, song.view.selected_track)
+            self.pages.quantize_event_clip = self.looper.quantize
             self.pages.looper_bars = self.looper.bars
             self.pages.notice = None
             ok = self.pages.apply(cmd, song)
@@ -628,6 +667,14 @@ class Transport:
                 elif cur > 0.01:
                     song.current_song_time = 0.0
                     self.message = "Rewound to bar 1"
+            return True
+        if action == "transport.perform":
+            if self.pages.mode != "Session":
+                return False
+            song.record_mode = not song.record_mode
+            if song.record_mode and not song.is_playing:
+                song.start_playing()
+            self.message = "Arrangement recording" if song.record_mode else "Arrangement recording off"
             return True
         if action == "transport.record":
             return self._record(song)
@@ -1001,6 +1048,10 @@ class Transport:
             self.revision = 0
             self.next_state = 0
             self.reconcile_at = 0
+        if self.auto_punch and (not song.is_playing or time.monotonic() >= self.auto_punch[1]
+                                or not (song.record_mode or getattr(song, "session_record", False))):
+            self.end_auto_punch()
+        self.pages.studio.tick(song)
         self.pages.expire()
         if self.listeners.rebind:
             self.pages.bank_cache = None  # A device or its parameter list changed.
@@ -1056,7 +1107,8 @@ class Transport:
                            "arrange.stamp_scene", "view.back_to_arranger", "loop.punch", "loop.fit_clip",
                            "sound.kit", "sound.bank", "device.delete",
                            "pigments.bank", "pigments.rebuild", "browser.load_file", "synth.bind", "synth.insert",
-                           "synth.prop", "synth.action", "synth.matrix") or act.startswith("drum."):
+                           "synth.prop", "synth.action", "synth.matrix") or act.startswith("drum.") or (
+                               self.pages.mode == "Session" and act in ("page.bank", "page.axis")):
                     self.listeners.structure()
         now = time.monotonic()
         resync = session.resync.is_set()
@@ -1179,7 +1231,7 @@ class Transport:
             metronome=bool(getattr(song, "metronome", False)),
             autoArm=bool(getattr(song, "session_automation_record", False)),
             sessionRecord=bool(getattr(song, "session_record", False)) or
-                          (bool(getattr(song, "record_mode", False)) and self.pages.arranger),
+                          (bool(getattr(song, "record_mode", False)) and (self.pages.arranger or mode == "Session")),
             looping=bool(getattr(song, "loop", False)),
             deviceLocked=self.pages.locked_device is not None,
             follow=bool(getattr(song.view, "follow_song", False)),

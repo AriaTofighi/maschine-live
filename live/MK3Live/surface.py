@@ -34,6 +34,21 @@ class HardwareBench(ControlSurface):
             log=self.log_message,
             defer_loads=True,
         )
+        # Report the actual Python bindings without touching content in the open Set.
+        try:
+            for module, names in (
+                ("Track", "create_audio_clip duplicate_clip_to_arrangement take_lanes"),
+                ("Clip", "crop automation_envelope create_automation_envelope split"),
+                ("Song", "capture_and_insert_scene duplicate_scene duplicate_time is_cue_point_selected"),
+                ("Conversions", "create_drum_rack_from_audio_clip sliced_simpler_to_drum_rack create_midi_track_with_simpler"),
+                ("Sample", "move_slice insert_slice remove_slice"),
+            ):
+                namespace = getattr(Live, module, None)
+                cls = getattr(namespace, module, namespace)
+                self.log_message("MK3Live capabilities %s %s" % (module, " ".join(
+                    "%s=%d" % (name, hasattr(cls, name)) for name in names.split())))
+        except Exception as error:
+            self.log_message("MK3Live capability check unavailable: %r" % error)
         self._bridge.start()
         self._owner = threading.get_ident()
         self._previous = None

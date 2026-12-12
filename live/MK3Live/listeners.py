@@ -86,7 +86,7 @@ class StateListeners:
                 except native_synths.LIVE_ERRORS:
                     continue
                 for param in params:
-                    self.watch(param, "value is_enabled")
+                    self.watch(param, "value is_enabled automation_state")
 
     def matrix_changed(self, control):
         def changed(*args):
@@ -112,7 +112,7 @@ class StateListeners:
         watch(song.view, "follow_song")
         watch(track, "name color mute solo arm", drum=pages.mode in ("Drum", "Keys", "Chords", "Step"))
         watch(track.mixer_device, "volume panning")
-        watch(track.mixer_device.volume, "value")
+        watch(track.mixer_device.volume, "value automation_state")
         watch(getattr(track.mixer_device, "panning", None), "value")
         mode = pages.mode
         if can_show_clip_view(pages):
@@ -155,12 +155,12 @@ class StateListeners:
                 watch(strip.mixer_device, "sends", True)
                 param = pages.mixer_param(strip)
                 if param != track.mixer_device.volume:
-                    watch(param, "value is_enabled")
+                    watch(param, "value is_enabled automation_state")
         elif mode == "Channel":
             watch(track.mixer_device, "sends", True)
             for param in pages.channel_parameters(song):
                 if param is not None and param != track.mixer_device.volume:
-                    watch(param, "value is_enabled")
+                    watch(param, "value is_enabled automation_state")
         elif mode == "Device":
             watch(track, "devices", True)
             watch(track.view, "selected_device", True)
@@ -170,7 +170,16 @@ class StateListeners:
             self.watch_pigments(device)
             self.watch_synth(device, pages.synth)
             for param in pages.device_parameters(device):
-                watch(param, "name value is_enabled")
+                watch(param, "name value is_enabled automation_state")
+        elif mode == "Session" and pages.song_pads.kind == "Sections":
+            for cue in getattr(song, "cue_points", ()):
+                watch(cue, "name time")
+        elif mode == "Session" and pages.song_pads.kind == "Patterns":
+            start = pages.song_pads.offset
+            for slot in list(getattr(track, "clip_slots", ()))[start:start+16]:
+                watch(slot, "has_clip", True)
+                if slot.has_clip:
+                    watch(slot.clip, "name color playing_status")
         elif mode == "Session":
             tracks, scenes, slots = pages.launcher.grid(song)
             for item in tracks + scenes:
@@ -196,7 +205,7 @@ class StateListeners:
             self.watch_pigments(pages.sound.device)
             self.watch_synth(pages.sound.device, pages.synth)
             for param in pages.sound.params:
-                watch(param, "value is_enabled")
+                watch(param, "value is_enabled automation_state")
         if mode in ("Drum", "Step") or (pages.pad_mode == "Drum" and mode not in ("Keys", "Chords")):
             for item in getattr(song, "tracks", ()):
                 if item.has_midi_input:

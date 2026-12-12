@@ -57,6 +57,8 @@ class Places:
     def __init__(self, provider=None, config=None, application=None, log=None, defer_loads=False):
         self.config = config
         self.application = application
+        self.pad_swap = None
+        self.pad_swap_due = None
         self.log = log
         self.defer_loads = defer_loads
         self.roots = {}
@@ -95,7 +97,22 @@ class Places:
             except (RuntimeError, AttributeError, TypeError):
                 pass
 
+    def start_pad_swap(self,track,pad,inst):
+        # Live commits the device selection on the next GUI pass.
+        self.pad_swap = (track,pad,inst)
+        self.pad_swap_due = time.monotonic()+0.15
+
     def close(self):
+        if self.pad_swap and self.application:
+            try:
+                _,pad,inst = self.pad_swap
+                current = self.provider().hotswap_target
+                if self.application().view.browse_mode and (same(current,pad) or same(current,inst)):
+                    self.application().view.toggle_browse()
+            except LIVE_ERRORS:
+                pass
+        self.pad_swap_due = None
+        self.pad_swap = None
         try:
             self.stop()
         finally:
@@ -531,6 +548,25 @@ class Places:
 
     def tick_pending_load(self, song):
         """Complete a deferred focus->load once Live's GUI loop has settled focus onto the target track."""
+        if self.pad_swap_due is not None and time.monotonic() >= self.pad_swap_due:
+            self.pad_swap_due = None
+            owner,pad,inst = self.pad_swap
+            try:
+                if not same(owner,song.view.selected_track):
+                    return True
+                view = self.application().view
+                browser = self.provider()
+                try:
+                    browser.hotswap_target = pad
+                except LIVE_ERRORS:
+                    if not view.browse_mode:
+                        view.toggle_browse()
+                current = browser.hotswap_target
+                self._log("pad swap target=%s pad=%s instrument=%s" % (
+                    type(current).__name__,same(current,pad),same(current,inst)))
+            except LIVE_ERRORS as error:
+                self._log("pad swap unavailable: %r" % error)
+            return True
         if self.unconfirmed_load is not None:
             load = self.unconfirmed_load
             now = time.monotonic()
@@ -617,7 +653,8 @@ class Places:
                 browser = self.provider()
                 if self.config is not None:
                     self.roots = places_roots(self.config())
-                roots = [getattr(browser, name, None) for name in CATEGORIES]
+                categories = ("samples","drums") if self.pad_swap else CATEGORIES
+                roots = [getattr(browser, name, None) for name in categories]
                 roots = [r for r in roots if r is not None] + list(browser.user_folders) + [browser.user_library]
                 self.iterator = iter(roots)
         # Fetch only the visible bank on a Live callback.
@@ -682,6 +719,12 @@ class Places:
                        else "audio" if audio_target
                        else "preset" if preset_target
                        else None)
+        if self.pad_swap:
+            owner,pad,inst = self.pad_swap
+            target = getattr(browser,"hotswap_target",None)
+            matches = same(owner,track) and (same(target,pad) or same(target,inst))
+            sound_file = sample or (loadable and str(item.name).lower().endswith((".wav",".aif",".aiff")))
+            self.target = "drum" if matches and sound_file and not track.is_frozen else None
         pages.bind(("Browser", str(item.uri) if item else "", track, slot, device, self.target))
         if audition and self.due is not None and time.monotonic() >= self.due:
             self.due = None
@@ -696,7 +739,9 @@ class Places:
         bank = self.index // 8 * 8
         rows = [dict(label=str(e.name)[:40], value="Folder" if self.can_open(e) else "", selected=i+bank == self.index)
                 for i,e in enumerate(self.entries[bank:bank+8])]
-        if audio_arrange_target:
+        if self.pad_swap:
+            load = ("Choose sample · "+str(pad.name) if matches else "Swap target changed · reselect pad")
+        elif audio_arrange_target:
             from .looping import bar_length
             bar = bar_length(song)
             pos = float(song.loop_start) if getattr(song, "loop", False) else max(0.0, (float(getattr(song, "current_song_time", 0.0) or 0.0) // bar) * bar)
@@ -763,6 +808,10 @@ class Places:
         elif (action == "page.soft" and i == 7 or action == "page.push") and item and self.target:
             self.stop()
             slot = song.view.highlighted_clip_slot
+            if self.target == "drum":
+                self.provider().load_item(item)
+                self.status = "Sent to pad · "+str(item.name)[:24]
+                return True
             if self.target == "audio_arrange":
                 path = self.local_file(item)
                 if not path or not path.is_file():

@@ -1451,7 +1451,7 @@ final class PigmentsEditorTests: XCTestCase {
         XCTAssertEqual(legend.first { $0.button == "MACRO" }?.action.hasPrefix("⇧ Store snapshot"), true)
         XCTAssertEqual(ButtonGuide.tooltip(for: .button(.d8), page: "Pigments")?.contains("SHIFT: Discard"), true)
         XCTAssertNotNil(ButtonGuide.tooltip(for: .button(.sampling), page: "Pigments"))
-        XCTAssertNil(ButtonGuide.tooltip(for: .button(.sampling), page: "Drum"))
+        XCTAssertNotNil(ButtonGuide.tooltip(for: .button(.sampling), page: "Drum"))
         XCTAssertNil(ButtonGuide.tooltip(for: .button(.d8), page: "Mixer"))
         XCTAssertEqual(ButtonGuide.tooltip(for: .button(.navPush), page: "Pigments")?.contains("SHIFT"), false, "SHIFT does nothing on the push")
     }

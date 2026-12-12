@@ -133,6 +133,8 @@ final class PageControls: NSObject {
     var eraseHeld = false
     var swingHeld = false
     var muteHeld = false
+    private var autoHeld = false
+    private var autoWriting = false
     var soloHeld = false
     var duplicateHeld = false
     private var muteUsedAsChord = false
@@ -242,7 +244,7 @@ final class PageControls: NSObject {
             pigmentsBrowserActive = false
         }
         if !pigmentsBrowserActive {
-            selectWaveformFile(next.mode == "Browser" ? next.localFile : nil)
+            selectWaveformFile(next.mode == "Browser" || next.workspace == "Slices" ? next.localFile : nil)
         }
         updateAnchor(next.mode == "Step" ? next.clock : nil)
         if pendingMode == next.mode { pendingMode = nil }
@@ -289,7 +291,7 @@ final class PageControls: NSObject {
         select(mode)
     }
 
-    func select(_ mode: String) {
+    func select(_ mode: String, workspace: String = "") {
         guard host.session != nil, modes.contains(mode) else { reset(); return }
         host.input.setControlPage(true)
         if mode != page?.mode {
@@ -310,7 +312,7 @@ final class PageControls: NSObject {
         host.endTouch()
         cancelTouches()
         pendingMode = mode
-        host.bridge?.command("page.mode", session: host.session, fields: ["mode": mode])
+        dispatch("page.mode", fields: ["mode": mode, "workspace": workspace])
     }
 
     func send(_ action: String, _ fields: [String: Any] = [:]) {
@@ -348,7 +350,7 @@ final class PageControls: NSObject {
         }
 
         // PATTERN and EVENTS: hold for a menu on D1–D8 (and Knobs 1–4 / ◀ ▶ in Arrangement).
-        // Quick tap creates a clip in Session View or quantizes (EVENTS). In Arrangement View,
+        // Quick tap creates a clip in Session View or opens the clip editor (EVENTS). In Arrangement View,
         // releasing PATTERN never shifts the loop brace — use PATTERN + ◀ / ▶ for sections.
         if button == .pattern || button == .events {
             let isPattern = button == .pattern
@@ -367,8 +369,8 @@ final class PageControls: NSObject {
                     if isPattern {
                         dispatch("clip.create")
                     } else {
-                        let fields: [String: Any] = host.shiftHeld ? ["amount": 0.5] : [:]
-                        dispatch("clip.quantize", fields: fields)
+                        if host.shiftHeld { dispatch("clip.quantize", fields: ["amount": 0.5]) }
+                        else { select("Channel", workspace: "Events") }
                     }
                 }
             }
@@ -489,6 +491,15 @@ final class PageControls: NSObject {
         if button == .erase { eraseHeld = down; return false }
 
         // Sound editors: sections, sub-pages, Structure, mod assign, snapshots, Save; SHIFT + PLUG-IN: New synth menu.
+        if down {
+            if button == .sampling && !editorOn { select("Channel", workspace: "Sampling"); return true }
+            if button == .auto && host.shiftHeld { select("Channel", workspace: "Automation"); return true }
+            if button == .lock && host.shiftHeld { select("Channel", workspace: "Lock"); return true }
+            if button == .channelMidi && !host.shiftHeld && page?.mode == "Channel" && page?.workspace == nil {
+                select("Channel", workspace: "Routing")
+                return true
+            }
+        }
         if let handled = soundEditorButton(button, down: down) {
             host.updateLiveFaces()
             host.updateLEDs()
@@ -540,15 +551,28 @@ final class PageControls: NSObject {
             return true
         }
 
+        if button == .auto {
+            if down {
+                autoHeld = true
+            } else if autoHeld {
+                let command = autoWriting ? "transport.auto_end" : "transport.auto_arm"
+                host.bridge?.command(command, session: host.session, fields: [:])
+                autoHeld = false
+                autoWriting = false
+            }
+            return true
+        }
+
         // Global songwriting action buttons
         if down {
             switch button {
-            case .auto:
-                host.bridge?.command("transport.auto_arm", session: host.session, fields: [:])
-                return true
             case .arranger:
                 if host.shiftHeld { host.bridge?.command("view.toggle_arranger", session: host.session, fields: [:]) }
-                else { masterMode = .nav; select("Arrange") }
+                else {
+                    masterMode = .nav
+                    if page?.mode == "Arrange" { select("Session", workspace: "Sections") }
+                    else { select("Arrange") }
+                }
                 return true
             case .lock:
                 host.bridge?.command("device.lock", session: host.session, fields: [:])
@@ -572,8 +596,12 @@ final class PageControls: NSObject {
         // REC records where the pads play on every page (Session uses it as a modifier).
         // SHIFT + REC captures MIDI; ERASE + REC retries while recording in Arrangement, else deletes the clip.
         if button == .rec {
-            if page?.mode == "Session" {
-                recordHeld = down
+            if page?.mode == "Session" && page?.workspace != "Sections" {
+                if down && host.shiftHeld {
+                    dispatch("transport.perform")
+                } else {
+                    recordHeld = down
+                }
                 return true
             }
             if down {
@@ -616,7 +644,11 @@ final class PageControls: NSObject {
                     return true
                 }
                 masterMode = .nav
-                select(mode)
+                if button == .scene && page?.mode == "Session" && page?.workspace == nil {
+                    select("Session", workspace: "Patterns")
+                } else {
+                    select(mode)
+                }
             }
             return true
         }
@@ -701,7 +733,9 @@ final class PageControls: NSObject {
                     pigmentsBrowserActive = true
                     return true
                 }
-                send("soft", ["index": i, "fine": host.shiftHeld])
+                var fields: [String: Any] = ["index": i, "fine": host.shiftHeld]
+                if page.mode == "Step" { fields["held"] = controlPads.sorted() }
+                send("soft", fields)
             }
             return true
         }
@@ -1080,7 +1114,7 @@ final class PageControls: NSObject {
             } else {
                 let vel = Int(host.velocityMode.velocity(peak: pressure, response: host.padResponse, pad: index))
                 send("padDown", ["index": index, "fine": host.shiftHeld, "record": recordHeld,
-                                 "erase": eraseHeld, "velocity": vel])
+                                 "erase": eraseHeld, "select": selectHeld, "velocity": vel])
             }
         }
         return true
@@ -1102,6 +1136,9 @@ final class PageControls: NSObject {
         swingHeld = false
         muteHeld = false
         soloHeld = false
+        if autoWriting { host.bridge?.command("transport.auto_end", session: host.session, fields: [:]) }
+        autoHeld = false
+        autoWriting = false
         duplicateHeld = false
         duplicateUsedAsChord = false
     }
@@ -1291,7 +1328,14 @@ final class PageControls: NSObject {
         let steps = Int(remainder[index] / threshold)
         if steps != 0 {
             remainder[index] -= Double(steps) * threshold
-            knob("nudge", ["index": index, "delta": steps, "gesture": tokens[index] ?? "", "fine": host.shiftHeld])
+            var fields: [String: Any] = ["index": index, "delta": steps, "gesture": tokens[index] ?? "", "fine": host.shiftHeld]
+            if page.mode == "Step" { fields["held"] = controlPads.sorted() }
+            if autoHeld && (sound || page.mode == "Device" || page.mode == "Mixer" ||
+                            (page.mode == "Channel" && page.workspace == nil)) {
+                autoWriting = true
+                fields["punch"] = true
+            }
+            knob("nudge", fields)
             if sound {
                 showSoundKnobs()
                 host.updateLiveFaces(continuous: true)
@@ -1306,6 +1350,7 @@ final class PageControls: NSObject {
     func heartbeat(_ now: Double) {
         guard now - lastHeartbeat >= 0.2 else { return }
         lastHeartbeat = now
+        if autoWriting { host.bridge?.command("transport.auto_held", session: host.session, fields: [:]) }
         for (i, token) in tokens { knob("held", ["index": i, "gesture": token]) }
     }
 

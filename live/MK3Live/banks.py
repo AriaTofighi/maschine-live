@@ -457,8 +457,42 @@ def _resolve_banks(device, definitions):
     return [("Bank %d" % (i // 8 + 1), raw[i:i + 8]) for i in range(0, len(raw), 8)]
 
 
+# Keep the eight physical controls in a predictable order across bank-definition
+# changes. Only expose a shortcut bank if Live resolves enough of its parameters.
+EFFECT_CONTROLS = {
+    "Eq8": [
+        ("Band %d" % i, tuple("%d %s A" % (i, key) for key in ("Filter On", "Filter Type", "Frequency", "Gain", "Resonance"))
+         + ("Scale", "Adaptive Q", "Output Gain"))
+        for i in range(1, 9)
+    ],
+    "AutoFilter": [("Filter", ("Frequency", "Resonance", "Filter Type", "Drive", "Env. Modulation",
+                               "LFO Amount", "LFO Frequency", "Dry/Wet"))],
+    "Compressor2": [("Dynamics", ("Threshold", "Ratio", "Attack", "Release", "Knee", "Model",
+                                   "Output Gain", "Dry/Wet"))],
+    "Delay": [("Repeats", ("L Time", "R Time", "Feedback", "Freeze", "Filter Freq", "Filter Width",
+                           "Mod Freq", "Dry/Wet"))],
+    "Echo": [("Echo", ("L Time", "R Time", "Feedback", "Input Gain", "Reverb", "Stereo Width",
+                       "Output Gain", "Dry/Wet"))],
+    "Reverb": [("Space", ("PreDelay", "Size", "Decay Time", "Stereo Image", "In Filter Freq",
+                          "HiShelf Gain", "Diffuse", "Dry/Wet"))],
+    "Roar": [("Drive", ("Drive", "Tone", "Amount", "Bias", "Feedback", "Compress", "Output Gain", "Dry/Wet"))],
+}
+EFFECT_CONTROLS["Delay2"] = EFFECT_CONTROLS["Delay"]
+EFFECT_CONTROLS["AutoFilter2"] = EFFECT_CONTROLS["AutoFilter"]
+
+
 def device_banks(device):
-    return _resolve_banks(device, load_live_bank_definitions())
+    banks = _resolve_banks(device, load_live_bank_definitions())
+    layouts = EFFECT_CONTROLS.get(getattr(device, "class_name", ""))
+    if not layouts:
+        return banks
+    _, _, lookup = _build_param_lookup(device)
+    shortcuts = []
+    for title, names in layouts:
+        params = [lookup.get(n.lower()) for n in names]
+        if sum(p is not None for p in params) >= 4 and not any(params == old for _, old in banks):
+            shortcuts.append((title, params))
+    return shortcuts + banks
 
 
 def param_norm(param):

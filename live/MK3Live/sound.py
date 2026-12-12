@@ -130,7 +130,8 @@ class Sound:
                 rows.append(dict(label="", value="", norm=0.0, bipolar=False, quantized=False, disabled=True))
                 continue
             enabled = bool(getattr(param, "is_enabled", True))
-            rows.append(dict(label=_name(param), value=format_value(param)[:32] if enabled else "Disabled",
+            rows.append(dict(automation=int(getattr(param, "automation_state", 0) or 0),
+                             label=_name(param), value=format_value(param)[:32] if enabled else "Disabled",
                              norm=round(param_norm(param), 4), bipolar=param_bipolar(param),
                              quantized=bool(getattr(param, "is_quantized", False)), disabled=not enabled))
         names = [b[0] for b in banks]

@@ -31,7 +31,8 @@ class PlayheadAnchor:
 
 
 def can_show_clip_view(pages):
-    return (pages.mode in ("Drum", "Keys", "Chords")
+    return (pages.mode == "Channel" and getattr(getattr(pages,"studio",None),"kind","")=="Events"
+            or pages.mode in ("Drum", "Keys", "Chords")
             or pages.mode == "Arrange" and not pages.arrange.wide)
 
 
@@ -61,6 +62,9 @@ def performance_slot(song, track):
 
 def clip_view_target(song, pages):
     """Prefer the current performance take, then use the same context as the clip shortcuts."""
+    if pages.mode == "Channel":
+        from .studio import target
+        return None, target(song,pages.arranger), song.view.selected_track
     track = pages.route_track or song.view.selected_track
     if getattr(track, "has_midi_input", False) and song.is_playing:
         if pages.arranger:

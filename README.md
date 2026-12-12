@@ -102,7 +102,7 @@ REC works the same on every page except Session. It records on the track the pad
 
 Hold **PATTERN** and press button 1–4 to pick a 1, 2, 4 or 8-bar loop, button 5 to record until you press REC, or button 8 to turn overdub after a take on or off. Tap PATTERN for a new empty clip of that length. DUPLICATE doubles the clip.
 
-Tap **EVENTS** to quantize the clip, SHIFT + EVENTS for 50%. Hold EVENTS and press button 1–4 to pick the grid, 5 for triplets, 6 for strength, and 8 to quantize notes while recording.
+Tap **EVENTS** to edit a clip. SHIFT + EVENTS quantizes at 50%. Hold EVENTS and press button 1–4 to pick the grid, 5 for triplets, 6 for strength, and 8 to quantize notes while recording.
 
 Hold **SHIFT** and use the printed pad numbers on any page.
 
@@ -128,7 +128,7 @@ While Live shows Arrangement View, the same buttons build loops on the timeline.
 | Tap PATTERN | Creates an empty MIDI clip spanning the loop brace (or chosen bar length at the playhead). |
 | STOP | Stops playback. Press STOP again while stopped to rewind to the loop start (or bar 1). |
 | RESTART | Plays from the loop start. |
-| EVENTS | Quantizes the active clip (in Arrange Split View, always the targeted clip). |
+| EVENTS | Opens the MIDI or audio clip editor. |
 | DUPLICATE | Copies that clip right after itself. **SHIFT + DUPLICATE** copies every track's clips inside the loop brace to the next section and advances the brace. Hold **DUPLICATE + GROUP A–H** to duplicate that track. |
 | ERASE + REC / DUPLICATE | Deletes the active Arrangement clip (while recording, **ERASE + REC** scraps and retries the take). **ERASE + Drum Pad** clears that drum lane from the active Arrangement clip. |
 | SHIFT + SCENE | Stamps the selected (or playing) Session scene onto the Arrangement timeline and advances the loop brace. Also **SHIFT + D1–D4** on Session stamps that scene. |
@@ -141,6 +141,51 @@ Session View keeps the clip-slot behaviour above. Press ARRANGER to open the tim
 Scrolling the Arrange timeline horizontally turns Follow off. Push the encoder or press FOLLOW to resume following the playhead.
 
 When an action runs or can't run, the bottom line of the right display says so for a moment, for example "Quantized Bass · 1/16 · 100%" or "Select a MIDI clip to quantize".
+
+### Song sections and pattern banks
+
+From the timeline, press **ARRANGER again** to latch Sections. Press it once more to return. In either grid, the pads follow the two displays from top left. Arrows change banks of 16.
+
+- Tap a section to jump. **SELECT + pad** focuses it without jumping. D1 adds a locator at the playhead. D2 loops the selection to the next locator or song end, D3 jumps and D4 turns Loop off.
+- D5 and D7 choose a name. D6 or D8 applies it. While stopped, **ERASE + pad** moves to and removes just the locator. Audio and MIDI stay in place.
+- **SHIFT + DUPLICATE** copies whole clips inside the brace to the next empty section. A clip crossing either boundary or occupying the destination blocks the copy. This does not insert time or move later material.
+
+Press **SCENE** for the launcher. **SELECT + pad** selects without firing. **SHIFT + REC** starts or finishes Arrangement recording from the launcher or Patterns, including any armed tracks. Launch clips and scenes to record a performance. Regular REC + empty pad still records a Session clip in the launcher.
+
+Press **SCENE again** for Patterns on the selected track. Tap to select a Session clip. D1 auditions, D2 stops the track, D3 duplicates the slot, D4 duplicates the scene and D5 captures playing clips into a new scene. Press SCENE to return to the launcher.
+
+- D6 cycles 1, 2, 4, 8, 16 and 32 bars. D7 places just the pattern and keeps the brace there for layering. D8 places its entire scene, including folded tracks, then advances the brace.
+- Placement starts at the brace when Loop is on, otherwise at the playhead's bar. Loops repeat in whole copies and must fit evenly. One-shots are placed once. Warp audio first. Placements are independent copies. Later Session edits do not update them.
+- Occupied destinations on affected tracks block placement. If Live refuses a write after some clips have landed, use Undo to revert the grouped copy.
+
+Standard Device, Channel, Mixer and performance knob labels show **●** for automated parameters and **○** for overridden automation.
+
+## Edit a clip
+
+Tap **EVENTS** on a selected clip. In Arrangement the editor follows the selected track and its selected clip, falling back to the playhead or loop start. For Session clip editing switch Live itself to Session View with SHIFT + ARRANGER, then select the slot with SELECT + pad. D8 switches the right display to the clip view. Turning an editor knob brings the controls back.
+
+- **MIDI** · K1 chooses a note in time and pitch order. K2 extends the selection. D5 switches to that pitch across the loop, D6 selects all, D7 toggles looping. K3–8 set velocity, length, probability, timing, velocity ramp and transpose. SHIFT + K8 transposes by Live scale degrees. SHIFT + D7 opens start, end and loop markers on K1–4. D7 returns to notes. These markers change playback within a clip. D1 quantizes the entire clip using the grid and strength from the EVENTS menu. D2 humanizes velocity and timing, D3 divides selected notes in two, D4 toggles mute. The grid shows up to 256 notes. Ratchets create new notes and do not copy per-note expression.
+- **Audio** · K1–4 adjust the start/end markers and loop points within the clip. Hold SHIFT for smaller increments. K5–8 change gain, coarse pitch, cents and Warp mode. D1–3 toggle Loop, Warp and mute. D4 converts to Simpler and D5 to a Drum Rack. Warp changes can open a dialog in Live.
+- **STEP** · Hold several steps while turning K1–3 for velocity, length and chance. K5 ramps velocities across the selection, K6 nudges timing and K7 humanizes. K4 still changes swing. While holding steps, D5 ratchets them, D6 fills empty cells between them, D7 humanizes and D8 toggles mute. Release the pads to choose the grid again.
+
+## Automation and snapshots
+
+Touch a Device, Mixer or Channel knob, then press **SHIFT + AUTO**. Check the parameter name. On a Session clip K1 sets the starting sixteenth, K2 the number of sixteenths, K3 and K4 the endpoint percentages and K5 the resolution. The left graph previews the ramp. The right shows the current Session envelope when Live supplies it. D1 writes the ramp as steps, D2 writes a flat step, D3 exchanges endpoints, SHIFT + D4 clears this parameter's envelope. D5 re-enables the parameter, D6 toggles automation arm, D7 sets the range to the loop. In STEP on a Session clip hold steps and turn K8 to write the touched parameter. During Arrangement or Session recording, hold **AUTO** while turning a Device, Mixer, Channel or performance knob to arm automation temporarily. Release AUTO to restore the previous arm state. This affects Live’s global automation arm, so other controls you move can also write automation.
+
+To transfer a ramp to Arrangement, select the pattern with its pad before pressing D7. If Session playback is overriding the timeline, use Back to Arrangement to hear the copies.
+
+**SHIFT + LOCK** opens mixer snapshots. Choose the selected track or all regular tracks with D7 before storing. Changing scope clears A and B. D1/D3 store, D2/D4 recall volume, pan, sends, mute and solo. K8 blends them. D5/D6 start a transition toward A/B over K2 bars of playback. D8 cancels. Snapshots are temporary and reference the original tracks.
+
+## Sampling and mixing
+
+**SAMPLING** outside the sound editors opens the recording controls. D1 creates an audio track. D2 selects Resampling, D3 external input. Both set monitoring Off. D4 arms the track. Disarm other tracks first. D5 records in Arrangement or fires the highlighted empty Session slot. Use STOP to finish. Select the recording and press D6 to convert it to Simpler. D7 opens Slices.
+
+In **Slices**, D1 selects Slice mode. K1–3 adjust sample boundaries and cursor. K5–6 edit sensitivity and style. D2 inserts at the cursor and D3 removes the nearest removable marker. D4 crops, D5 reverses and D6 converts a sliced Simpler into a Drum Rack. D7 opens pad controls. Play the armed instrument from PAD MODE.
+
+Press **CHANNEL twice** for Routing. K1–4 cycle available input/output types and channels, K5 monitoring, K6 a name preset applied with D3, K7 track color and K8 volume. D1 folds an existing group and D2 selects its parent. D7 opens Chain, D8 opens Pads.
+
+- **Chain** · D1/D2 select devices, D3 bypasses, D4/D5 move within the track, K1 chooses a native effect to insert with D6. PLUG-IN opens device banks. EQ Eight, Auto Filter, Compressor, Delay, Echo, Reverb and Roar offer shortcut banks when Live exposes at least four matching parameters. The graphs show normalized parameter levels. The original banks remain available.
+- **Pads** · D1/D2 mute and solo the selected drum pad. D3 enters the sample browser for a loaded pad. Check the destination before loading. D4 opens Slices. D5/D6 navigate pads. K1 changes choke group on supported chains, remaining knobs control its mixer.
 
 ## Note Repeat
 
@@ -179,7 +224,7 @@ The app works without the hardware. Click or drag the pads, knobs and buttons in
 
 Press **SETTINGS** to bring the controller window forward or restore it from the Dock.
 
-On the Mac faceplate, hold **PATTERN** or **EVENTS** for at least 350 ms and release. The menu stays open while you turn knobs or use the screen buttons. Click the same button again to close it. A short click on **PATTERN** creates a clip, and a short click on **EVENTS** quantizes it. On hardware, keep the button held while using the menu.
+On the Mac faceplate, hold **PATTERN** or **EVENTS** for at least 350 ms and release. The menu stays open while you turn knobs or use the screen buttons. Click the same button again to close it. A short click on **PATTERN** creates a clip, and a short click on **EVENTS** opens the clip editor. On hardware, keep the button held while using the menu.
 
 ## Measure pad response
 

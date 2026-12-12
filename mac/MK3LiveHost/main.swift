@@ -984,6 +984,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 }
             } else {
                 var page = pigmentsLabels(page)
+                if page.workspace == "Slices" { page.samplePeaks = controls.waveform?.peaks }
                 page.arrangementColumn = page.arrange?.column(at: DispatchTime.now().uptimeNanoseconds, offset: controls.clockOffset)
                 liveFaces = [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)]
                 if page.mode == "Device", let editor = activeEditor {
@@ -997,7 +998,7 @@ final class Host: NSObject, NSApplicationDelegate {
             liveFaces = [.pigmentsEditor(view, panel: 0, status: status), .pigmentsEditor(view, panel: 1, status: status)]
         }
         let showClip = mode == "Drum" ? showClipOnDrum && status.drumClipAvailable :
-            ["Keys", "Chords"].contains(mode) || mode == "Arrange" && controls.page?.arrange?.wide == false
+            controls.page?.preview == "clip" || ["Keys", "Chords"].contains(mode) || mode == "Arrange" && controls.page?.arrange?.wide == false
         if showClip {
             let labels = mode == "Drum" ? drumLabels : controls.page?.softLabels ?? []
             let active = mode == "Drum" ? (sound?.scope == "Kit" ? [4, 5] : [5]) : controls.page?.softActive ?? []
@@ -1440,7 +1441,7 @@ final class Host: NSObject, NSApplicationDelegate {
             lights.setWhiteButton(.lock, brightness: deviceLocked ? 63 : 12)
             lights.setWhiteButton(.follow, brightness: follow ? 63 : 12)
             lights.setWhiteButton(.restart, brightness: looping ? 42 : 12)
-            lights.setWhiteButton(.arranger, brightness: mode == "Arrange" ? 63 : arranger ? 36 : 12)
+            lights.setWhiteButton(.arranger, brightness: mode == "Arrange" || controls.page?.workspace == "Sections" ? 63 : arranger ? 36 : 12)
             lights.setWhiteButton(.duplicate, brightness: controls.duplicateHeld ? 63 : 14)
             lights.setWhiteButton(.macroSet, brightness: 14)
             lights.setWhiteButton(.variation, brightness: 14)
@@ -1516,8 +1517,8 @@ final class Host: NSObject, NSApplicationDelegate {
                     enabled = page?.softKeys?.contains(i) == true
                     highlighted = (page?.activeBank ?? -1) % 8 == i && enabled
                 case "Session":
-                    enabled = i < (page?.scenes?.count ?? 0) || (i >= 4 && i - 4 < (page?.columns?.count ?? 0))
-                    highlighted = false
+                    enabled = page?.softKeys?.contains(i) == true || i < (page?.scenes?.count ?? 0) || (i >= 4 && i - 4 < (page?.columns?.count ?? 0))
+                    highlighted = page?.softActive?.contains(i) == true
                 case "Keys", "Chords", "Step":
                     enabled = page?.softKeys?.contains(i) == true
                     highlighted = page?.softActive?.contains(i) == true

@@ -226,6 +226,10 @@ class Launcher:
         slot = slots[i]
         if action != "page.padDown" or slot is None or slot.is_group_slot:
             return False
+        if cmd.get("select") is True:
+            song.view.selected_track = tracks[i % 4]
+            song.view.highlighted_clip_slot = slot
+            return True
         if cmd.get("erase") is True and slot.has_clip:
             try:
                 slot.delete_clip()

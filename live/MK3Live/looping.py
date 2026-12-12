@@ -2,7 +2,7 @@
 
 REC records a fixed number of bars into the slot where the pads play. When the take ends Live keeps
 looping it, and with overdub on (the default, like Maschine) Session Record turns on so later passes
-layer on top. EVENTS quantizes with the chosen grid and strength.
+layer on top. D1 in EVENTS quantizes with the chosen grid and strength.
 """
 import time
 

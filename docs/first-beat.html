@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MK3Live · First beat and controller reference</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e8ebef;color:#182032;font:15px/1.43 system-ui,sans-serif}
+main{max-width:850px;background:white;padding:4% 5%;margin:22px auto}header{display:flex;justify-content:space-between;letter-spacing:.12em;font-weight:750;color:#245d73;border-bottom:2px solid;padding-bottom:8px}
+h1{font-size:2em;letter-spacing:-.04em;margin:12px 0 6px}h2{font-size:1.18em;margin:16px 0 5px;color:#175469}
+p{margin:5px 0 9px}aside{background:#edf5f7;padding:10px 14px;border-left:4px solid #278093;margin:12px 0}
+table{border-collapse:collapse;width:100%;margin:6px 0 10px;font-variant-numeric:tabular-nums}td,th{border-bottom:1px solid #ced9e1;padding:5px 6px;text-align:left}th{color:#175469}td:first-child{font-weight:650}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.grid span{border:1px solid #bacad3;border-radius:4px;text-align:center;padding:5px}.grid b{color:#175469}
+@page{size:auto;margin:13mm}
+@media print{body{background:white;font-size:9.3pt;line-height:1.32}main{padding:0;margin:0;break-after:page}main:last-child{break-after:auto}h2{margin-top:11px}td,th{padding:3px 5px}aside{padding:6px 10px}header{font-size:9pt}}
+@media(max-width:550px){body{font-size:13px}main{margin:0}table{font-size:12px}}
+</style>
+<main>
+<header><span>MK3LIVE / ARRANGEMENT</span><span>01 · PLAY</span></header>
+<h1>Four bars in A minor</h1>
+<p><b>92 BPM · 4/4 · Am → F → C → G</b> &nbsp; D1–D8 are the buttons above both displays. K1–K8 are the knobs below. Count left to right. Pad 1 is bottom left.</p>
+<h2>1 &nbsp; Set a common loop</h2>
+<p>Press <b>ARRANGER</b> for the timeline. Press TEMPO, turn the large encoder, press TEMPO again. SHIFT + TAP toggles the click. While stopped, hold <b>PATTERN</b>, press <b>D5</b> to return to bar 1, then <b>D3</b> for four bars. Use D7 to choose Layer if needed. Release PATTERN. The brace should cover bars 1–4, ending at the start of bar 5.</p>
+<p>Use the existing Pigments track for chords. Use a blank MIDI track for the kit. Add bass and melody with <b>SHIFT + CHANNEL</b> once each. Load a sound on each new track. <b>SHIFT + PLUG-IN</b> replaces the selected instrument. Check the track first.</p>
+<p><b>Your Group A shortcut</b> selects a track named Drums and opens Drum mode. If you use this name, check which track is armed. SELECT + group selects by position without arming.</p>
+<h2>2 &nbsp; Program drums without recording in real time</h2>
+<p>On the kit track, <b>BROWSER → Drums → a kit → D8</b>. Turn the large encoder to browse, push to open. Press PAD MODE and find kick, snare and closed hat. Remember their pads. Tap PATTERN once on the empty track, then STEP and D6 for 1/16.</p>
+<table><tr><th>Hold SELECT + the sound’s pad</th><th>Release SELECT, then tap the steps</th></tr>
+<tr><td>Kick</td><td>1 · 7 · 11</td></tr><tr><td>Snare or clap</td><td>5 · 13</td></tr><tr><td>Closed hat</td><td>1 · 3 · 5 · 7 · 9 · 11 · 13 · 15</td></tr></table>
+<p>Each row of four pads is one beat. D2 moves to the next bar at 1/16 in 4/4. D1 goes back. Repeat for bars 2–4. In bar 4 add a kick on 15 and a hat on 16. <b>ERASE + step</b> removes a hit. Tapping an occupied step selects it.</p>
+<h2>3 &nbsp; Play the three musical parts</h2>
+<p>On the chord track press KEYBOARD. Turn the big encoder to A and tilt up/down to Minor. Confirm the pad labels below. CHORDS → D1 selects triads. Use inversion 0. On each track, confirm only the intended track is armed, rewind with STOP while stopped, press REC, play four bars and press REC again to leave recording. STOP halts playback.</p>
+<div class="grid"><span>13 · F</span><span>14 · G</span><span>15 · A</span><span>16 · B</span><span>9 · B</span><span>10 · C</span><span>11 · D</span><span>12 · E</span><span>5 · E</span><span>6 · F</span><span>7 · G</span><span>8 · A</span><span><b>1 · A</b></span><span>2 · B</span><span>3 · C</span><span>4 · D</span></div>
+<table><tr><th>Printed pads</th><th>Bar 1</th><th>Bar 2</th><th>Bar 3</th><th>Bar 4</th></tr>
+<tr><td>CHORDS · hold</td><td>1 Am</td><td>6 F</td><td>3 C</td><td>7 G</td></tr>
+<tr><td>KEYBOARD · bass</td><td>1</td><td>6</td><td>3</td><td>7</td></tr>
+<tr><td>KEYBOARD · lead</td><td>5 3 1 –</td><td>3 1 6 –</td><td>7 5 3 –</td><td>2 4 7 –</td></tr></table>
+<p>Use the page arrows to lower the bass and raise the lead. Play the bass on beat 1 and again just after beat 3. For the lead, play one note per beat and rest on beat 4. Try SHIFT + EVENTS for a softer timing correction.</p>
+</main>
+<main>
+<header><span>MK3LIVE / ARRANGEMENT</span><span>02 · EDIT</span></header>
+<h1>Turn the loop into a song</h1>
+<p>Stop recording. Check that every clip fits the four-bar brace. <b>SHIFT + DUPLICATE</b> three times creates four sections. Wait for each copy to finish. The brace advances each time. Copy the full beat first, then make variations.</p>
+<table><tr><th>Bars</th><th>Part</th><th>What to change on the copies</th></tr>
+<tr><td>1–4</td><td>Intro</td><td>Keep chords. Mute the bass, lead and drum clips.</td></tr>
+<tr><td>5–8</td><td>Groove</td><td>Keep drums, bass and chords. Mute the lead clip.</td></tr>
+<tr><td>9–12</td><td>Hook</td><td>Keep all four. Raise the last melody note.</td></tr>
+<tr><td>13–16</td><td>Break</td><td>Mute the bass clip. Add a short hat roll before the repeat.</td></tr></table>
+<p>On the timeline tilt the 4D encoder <b>up/down for track, left/right for clip</b>. Check the target before each edit. <b>SHIFT + MUTE</b> toggles only that clip. Plain MUTE affects the track. D1 fits the brace to the selected clip. For playback from bar 1 use PATTERN + D5, turn Loop off with D7 on the timeline, rewind and PLAY.</p>
+<h2>Fix a note in EVENTS</h2>
+<p>Tap EVENTS. Start with K1 and check that Selected is 1. If Pitch lane is active, D5 returns to Range. Turn K2 down to shrink a range. For a single wrong note, K8 changes pitch and SHIFT + K8 steps through the Live scale.</p>
+<table><tr><th>Knob</th><th>Function</th><th>Knob</th><th>Function</th></tr>
+<tr><td>K1</td><td>Choose note</td><td>K5</td><td>Chance</td></tr>
+<tr><td>K2</td><td>Extend selection</td><td>K6</td><td>Earlier / later</td></tr>
+<tr><td>K3</td><td>Velocity</td><td>K7</td><td>Velocity ramp</td></tr>
+<tr><td>K4</td><td>Length</td><td>K8</td><td>Transpose</td></tr></table>
+<p><b>D1</b> quantizes the whole clip. <b>D2</b> humanizes, <b>D3</b> splits notes into two hits, <b>D4</b> mutes notes, <b>D5</b> selects a pitch lane, <b>D6</b> selects all. Hold EVENTS + D3 for a 1/16 grid. Hold EVENTS + D6 to cycle strength.</p>
+<h2>Shortcuts worth keeping nearby</h2>
+<table><tr><td>Hold SHIFT alone</td><td>Show the current page’s shortcut guide.</td></tr>
+<tr><td>DUPLICATE</td><td>Copy one Arrangement clip after itself. Check for free space first.</td></tr>
+<tr><td>DUPLICATE + group</td><td>Duplicate a track, including its sound.</td></tr>
+<tr><td>SHIFT + 4D tilt left/right</td><td>Move the selected Arrangement clip by a bar.</td></tr>
+<tr><td>PATTERN + ◀ / ▶</td><td>Move the brace by its length. No clips move.</td></tr>
+<tr><td>SHIFT + pads 1 / 2</td><td>Undo / redo. Pads 11 / 12 copy / paste MIDI additively.</td></tr>
+<tr><td>Hold steps + D5 / D6</td><td>Ratchet / fill the gaps between held steps.</td></tr>
+<tr><td>ARRANGER again</td><td>Sections. D1 adds a locator. Select its pad, choose a name with D5/D7 and apply with D8.</td></tr>
+<tr><td>SCENE twice</td><td>Patterns. Select a Session clip, D6 sets bars, D7 places it, D8 places the row and advances.</td></tr></table>
+<aside>Section copies require whole clips and empty space directly ahead. They are independent. If a copy is blocked, check the right display for the reason. Save your Live Set with ⌘S.</aside>
+</main></html>

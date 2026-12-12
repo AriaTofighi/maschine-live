@@ -1,9 +1,11 @@
 """Live-thread controller pages. Bind every relative edit to its published target."""
 import time
 from .drums import group_slot
-from .banks import device_banks, is_unconfigured_pigments, param_bipolar, param_norm
+from .banks import EFFECT_CONTROLS, device_banks, is_unconfigured_pigments, param_bipolar, param_norm
 from .arrange_page import ArrangePage
 from .step import Steps
+from .studio import Studio
+from .song_pads import SongPads
 from .browser import Places
 from .pigments import PigmentsControl, same
 from .native_synths import SynthControl
@@ -28,7 +30,7 @@ def _row_from_param(param, format_fn):
         return dict(label="", value="", norm=0.0, bipolar=False, quantized=False, disabled=True)
     enabled = bool(getattr(param, "is_enabled", True))
     return dict(
-        label=name(param),
+        automation=int(getattr(param, "automation_state", 0) or 0), label=name(param),
         value=format_fn(param)[:32] if enabled else "Disabled",
         norm=round(param_norm(param), 4),
         bipolar=param_bipolar(param),
@@ -38,6 +40,7 @@ def _row_from_param(param, format_fn):
 
 
 class Pages:
+    nudge_studio = staticmethod(nudge)
     modes = ("Drum", "Arrange", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser")
     layers = ("Volume", "Pan", "Send", "Mute", "Solo", "Arm")
 
@@ -47,7 +50,11 @@ class Pages:
         self.performance_mode = "Drum"
         self.looper_bars = 2
         self.steps = Steps()
+        self.studio = Studio()
+        from .looping import Looper
+        self.quantize_event_clip = Looper().quantize
         self.launcher = Launcher()
+        self.song_pads = SongPads()
         self.key = KeyState()   # One key for Keys, Chords and transpose.
         self.keys = Keys(self.key)
         self.chords = Chords(self.key)
@@ -330,6 +337,8 @@ class Pages:
 
     def snapshot(self, song):
         mode = self.mode
+        if mode == "Channel" and self.studio.kind:
+            return self.studio.snapshot(self,song)
         if mode == "Arrange":
             return self.arrange.snapshot(self, song)
         if mode == "Browser":
@@ -337,6 +346,8 @@ class Pages:
         if mode == "Step":
             return self.steps.snapshot(self, song)
         if mode == "Session":
+            if self.song_pads.kind:
+                return self.song_pads.snapshot(self, song)
             return self.launcher.snapshot(self, song)
         if mode == "Keys":
             return self.keys.snapshot(self, song)
@@ -366,7 +377,7 @@ class Pages:
                     bipolar = False
                 meter = self.meter(track)
                 rows.append(dict(
-                    label=name(track),
+                    automation=int(getattr(param, "automation_state", 0) or 0), label=name(track),
                     value=str(value)[:32],
                     selected=track == song.view.selected_track,
                     meter=meter,
@@ -445,6 +456,7 @@ class Pages:
             softLabels=soft_labels,
             softActive=[self.device_bank - win] if 0 <= self.device_bank - win < len(visible_banks) else [],
             softKeys=[i for i, lbl in enumerate(soft_labels) if lbl],
+            workspace="Effect" if getattr(device, "class_name", "") in EFFECT_CONTROLS else None,
             deviceChain=chain_names,
             activeDevice=active_dev,
             deviceLocked=self.locked_device is not None,
@@ -462,11 +474,19 @@ class Pages:
             mode = cmd.get("mode")
             if mode not in self.modes:
                 return False
-            if mode != self.mode:
+            workspace = cmd.get("workspace", "") if mode == "Session" else ""
+            if workspace not in ("", "Sections", "Patterns"):
+                return False
+            tool = cmd.get("workspace", "") if mode == "Channel" else ""
+            if tool and tool not in Studio.kinds:
+                return False
+            if mode != self.mode or workspace != self.song_pads.kind or tool != self.studio.kind:
+                self.studio.open(tool,self)
+                self.song_pads.open(workspace)
                 self.close()
                 self.mode = mode
                 self.generation += 1
-            if mode == "Arrange" and self.pad_mode in ("Session", "Step"):
+            if mode in ("Arrange","Channel") and self.pad_mode in ("Session", "Step"):
                 self.pad_mode = self.performance_mode
             if mode in ("Drum", "Keys", "Chords", "Step", "Session"):
                 self.pad_mode = mode
@@ -482,6 +502,8 @@ class Pages:
                     self.mode = pmode
                     self.generation += 1
             return True
+        if self.mode == "Channel" and self.studio.kind:
+            return self.studio.apply(self,song,cmd)
         if self.mode == "Arrange":
             return self.arrange.apply(self, song, cmd)
         if self.mode == "Browser":
@@ -489,6 +511,8 @@ class Pages:
         if self.mode == "Step":
             return self.steps.apply(self, song, cmd)
         if self.mode == "Session":
+            if self.song_pads.kind:
+                return self.song_pads.apply(self, song, cmd)
             return self.launcher.apply(self, song, cmd)
         if self.mode == "Keys":
             return self.keys.apply(self, song, cmd)

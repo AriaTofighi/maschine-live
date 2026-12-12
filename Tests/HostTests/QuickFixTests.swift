@@ -371,7 +371,7 @@ final class QuickFixTests: XCTestCase {
         XCTAssertEqual(sent, ["clip.create"])
 
         // Holding EVENTS past tap threshold (just inspecting the menu) must NOT trigger quantize,
-        // while a quick tap DOES.
+        // while a quick tap opens the editor.
         sent.removeAll()
         _ = host.controls.button(.events, down: true)
         now += PageControls.menuTapThresholdNS + 50_000_000
@@ -381,7 +381,7 @@ final class QuickFixTests: XCTestCase {
         _ = host.controls.button(.events, down: true)
         now += 50_000_000
         _ = host.controls.button(.events, down: false)
-        XCTAssertEqual(sent, ["clip.quantize"])
+        XCTAssertEqual(sent, ["page.mode"])
 
         // Pigments retry result keeps result.message instead of discarding the target track name.
         host.handleResult(CommandResult(action: "browser.load_file", ok: true, message: "Loaded Pad → Track B",

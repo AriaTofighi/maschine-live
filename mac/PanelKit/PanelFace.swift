@@ -230,6 +230,7 @@ public enum PanelFace: Equatable {
                 Self.panelSliceEqual(a.softLabels, b.softLabels, start: start, count: 4) &&
                 Self.activeEqual(a.softActive, b.softActive, panel: panel)
             guard shared else { return false }
+            if a.workspace != nil || b.workspace != nil { return a == b }
             if a.mode == "Arrange" {
                 return (a.arrange?.rendersContent(as: b.arrange) ?? (b.arrange == nil)) &&
                     Self.arrangementPlayhead(a.arrangementColumn, panel: panel) == Self.arrangementPlayhead(b.arrangementColumn, panel: panel)
@@ -427,7 +428,8 @@ public enum PanelFace: Equatable {
         guard let row, !row.label.isEmpty else { return }
         let disabled = row.disabled == true
         let cx = card.midX
-        text(row.label, cx, 88, size: 13, weight: touched ? .semibold : .medium,
+        let marker = row.automation == 1 ? "● " : row.automation == 2 ? "○ " : ""
+        text(marker + row.label, cx, 88, size: 13, weight: touched ? .semibold : .medium,
              color: touched ? .text : .secondary, width: 100, align: .center, into: c)
 
         let center = CGPoint(x: cx, y: H - 152)
@@ -729,6 +731,72 @@ public enum PanelFace: Equatable {
 
     // MARK: - Control Pages
 
+    /// Keep the four values under their own encoders while editing a selection or a curve.
+    private static func studioPanel(_ page: ControlPage, panel: Int, accent: RGB, into c: CGContext) {
+        let rows = page.rows ?? []
+        let first = 4 * panel
+        let picture = page.picture ?? []
+        fill(box(5, 64, 470, 112), .surface, radius: 6, into: c)
+        for i in 0...16 {
+            fill(box(16 + 28 * CGFloat(i), 72, 1, 96), i % 4 == 0 ? .ring : .high, into: c)
+        }
+        if page.workspace == "Events", picture.count >= 4 {
+            for i in stride(from: 0, through: picture.count - 4, by: 4) {
+                let start = 16 + 448 * (2 * CGFloat(picture[i]) - CGFloat(panel))
+                let end = min(464, start + 896 * CGFloat(picture[i+1]))
+                let x = max(16, start)
+                guard end > x else { continue }
+                let y = 159 - 85 * CGFloat(picture[i+2])
+                let width = max(2, end - x - 1)
+                fill(box(x, y, width, 8), picture[i+3] > 0 ? .text : accent, radius: 2, into: c)
+            }
+        } else if page.workspace == "Slices", !picture.isEmpty {
+            if let peaks = page.samplePeaks {
+                let half = peaks.count / 2
+                let samples = panel == 0 ? peaks.prefix(half) : peaks.dropFirst(half)
+                let expanded = samples.flatMap { [$0, $0] }
+                drawWaveform(Waveform(peaks: expanded, seconds: 0), top: 64, height: 112, into: c)
+            }
+            for i in picture.indices.reversed() {
+                let position = 2 * CGFloat(picture[i]) - CGFloat(panel)
+                guard position >= 0, position <= 1 else { continue }
+                fill(box(20 + position*440, 68, i == 0 ? 3 : 1, 104),
+                     i == 0 ? .text : i < 3 ? .onLight : accent, into: c)
+            }
+        } else if page.workspace == "Automation", panel == 1, picture.count > 3 {
+            let width = 448 / CGFloat(picture.count-3)
+            for (index, value) in picture.dropFirst(3).enumerated() {
+                fill(box(16 + CGFloat(index)*width, 160-84*CGFloat(value), width, 4), .text, into: c)
+            }
+        } else if page.workspace == "Automation", picture.count >= 3 {
+            let count = Int(max(2, min(128, picture[2])))
+            for i in 0..<count {
+                let value = picture[0] + (picture[1]-picture[0]) * Double(i) / Double(count-1)
+                let w = 448 / CGFloat(count)
+                fill(box(16 + CGFloat(i)*w, 160-84*CGFloat(value), w, 4), accent, into: c)
+            }
+        } else if page.workspace == "Lock", let value = picture.first {
+            fill(box(44, 117, 392, 6), .ring, radius: 3, into: c)
+            fill(box(44, 117, 392 * CGFloat(value), 6), accent, radius: 3, into: c)
+            fill(box(38 + 392 * CGFloat(value), 110, 12, 20), .text, radius: 4, into: c)
+            text("A", 18, 126, size: 16, weight: .bold, color: .text, into: c)
+            text("B", 449, 126, size: 16, weight: .bold, color: .text, into: c)
+        } else {
+            for i in 0..<min(8, rows.count) {
+                guard let v = rows[i].norm else { continue }
+                let height = 2 + 88 * CGFloat(max(0, min(1, v)))
+                fill(box(22 + 56 * CGFloat(i), 166-height, 44, height), i/4 == panel ? accent : .ring, radius: 2, into: c)
+            }
+        }
+        for col in 0..<4 where first+col < rows.count {
+            let row = rows[first+col]
+            let x = CGFloat(col * 120 + 60)
+            let marker = row.automation == 1 ? "● " : row.automation == 2 ? "○ " : ""
+            text(marker + row.label, x, 201, size: 13, weight: .medium, color: .secondary, width: 113, align: .center, into: c)
+            text(row.value, x, 226, size: 16, weight: .semibold, color: .text, width: 113, align: .center, into: c)
+        }
+    }
+
     private func renderControls(page: ControlPage, panel: Int, status: StatusContext?, into c: CGContext) {
         let accent = RGB.live(status?.trackColor)
         Self.drawPageButtons(page, panel: panel, status: status, into: c)
@@ -745,6 +813,10 @@ public enum PanelFace: Equatable {
                 Self.drawChain(page, into: c)
             } else {
                 Self.drawTitle(page.footer ?? "", into: c)
+            }
+            if page.picture != nil || page.workspace == "Effect" {
+                Self.studioPanel(page, panel: panel, accent: accent, into: c)
+                break
             }
             let rows = page.rows ?? []
             for col in 0..<4 {
@@ -819,7 +891,7 @@ public enum PanelFace: Equatable {
             Self.fill(Self.box(x, 34, 112, 206), Self.mixerCardColor(row, touched: touched), radius: 8, into: c)
             let chip = RGB.live(row.color)
             Self.fill(Self.box(x + 6, 40, 100, 22), chip, radius: 5, into: c)
-            Self.text(row.label, x + 56, 56, size: 13, weight: .semibold, color: chip.foreground, width: 88, align: .center, into: c)
+            Self.text((row.automation == 1 ? "● " : row.automation == 2 ? "○ " : "") + row.label, x + 56, 56, size: 13, weight: .semibold, color: chip.foreground, width: 88, align: .center, into: c)
 
             Self.drawMeter(row.meter, col: col, into: c)
             let norm = max(0, min(1, CGFloat(row.norm ?? 0)))

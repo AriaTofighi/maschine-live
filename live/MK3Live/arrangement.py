@@ -355,48 +355,55 @@ def scrub_playhead(song, delta, fine=False):
     return True, "Playhead · bar %d" % bar_of(song, song.current_song_time)
 
 
-def duplicate_section(song):
-    """Copy every Arrangement clip inside the loop brace across all tracks right after loop_end."""
-    if not song.loop or float(getattr(song, "loop_length", 0.0) or 0.0) <= 0.0:
-        return False, "Turn Loop on to duplicate a section"
-    start = float(song.loop_start)
-    length = float(song.loop_length)
-    end = start + length
-    to_copy = []
-    for track in getattr(song, "tracks", ()) or ():
-        try:
-            clips = list(track.arrangement_clips)
-        except LIVE_ERRORS:
+def _place(song, plan, start, length, label, *, advance=True):
+    """Only place whole clips in free space. Group all writes into one Live undo step."""
+    if not plan:
+        return False, "No clips to place"
+    if len(plan) > 512 or getattr(song, "record_mode", False):
+        return False, "Stop recording or choose a smaller section"
+    checked = []
+    for track, clip, pos in plan:
+        if getattr(track, "is_frozen", False) or getattr(clip, "is_recording", False):
+            return False, "Frozen track or recording clip"
+        if any(track is t for t in checked):
             continue
-        for clip in clips:
-            cstart = float(getattr(clip, "start_time", -1.0))
-            if start - 0.01 <= cstart < end - 0.01:
-                to_copy.append((track, clip, cstart + length))
-    if not to_copy:
-        return False, "No clips in " + span(song)
-    begin_undo = getattr(song, "begin_undo_step", None)
-    end_undo = getattr(song, "end_undo_step", None)
-    undo_started = callable(begin_undo) and callable(end_undo)
-    if undo_started:
-        begin_undo()
+        checked.append(track)
+        if any(overlaps(c, start, start + length) for c in getattr(track, "arrangement_clips", ())):
+            return False, "Destination occupied · " + str(getattr(track, "name", "track"))[:24]
+    finish = _undo_step(song)
     copied = 0
     try:
-        for track, clip, dest in to_copy:
-            try:
-                track.duplicate_clip_to_arrangement(clip, dest)
-                copied += 1
-            except LIVE_ERRORS:
-                continue
-        if copied:
-            song.loop_start = end
-            if not song.is_playing:
-                song.current_song_time = end
+        for track, clip, pos in plan:
+            track.duplicate_clip_to_arrangement(clip, pos)
+            copied += 1
+    except LIVE_ERRORS:
+        return False, ("Partial copy · Undo (%d clips)" % copied if copied else "Live refused placement")
     finally:
-        if undo_started:
-            end_undo()
-    if not copied:
-        return False, "Live couldn't copy the section"
-    return True, "Copied %d clip%s to %s" % (copied, "" if copied == 1 else "s", span(song))
+        if finish:
+            finish()
+    song.loop_start = start + length if advance else start
+    song.loop_length = length
+    song.loop = True
+    if not song.is_playing:
+        song.current_song_time = song.loop_start
+    return True, "%s %d clip%s · %s" % (label, copied, "" if copied == 1 else "s", _span_range(song, start, length))
+
+
+def duplicate_section(song):
+    if not song.loop or song.loop_length <= 0:
+        return False, "Turn Loop on to duplicate a section"
+    start, length = float(song.loop_start), float(song.loop_length)
+    end = start + length
+    plan = []
+    for track in song.tracks:
+        for clip in track.arrangement_clips:
+            if overlaps(clip, end, end + length):
+                return False, "Destination occupied or clip crosses section end"
+            if overlaps(clip, start, end):
+                if clip.start_time < start - EPSILON or clip.end_time > end + EPSILON:
+                    return False, "Clip crosses section boundary"
+                plan.append((track, clip, clip.start_time + length))
+    return _place(song, plan, end, length, "Copied", advance=False)
 
 
 def delete_clip(song, track, timeline=False):
@@ -552,61 +559,51 @@ def jump_cue(song, delta):
     return True, "%s · bar %d" % (label, bar_of(song, landed))
 
 
-def stamp_scene(song, scene_index=None, bars=2):
-    """Copy a Session scene's clips (or playing clips) onto the Arrangement at the loop brace / playhead."""
-    scenes = list(getattr(song, "scenes", ()) or ())
-    if scene_index is not None and 0 <= scene_index < len(scenes):
-        idx = scene_index
-    else:
-        selected = getattr(song.view, "selected_scene", None)
-        idx = scenes.index(selected) if selected in scenes else None
-    tracks = list(getattr(song, "visible_tracks", None) or getattr(song, "tracks", ()) or ())
-    to_stamp = []
-    if idx is not None:
+def stamp_scene(song, scene_index=None, bars=2, *, only_track=None, explicit_bars=None):
+    """Place the requested row, or fall back to playing clips only for implicit selection."""
+    scenes = list(song.scenes)
+    selected = getattr(song.view, "selected_scene", None)
+    idx = scene_index if scene_index is not None else (scenes.index(selected) if selected in scenes else None)
+    tracks = [only_track] if only_track is not None else list(song.tracks)
+
+    def sources(playing):
         for track in tracks:
-            slots = getattr(track, "clip_slots", ()) or ()
-            if idx < len(slots) and getattr(slots[idx], "has_clip", False) and slots[idx].clip is not None:
-                to_stamp.append((track, slots[idx].clip))
-    if not to_stamp:
-        for track in tracks:
-            playing = getattr(track, "playing_slot_index", -1)
-            slots = getattr(track, "clip_slots", ()) or ()
-            if 0 <= playing < len(slots) and getattr(slots[playing], "has_clip", False) and slots[playing].clip is not None:
-                to_stamp.append((track, slots[playing].clip))
-    if not to_stamp:
+            i = getattr(track, "playing_slot_index", -1) if playing else idx
+            slots = getattr(track, "clip_slots", ())
+            if i is not None and 0 <= i < len(slots) and slots[i].has_clip:
+                yield track, slots[i].clip
+
+    items = list(sources(False))
+    if not items and scene_index is None:
+        items = list(sources(True))
+    if not items:
         return False, "No clips in scene to stamp"
     bar = bar_length(song)
-    loop_on = bool(getattr(song, "loop", False))
-    loop_len = float(getattr(song, "loop_length", 0.0) or 0.0)
-    dest = float(song.loop_start) if loop_on else max(0.0, (float(song.current_song_time) // bar) * bar)
-    if loop_on and loop_len > 0.0:
-        section_len = loop_len
-    else:
-        max_len = max((float(getattr(c, "length", 0.0) or 0.0) for _, c in to_stamp), default=0.0)
-        section_len = max(bar, math.ceil(max_len / bar) * bar) if max_len > 0 else (bars or 2) * bar
-    end_undo = _undo_step(song)
-    stamped = 0
-    try:
-        for track, clip in to_stamp:
+    dest = float(song.loop_start) if song.loop else max(0., song.current_song_time // bar * bar)
+    longest = max(float(c.length) for _, c in items)
+    length = (explicit_bars * bar if explicit_bars else float(song.loop_length) if song.loop
+              else max(bar, math.ceil(longest / bar) * bar))
+    plan = []
+    for track, clip in items:
+        if getattr(clip, "is_audio_clip", False) and not getattr(clip, "warping", False):
+            return False, "Warp audio before placing by bars"
+        size = float(clip.length)
+        if size <= 0 or size > length + EPSILON:
+            return False, "Choose a longer section"
+        repeats = 1
+        if getattr(clip, "looping", False):
+            repeats = round(length / size)
+            if abs(repeats * size - length) > EPSILON:
+                return False, "Loop does not fit section evenly"
+        if repeats + len(plan) > 512:
+            return False, "Choose a smaller section"
+        plan.extend((track, clip, dest + n * size) for n in range(repeats))
+    ok, message = _place(song, plan, dest, length, "Stamped", advance=only_track is None)
+    if ok:
+        target = song if only_track is None else only_track
+        if getattr(target, "back_to_arranger", False):
             try:
-                track.duplicate_clip_to_arrangement(clip, dest)
-                stamped += 1
+                target.back_to_arranger = False
             except LIVE_ERRORS:
-                continue
-        if stamped:
-            if hasattr(song, "back_to_arranger"):
-                try:
-                    song.back_to_arranger = False
-                except LIVE_ERRORS:
-                    pass
-            song.loop_start = dest + section_len
-            song.loop_length = section_len
-            song.loop = True
-            if not song.is_playing:
-                song.current_song_time = dest + section_len
-    finally:
-        if end_undo is not None:
-            end_undo()
-    if not stamped:
-        return False, "Live couldn't stamp this scene"
-    return True, "Stamped %d clip%s · %s" % (stamped, "" if stamped == 1 else "s", _span_range(song, dest, section_len))
+                message += " · Return to Arrangement in Live"
+    return ok, message

@@ -138,8 +138,10 @@ public struct ControlPage: Decodable, Equatable {
         public let solo: Bool?
         public let arm: Bool?
         public let canArm: Bool?
+        public let automation: Int?
     }
     public let mode: String
+    public let workspace: String?
     public let generation: Int
     public let title: String?
     /// Right-aligned detail beside the title, such as "Octave 3".
@@ -175,6 +177,8 @@ public struct ControlPage: Decodable, Equatable {
     /// What the sound knobs edit on a pad page: "Kit", a drum pad's name, "Instrument" or "Track".
     public var arrange: ArrangeData?
     public var arrangementColumn: Int?
+    public var picture: [Double]?
+    public var samplePeaks: [Float]?
     public let scope: String?
     /// Track owning the sound knobs on a pad page, so per-track macro names follow the performance track.
     public let track: String?
@@ -185,9 +189,9 @@ public struct ControlPage: Decodable, Equatable {
         let built = rows.map { item in
             Row(label: item.label, value: item.value, selected: nil, meter: nil, norm: item.norm,
                 bipolar: false, quantized: false, disabled: item.label.isEmpty, color: nil,
-                mute: nil, solo: nil, arm: nil, canArm: nil)
+                mute: nil, solo: nil, arm: nil, canArm: nil, automation: nil)
         }
-        return ControlPage(mode: "Device", generation: 0, title: title, subtitle: subtitle, location: nil,
+        return ControlPage(mode: "Device", workspace: nil, generation: 0, title: title, subtitle: subtitle, location: nil,
                            rows: built, footer: footer, preview: nil, localFile: nil, notes: nil, chords: nil,
                            routingNotice: nil, lights: nil, padColors: nil, velocities: nil, columns: nil,
                            columnColors: nil, scenes: nil, softKeys: nil, softLabels: nil, softActive: nil,

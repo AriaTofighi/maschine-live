@@ -31,6 +31,7 @@ class Steps:
         self.page = 0
         self.note_id = None
         self.clip = None
+        self.lock_value = .5
         self.anchor = None
         self.next_anchor = 0
 
@@ -142,6 +143,8 @@ class Steps:
                 dict(label="Chance", value="—", norm=0.0, bipolar=False, quantized=False, disabled=True),
                 dict(label="Swing", value="%.0f%%" % (swing_val * 100), norm=round(swing_val, 4), bipolar=False, quantized=False, disabled=False),
             ]
+        if selected is not None:
+            detail = "K5 Ramp · 6 Time · 7 Human · 8 Lock %d%%" % round(self.lock_value*100)
         # Index zero is the physical bottom-left. Wire/display arrays use top-left HID order.
         hid = [(3 - i // 4) * 4 + i % 4 for i in range(16)]
         now = time.monotonic()
@@ -211,7 +214,30 @@ class Steps:
             return True
         if not self.clip or type(delta) is not int:
             return False
+        held = cmd.get("held", [])
+        if not isinstance(held, list) or any(type(i) != int or not 0 <= i < 16 for i in held):
+            return False
+        steps = sorted({(3 - i // 4) * 4 + i % 4 for i in held})
         if action == "page.soft" and type(index) is int:
+            if steps and 4 <= index <= 7:
+                from .events import edit_notes
+                width = self.durations[self.grid]
+                if index == 5:
+                    # Fill only empty cells between the outer pads, preserving dynamics and existing hits.
+                    notes = [self.factory(pitch=self.pitch, start_time=start+j*width,
+                                          duration=min(width, end-start-j*width), velocity=100)
+                             for j in range(steps[0], steps[-1]+1) if not cells[j] and start+j*width < end]
+                    if notes:
+                        with undo_step(song):
+                            self.clip.add_new_notes(tuple(notes))
+                    pages.notice = "Filled %d steps" % len(notes)
+                    return True
+                ids = tuple(n.note_id for j in steps for n in cells[j])
+                if not ids:
+                    return False
+                op = ("Ratchet", "", "Humanize", "Mute")[index-4]
+                pages.notice = edit_notes(song, self.clip, self.clip.get_notes_by_id(ids), op, 0)
+                return True
             if index == 0:
                 self.page = max(0, self.page - 1)
                 return True
@@ -278,7 +304,26 @@ class Steps:
                 added = self.clip.get_notes_extended(self.pitch, 1, pos, min(width, end-pos))
                 self.note_id = next((n.note_id for n in added if abs(n.start_time - pos) < 1e-6), None)
             return True
-        if action == "page.nudge" and index in (0, 1, 2, 3):
+        if action == "page.nudge" and type(index) is int and 0 <= index < 8:
+            from .events import edit_notes, automate, clamp
+            if index == 7:
+                param = pages.touched_param()
+                if not steps or not param or pages.arranger:
+                    pages.notice = "Touch a parameter, then hold Session steps"
+                    return False
+                self.lock_value = clamp(self.lock_value+delta/100,0.,1.)
+                spans = [(start+j*width, min(width, end-start-j*width)) for j in steps if start+j*width < end]
+                if not spans:
+                    return False
+                pages.notice = automate(song, self.clip, param, *spans[0], self.lock_value, self.lock_value, 1,
+                                        spans=spans)
+                return True
+            if index!=3 and (index>=4 or len(steps)>1):
+                ids = tuple(n.note_id for j in steps for n in cells[j]) if steps else (self.note_id,)
+                if not ids or None in ids: return False
+                op = ("Velocity","Length","Chance","","Ramp","Timing","Humanize")[index]
+                pages.notice = edit_notes(song,self.clip,self.clip.get_notes_by_id(ids),op,delta)
+                return True
             if index == 3:
                 song.swing_amount = max(0, min(1, getattr(song, "swing_amount", 0) + delta / 100))
                 return True

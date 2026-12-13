@@ -1,5 +1,7 @@
 # MK3Live performance checks
 
+For silent pad timing, physical strike-to-sound recordings, playing a real Set while switching modes and loading instruments, see [Music benchmarks](MUSIC-BENCHMARKS.md).
+
 Report the computer, macOS, Live version, audio device and buffer, transport state, MK3 connection and host window state with each run. Keep those conditions fixed for comparisons. Save reports outside the checkout or under the ignored `dist/` directory. They contain timing samples and process metrics. Run from the repository root.
 
 ## 1. Software regressions

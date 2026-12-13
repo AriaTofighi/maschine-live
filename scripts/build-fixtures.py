@@ -79,6 +79,55 @@ def build_probe(core, destination):
     write(destination / "MK3 Probe.als", root)
 
 
+def build_workload(core, destination):
+    """Use installed racks and looping Arrangement clips. Never enable input or send audible output."""
+    root = read(core / "Templates/Quick Start Beat.als")
+    song = root.find("LiveSet")
+    tracks = song.find("Tracks")
+    midi = tracks.findall("MidiTrack")
+    if len(midi) != 4 or len(tracks) != 6 or song.findall(".//PluginDevice"):
+        raise ValueError("Expected four native instruments and two returns")
+    ids = itertools.count(int(song.find("NextPointeeId").get("Value")))
+    # Four empty destinations for disposable Browser loads. Keep device IDs unique.
+    for i in range(4):
+        track = deepcopy(midi[3])
+        track.set("Id", str(max(int(t.get("Id")) for t in tracks) + 1))
+        track.find(DEVICES).clear()
+        for child in track.iter():
+            if "Id" in child.attrib and (child.tag == "Pointee" or child.tag.endswith("Target") or child.tag.startswith("ControllerTargets.")):
+                child.set("Id", str(next(ids)))
+        tracks.insert(list(tracks).index(tracks.find("ReturnTrack")), track)
+    put(song, "NextPointeeId", next(ids))
+    for i, track in enumerate(tracks.findall("MidiTrack")):
+        name(track, "MK3 Load %d" % i)
+        put(track, "DeviceChain/MainSequencer/Recorder/IsArmed", "false")
+        put(track, "DeviceChain/MainSequencer/MonitoringEnum", 2)
+        put(track, "SavedPlayingSlot", -1)
+        events = track.find("DeviceChain/MainSequencer/ClipTimeable/ArrangerAutomation/Events")
+        events.clear()
+        for slot in track.findall(SLOTS):
+            clip = slot.find("MidiClip")
+            if i < 3 and not len(events) and clip is not None:
+                clip.set("Time", "0")
+                put(clip, "CurrentEnd", 32)
+                put(clip, "Loop/LoopOn", "true")
+                events.append(clip)
+            slot.clear()
+    if len(song.findall(".//MidiClip")) != 3 or any(
+            t.find("DeviceChain/AudioOutputRouting/Target").get("Value") != "AudioOut/Main" for t in tracks):
+        raise ValueError("Unexpected routing or missing clips")
+    for bus in ("MainTrack", "PreHearTrack"):
+        volume = bus + "/DeviceChain/Mixer/Volume"
+        target = song.find(volume + "/AutomationTarget").get("Id")
+        if any(e.get("Value") == target for e in song.findall(bus + "//AutomationEnvelope/EnvelopeTarget/PointeeId")):
+            raise ValueError("Output volume is automated")
+        put(song, volume + "/Manual", 0)
+    for key, value in dict(LoopStart=0, LoopLength=32, LoopOn="true", CurrentTime=0).items():
+        put(song, "Transport/" + key, value)
+    put(song, "HighlightedTrackIndex", 0)
+    write(destination / "MK3 Load.als", root)
+
+
 def build_sets(core, destination):
     templates = core / "Templates"
     root = read(templates / "Quick Start Beat.als")
@@ -220,6 +269,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     build_probe(args.core, args.output)
+    build_workload(args.core, args.output)
     build_sets(args.core, args.output)
     tones(args.output / "MK3 Auditions")
     if args.pigments_set:

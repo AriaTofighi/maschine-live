@@ -9,9 +9,11 @@ import statistics
 import subprocess
 import tempfile
 import sys
+import wave
 
 from benchmark_fixtures import python_samples
 from benchmark_live import live_samples, live_trial, pad_samples, passive_profile
+from benchmark_music import MUSIC_MODES, music_samples, physical_onsets
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,6 +76,11 @@ def condition_changes(report):
 
 
 def scenario(args, saved):
+    if args.music:
+        return dict(mode=args.music, requested=args.count)
+    if args.pad_audio:
+        return dict(mode="pad-audio", requested=args.hits, thresholds=args.thresholds,
+                    velocity_mode=args.velocity_mode)
     if args.resources is not None:
         return dict(mode="resources", seconds=args.resources)
     if args.trace or args.diagnostics:
@@ -94,11 +101,16 @@ def main():
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--audio-profile", help="Record the audio device, rate and buffer, or 'off'")
     parser.add_argument("--count", type=int)
+    parser.add_argument("--hits", type=int, help="Independent count of physical strikes")
+    parser.add_argument("--velocity-mode", choices=["firstContact", "fixed", "peak2ms", "peak4ms", "peak8ms"])
+    parser.add_argument("--thresholds", nargs=2, type=float, metavar=("TAP_DB", "OUTPUT_DB"), default=[-30, -40])
     parser.add_argument("--fail-above", type=float, metavar="PERCENT",
                         help="Fail if p50 or p95 grows by more than this percent versus --compare")
     parser.add_argument("--listener", action="store_true", help="Exercise the selected-track listener without a forced refresh")
     parser.add_argument("--hardware", action="store_true", help="Include MK3 output in the Live trial (default 40 selections)")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--music", choices=MUSIC_MODES, help="Offline pads or opt-in MK3 Load.als tests")
+    mode.add_argument("--pad-audio", type=Path, help="Physical stereo PCM WAV, left strike and right line output")
     mode.add_argument("--resources", type=int, metavar="SECONDS", help="Passively monitor the running host and Live")
     mode.add_argument("--diagnostics", type=Path, help="Analyze hardware commands in an exported diagnostics JSON")
     mode.add_argument("--python-only", action="store_true")
@@ -116,9 +128,27 @@ def main():
         parser.error("--hardware and --listener require --live")
     if args.save and args.compare and args.save.resolve() == args.compare.resolve():
         parser.error("Save the candidate separately from the baseline")
-    if args.count is None:
+    if args.pad_audio:
+        if args.save and args.pad_audio.resolve() == args.save.resolve():
+            parser.error("Use a separate JSON output path for the recording analysis")
+        if not args.hits or args.hits < 1 or not args.velocity_mode or not profile or args.count is not None:
+            parser.error("Use --hits, --velocity-mode and --audio-profile with --pad-audio")
+        if not all(-96 <= v <= -1 for v in args.thresholds):
+            parser.error("Use thresholds from -96 to -1 dBFS")
+    elif args.hits is not None or args.velocity_mode:
+        parser.error("--hits and --velocity-mode require --pad-audio")
+    if args.music:
+        low, high, default, step = {"pads": (1, 10000, 1000, 1), "workload": (10, 10000, 200, 10),
+                                    "instruments": (2, 12, 6, 2), "pigments": (2, 12, 4, 1)}[args.music]
+        args.count = default if args.count is None else args.count
+        if not low <= args.count <= high or args.count % step:
+            parser.error(f"Use {low} to {high} in increments of {step}")
+        if args.music != "pads" and not profile:
+            parser.error("Record the active Live engine with --audio-profile")
+    elif args.count is None:
         args.count = 40 if args.hardware else 1000
-    if not __debug__ or not (2 if args.live else 1000) <= args.count <= 100000 or args.count % 2:
+    minimum = 2 if args.live else 1000
+    if not __debug__ or (not args.music and (args.count not in range(minimum, 100001, 2))):
         parser.error("Use a positive even count up to 100000 (software minimum 1000) and enable Python assertions")
     baseline = json.loads(args.compare.read_text()) if args.compare else None
     if baseline and baseline.get("audio_profile") != profile:
@@ -152,7 +182,20 @@ def main():
                 delta = f"  Δ {value - baseline['resources'][process][key]:+.2f}" if baseline else ""
                 print(f"{process:12} {key:16} {value:8.2f}{delta}")
         return
-    if args.diagnostics:
+    if args.music:
+        try:
+            samples = music_samples(args.music, args.count)
+        except subprocess.CalledProcessError as exc:
+            raise SystemExit("Music trial failed. See the build or test failure above.") from exc
+    elif args.pad_audio:
+        try:
+            delays, report["raw"], report["missing"] = physical_onsets(args.pad_audio, args.hits, args.thresholds)
+        except (ValueError, EOFError, OSError, wave.Error) as exc:
+            parser.error(str(exc))
+        report["rate"] = report["raw"]["rate"]
+        print("Physical recording checks", report["missing"])
+        samples = {"strike.audio": delays} if delays else {}
+    elif args.diagnostics:
         samples = {}
         rejected = 0
         for row in json.loads(args.diagnostics.read_text())["commandTimings"]:
@@ -230,7 +273,7 @@ def main():
         args.save.parent.mkdir(parents=True, exist_ok=True)
         args.save.write_text(json.dumps(report, separators=(",", ":")) + "\n")
     if baseline and any(baseline.get(k) != report.get(k) for k in
-                        ("playing", "preview", "hid", "panels", "hardware", "cadence")):
+                        ("playing", "preview", "hid", "panels", "hardware", "cadence", "rate")):
         parser.error("Benchmark scenarios or conditions differ")
     if baseline and set(baseline["stats_ns"]) != set(samples):
         parser.error("Benchmark metrics differ")

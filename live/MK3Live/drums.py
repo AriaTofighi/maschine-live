@@ -223,6 +223,16 @@ class DrumControls:
             view = rack.view
             view.drum_pads_scroll_position = max(0, min(28, view.drum_pads_scroll_position + 4 * step))
             return True
+        if action == "drum.step" and rack is not None:
+            # The 4-D encoder steps through the 16 pads shown; the knobs follow the selected pad.
+            step = cmd.get("delta")
+            if type(step) is not int or not step or abs(step) > 64:
+                return False
+            pads = sorted(rack.visible_drum_pads, key=lambda p: int(p.note))
+            current = rack.view.selected_drum_pad
+            index = pads.index(current) if current in pads else (-1 if step > 0 else len(pads))
+            rack.view.selected_drum_pad = pads[max(0, min(len(pads) - 1, index + step))]
+            return True
         if action in ("drum.mute", "drum.solo", "drum.select", "drum.clear") and rack is not None:
             note = cmd.get("note")
             if type(note) is not int:

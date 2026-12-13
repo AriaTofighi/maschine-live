@@ -289,6 +289,13 @@ class Studio:
         action = cmd["action"]
         if action in ("page.touch", "page.held", "page.release"):
             return True
+        if action == "page.axis":
+            cmd = self.encoder(pages, song, t, c, pad, cmd)
+            if cmd is None:
+                return False
+            if cmd is True:
+                return True
+            action = cmd["action"]
         i = cmd.get("index")
         d = cmd.get("delta", 0) if action == "page.nudge" else 0
         if (
@@ -490,6 +497,27 @@ class Studio:
         except arrangement.LIVE_ERRORS as err:
             pages.notice = str(err)[:70] or "Live refused the edit"
             return False
+
+    # The 4-D encoder's turn: the knob that picks from a list or moves a cursor on this page.
+    ENCODER_KNOB = {"Events": 0, "Chain": 0, "Slices": 2}
+
+    def encoder(self, pages, song, t, c, pad, cmd):
+        """Turn the encoder into that knob's nudge (Pads steps the selected pad). None: no job here."""
+        d = cmd.get("delta")
+        if cmd.get("axis") != "horizontal" or cmd.get("tilt") or type(d) is not int or not d or abs(d) > 64:
+            return None
+        if self.kind == "Pads":
+            rack = visible_rack(getattr(t, "devices", ()) or ())
+            if rack is None or pad is None:
+                return None
+            pads = sorted(rack.visible_drum_pads, key=lambda p: p.note)
+            index = pads.index(pad) if pad in pads else 0
+            rack.view.selected_drum_pad = pads[clamp(index + d, 0, len(pads) - 1)]
+            return True
+        knob = self.ENCODER_KNOB.get(self.kind)
+        if knob is None or (self.kind == "Events" and (c is None or not c.is_midi_clip or self.events.markers)):
+            return None
+        return dict(cmd, action="page.nudge", index=knob, delta=d)
 
     def lock(self, song, t, i, d):
         if d:

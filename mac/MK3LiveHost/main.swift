@@ -1224,7 +1224,7 @@ final class Host: NSObject, NSApplicationDelegate {
         if previousBank.isEnabled { drumCommand("drum.bank", delta: -1) }
     }
 
-    private func drumCommand(_ action: String, delta: Int = 0) {
+    func drumCommand(_ action: String, delta: Int = 0) {
         guard let binding = layout?.generation else { return }
         bridge?.command(action, session: session, fields: ["generation": binding, "delta": delta])
     }

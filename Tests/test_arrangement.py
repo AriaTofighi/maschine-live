@@ -40,33 +40,28 @@ class ArrangementTests(unittest.TestCase):
         self.assertEqual(arrangement.next_section(song, 2), (True, "Next section · bars 11–12"))
         self.assertEqual(song.current_song_time, 40.0)
 
-    def test_record_preserves_custom_loop_and_linear_mode(self):
-        # Custom 12-bar loop set with knobs must NOT snap back to rigid `bars=8` on REC!
+    def test_record_only_toggles_lives_record_button(self):
+        # Stopped: REC arms Arrangement Record without moving the playhead or starting playback; PLAY starts the take.
         song = Song(time=5.0, loop=True)
-        song.loop_start, song.loop_length = 0.0, 48.0  # 12 bars
+        song.loop_start, song.loop_length = 0.0, 48.0  # a custom 12-bar loop stays as it is
         ok, message = arrangement.record(song, 8, True)
-        self.assertTrue(ok and song.record_mode and song.arrangement_overdub and song.is_playing)
-        self.assertEqual((song.loop, song.loop_start, song.loop_length, song.current_song_time), (True, 0.0, 48.0, 0.0))
-        self.assertEqual(message, "Recording bars 1–12 · layering")
-        self.assertEqual(arrangement.record(song, 8, True), (True, "Recording off · still playing"))
+        self.assertTrue(ok and song.record_mode and song.arrangement_overdub)
+        self.assertFalse(song.is_playing)
+        self.assertEqual((song.loop, song.loop_start, song.loop_length, song.current_song_time), (True, 0.0, 48.0, 5.0))
+        self.assertEqual(message, "Ready to record")
+        self.assertEqual(arrangement.record(song, 8, True), (True, "Recording off"))
         self.assertFalse(song.record_mode)
 
-        # When Loop is off, REC records linearly without turning Loop back on.
-        linear = Song(time=8.0, loop=False)
+        # Playing: REC punches in where the playhead is, like Live's button.
+        linear = Song(time=8.0, loop=False, playing=True)
         linear.loop_start, linear.loop_length = 0.0, 32.0
         ok, message = arrangement.record(linear, 4, True)
         self.assertTrue(ok and linear.record_mode and linear.is_playing)
         self.assertFalse(linear.loop)
         self.assertEqual((linear.loop_length, linear.current_song_time), (32.0, 8.0))
         self.assertEqual(message, "Recording bar 3")
-
-        # Stopped with record_mode already armed still starts recording instead of saying "still playing".
-        armed_stopped = Song(time=4.0, loop=True, playing=False)
-        armed_stopped.record_mode = True
-        armed_stopped.loop_start, armed_stopped.loop_length = 4.0, 16.0
-        ok, message = arrangement.record(armed_stopped, 2, True)
-        self.assertTrue(ok and armed_stopped.record_mode and armed_stopped.is_playing)
-        self.assertEqual(armed_stopped.loop_length, 16.0)
+        self.assertEqual(arrangement.record(linear, 4, True), (True, "Recording off"))
+        self.assertTrue(linear.is_playing, "turning recording off keeps playing")
 
     def test_take_wraps_inside_brace(self):
         song = Song(time=13.0, loop=True, playing=True)
@@ -217,9 +212,9 @@ class ArrangementTests(unittest.TestCase):
 
         self.assertEqual(arrangement.toggle_punch(song), (True, "Punch in/out · bars 3–6"))
         self.assertTrue(song.punch_in and song.punch_out)
+        song.start_playing()
         ok, msg = arrangement.record(song, 2, True)
         self.assertTrue(ok and song.is_playing and song.record_mode)
-        self.assertEqual(song.current_song_time, 4.0)  # 1-bar pre-roll before bar 3 (beat 8)
         self.assertIn("punch", msg)
 
         ok, msg = arrangement.retry_take(song, True)

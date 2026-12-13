@@ -125,6 +125,8 @@ final class PageControls: NSObject {
     private(set) var patternHeld = false
     private(set) var eventsHeld = false
     private var menuUsed = false
+    /// SHIFT + PATTERN or SHIFT + EVENTS keeps that menu open without holding; the button again closes it.
+    private(set) var menuPinned = false
     private var menuPressedAt: UInt64 = 0
     static let menuTapThresholdNS: UInt64 = 350_000_000
     /// What each button does on this page, shown while SHIFT is held.
@@ -201,6 +203,7 @@ final class PageControls: NSObject {
         pendingMode = nil
         patternHeld = false
         eventsHeld = false
+        menuPinned = false
         duplicateHeld = false
         duplicateUsedAsChord = false
         menuUsed = false
@@ -342,11 +345,25 @@ final class PageControls: NSObject {
             }
         }
 
-        // PATTERN and EVENTS: hold for a menu on D1–D8 (and Knobs 1–4 / ◀ ▶ in Arrangement).
+        // PATTERN and EVENTS: SHIFT + the button (or a hold) opens its menu on D1–D8 (and Knobs 1–4 / ◀ ▶ in
+        // Arrangement); with SHIFT it stays open until either button is pressed again.
         // Quick tap creates a clip in Session View or opens the clip editor (EVENTS). In Arrangement View,
         // releasing PATTERN never shifts the loop brace — use PATTERN + ◀ / ▶ for sections.
+        if down, menuPinned, button == .pattern || button == .events || Self.modeButtons[button] != nil {
+            closePinnedMenu()
+            if button == .pattern || button == .events { return true }
+        }
         if button == .pattern || button == .events {
             let isPattern = button == .pattern
+            if down && host.shiftHeld {
+                patternHeld = isPattern
+                eventsHeld = !isPattern
+                menuPinned = true
+                menuUsed = true
+                loopRemainder = Array(repeating: 0.0, count: 4)
+                return true
+            }
+            if !down && menuPinned { return true }
             if down {
                 patternHeld = isPattern
                 eventsHeld = !isPattern
@@ -359,12 +376,7 @@ final class PageControls: NSObject {
                 eventsHeld = false
                 loopRemainder = Array(repeating: 0.0, count: 4)
                 if quickTap {
-                    if isPattern {
-                        dispatch("clip.create")
-                    } else {
-                        if host.shiftHeld { dispatch("clip.quantize", fields: ["amount": 0.5]) }
-                        else { select("Channel", workspace: "Events") }
-                    }
+                    if isPattern { dispatch("clip.create") } else { select("Channel", workspace: "Events") }
                 }
             }
             return true
@@ -481,6 +493,11 @@ final class PageControls: NSObject {
             return true
         }
         if button == .select { selectHeld = down; return false }
+        // SHIFT + ERASE deletes the selected track (pick it with A–H first); Live's Undo brings it back.
+        if button == .erase && down && host.shiftHeld {
+            host.bridge?.command("track.delete_selected", session: host.session, fields: [:])
+            return true
+        }
         if button == .erase { eraseHeld = down; return false }
 
         // Sound editors: sections, sub-pages, Structure, mod assign, snapshots, Save; SHIFT + PLUG-IN: New synth menu.
@@ -826,6 +843,16 @@ final class PageControls: NSObject {
 
     /// PATTERN + D1–D8 picks loop length/position in Arrangement or Session record length/overdub.
     /// EVENTS + D1–D4 picks the quantize grid, D5 triplets, D6 strength, D8 record quantize.
+    private func closePinnedMenu() {
+        menuPinned = false
+        patternHeld = false
+        eventsHeld = false
+        loopRemainder = Array(repeating: 0.0, count: 4)
+        updatePadRouting()
+        host.updateLEDs()
+        host.updateLiveFaces()
+    }
+
     private func chooseMenu(_ index: Int) {
         let action: String?
         var fields = [String: Any]()
@@ -1092,6 +1119,12 @@ final class PageControls: NSObject {
         }
         if page?.mode == "Browser" && pigmentsBrowserActive {
             host.pigments.step(step)
+            return
+        }
+        // Drum: step through the pads; the knobs follow the selected pad.
+        if page?.mode == "Drum" && pendingMode == nil {
+            host.drumCommand("drum.step", delta: step)
+            showKnobOverlay()
             return
         }
         send(swingHeld && page?.mode == "Step" ? "swing" : "axis", ["axis": "horizontal", "delta": step])

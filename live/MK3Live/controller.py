@@ -35,6 +35,7 @@ FAILURE_MESSAGES = {
     "perform.set": "No device parameter for the strip",
     "track.arm": "This track can't be armed",
     "track.delete": "No track on that group button",
+    "track.delete_selected": "Select an audio or MIDI track to delete",
     "track.duplicate": "No track on that group button",
     "track.new_audio": "Live can't create an audio track here",
     "transport.retry_take": "Not recording",
@@ -170,7 +171,10 @@ class Transport:
         pos = self.track_offset + index
         if not (0 <= pos < len(visible)):
             return False
-        target = visible[pos]
+        return self._delete_track(song, visible[pos])
+
+    def _delete_track(self, song, target):
+        """Delete one audio or MIDI track (not a return or the master), as one undo step."""
         tracks = list(getattr(song, "tracks", ()) or ())
         if target not in tracks or not callable(getattr(song, "delete_track", None)):
             return False
@@ -674,10 +678,9 @@ class Transport:
         if action == "transport.perform":
             if self.pages.mode != "Session":
                 return False
+            # Like Live's own button: PLAY starts the take.
             song.record_mode = not song.record_mode
-            if song.record_mode and not song.is_playing:
-                song.start_playing()
-            self.message = "Arrangement recording" if song.record_mode else "Arrangement recording off"
+            self.message = "Arrangement recording on" if song.record_mode else "Arrangement recording off"
             return True
         if action == "transport.record":
             return self._record(song)
@@ -977,6 +980,8 @@ class Transport:
         if action == "track.delete":
             index = cmd.get("index")
             return type(index) is int and self._delete_track_index(song, index)
+        if action == "track.delete_selected":
+            return self._delete_track(song, getattr(song.view, "selected_track", None))
         if action == "track.duplicate":
             index = cmd.get("index")
             return type(index) is int and self._duplicate_track_index(song, index)

@@ -456,6 +456,22 @@ final class QuickFixTests: XCTestCase {
               case .patternHUD(_, 1, _) = host.liveFaces[1] else {
             return XCTFail("Keys + Hold PATTERN should show PatternHUD on both panels")
         }
+        _ = host.controls.button(.pattern, down: false)
+
+        // SHIFT + PATTERN keeps the menu open after both buttons are released; PATTERN again closes it
+        // without making a clip.
+        var commands: [String] = []
+        host.controls.onCommand = { action, _ in commands.append(action) }
+        host.shiftHeld = true
+        _ = host.controls.button(.pattern, down: true)
+        host.shiftHeld = false
+        _ = host.controls.button(.pattern, down: false)
+        XCTAssertTrue(host.controls.patternHeld && host.controls.menuPinned)
+        guard case .patternHUD = host.liveFaces[1] else { return XCTFail("SHIFT + PATTERN should pin the menu") }
+        _ = host.controls.button(.pattern, down: true)
+        _ = host.controls.button(.pattern, down: false)
+        XCTAssertFalse(host.controls.patternHeld || host.controls.menuPinned)
+        XCTAssertFalse(commands.contains("clip.create"))
     }
 
     func testLatchedNoteRepeatDoesNotHijackBrowserDisplayButtonsOrLEDs() throws {

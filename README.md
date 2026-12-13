@@ -40,7 +40,7 @@ Switch pages with the buttons on the MK3 or the page bar at the top of the windo
 
 | Page | MK3 button | What it does |
 | --- | --- | --- |
-| Drum | PAD MODE | Pads play the Drum Rack. Arrows change the Rack bank. Buttons 1–4 undo, redo, capture MIDI and quantize. Button 5 switches the knobs between the whole kit and the last pad you hit. Button 6 switches between the MIDI clip and pad details. Button 8 shows **Make playable** when the selected track isn't the one the pads play. |
+| Drum | PAD MODE | Pads play the Drum Rack. Arrows change the Rack bank. Buttons 1–4 undo, redo, capture MIDI and quantize. Button 5 switches the knobs between the whole kit and the last pad you hit. Turn the encoder to pick a pad without hitting it. Button 6 switches between the MIDI clip and pad details. Button 8 shows **Make playable** when the selected track isn't the one the pads play. |
 | Mixer | MIXER | Buttons 1–4 show Volume, Pan, Sends (press again for the next send) and Returns. Button 7 creates a new audio track; Button 8 creates a new playable MIDI track. Knobs adjust. Arrows move 8 tracks. |
 | Device | PLUG-IN | Knobs edit the selected device. Hold SHIFT for fine moves. The 4-way knob picks a device and a bank, push it to enter a Rack. PLUG-IN again turns the device on or off. ERASE + PLUG-IN deletes it. |
 | Channel | CHANNEL | Knobs edit the selected track's volume, pan, sends and cue. Arrows pick the track. SHIFT + CHANNEL creates a new playable MIDI track from any page. |
@@ -100,9 +100,9 @@ Any parameter the layout doesn't place is on the **More** pages, so every knob o
 
 REC works the same on every page except Session. It records on the track the pads play, in the scene selected in Live. On an empty slot, REC records a 2-bar loop, then keeps looping and overdubs so you can layer more. Press REC again to stop overdubbing. While recording, the right display shows the bar, for example "REC · bar 2 / 2". SHIFT + REC captures MIDI you just played. If no MIDI track receives the MK3, REC records on the selected track.
 
-Hold **PATTERN** and press button 1–4 to pick a 1, 2, 4 or 8-bar loop, button 5 to record until you press REC, or button 8 to turn overdub after a take on or off. Tap PATTERN for a new empty clip of that length. DUPLICATE doubles the clip.
+Press **SHIFT + PATTERN** to open the record-length menu (PATTERN again closes it; holding PATTERN works too). Press button 1–4 to pick a 1, 2, 4 or 8-bar loop, button 5 to record until you press REC, or button 8 to turn overdub after a take on or off. Tap PATTERN for a new empty clip of that length. DUPLICATE doubles the clip.
 
-Tap **EVENTS** to edit a clip. SHIFT + EVENTS quantizes at 50%. Hold EVENTS and press button 1–4 to pick the grid, 5 for triplets, 6 for strength, and 8 to quantize notes while recording.
+Tap **EVENTS** to edit a clip. **SHIFT + EVENTS** opens the grid menu (EVENTS again closes it; holding EVENTS works too): press button 1–4 to pick the grid, 5 for triplets, 6 for strength, and 8 to quantize notes while recording.
 
 Hold **SHIFT** and use the printed pad numbers on any page.
 
@@ -123,8 +123,9 @@ While Live shows Arrangement View, the same buttons build loops on the timeline.
 
 | Button | Arrangement View |
 | --- | --- |
-| REC | Sets the loop brace to the chosen length at the playhead, turns on MIDI Arrangement Overdub when Layer is active, and records (with a 1-bar pre-roll when Punch is on). Press again to stop recording and keep playing. Hold **ERASE + REC** while recording to scrap the take and retry immediately. |
-| Hold PATTERN | Keeps the timeline visible on the left and opens the Loop & Playhead HUD on the right. D1–D4: 1, 2, 4 or 8 bars · D5: jump loop & playhead to bar 1 · D6: Punch in/out on/off · D7: Layer / Replace · D8: move loop to playhead · **Knobs 1–4:** slide Position, move Start edge, move End edge, scrub Playhead (hold SHIFT for beats) · **◀ ▶:** shift previous/next section · **4D encoder:** slide brace · **4D push:** fit loop to clip. |
+| REC | Turns Live's Arrangement Record on or off, like Live's own button. It never moves the playhead or starts playback: while playing it records from the playhead, and while stopped **PLAY** starts the take (with Live's count-in, if set). MIDI Arrangement Overdub follows Layer / Replace. Hold **ERASE + REC** while recording to scrap the take and retry immediately. |
+| SHIFT + ERASE | Deletes the selected track (pick it with GROUP A–H first). Live's Undo brings it back. Hold **ERASE + GROUP A–H** does the same for that group button's track. |
+| SHIFT + PATTERN (or hold) | Keeps the timeline visible on the left and opens the Loop & Playhead HUD on the right. D1–D4: 1, 2, 4 or 8 bars · D5: jump loop & playhead to bar 1 · D6: Punch in/out on/off · D7: Layer / Replace · D8: move loop to playhead · **Knobs 1–4:** slide Position, move Start edge, move End edge, scrub Playhead (hold SHIFT for beats) · **◀ ▶:** shift previous/next section · **4D encoder:** slide brace · **4D push:** fit loop to clip. |
 | Tap PATTERN | Creates an empty MIDI clip spanning the loop brace (or chosen bar length at the playhead). |
 | STOP | Stops playback. Press STOP again while stopped to rewind to the loop start (or bar 1). |
 | RESTART | Plays from the loop start. |
@@ -184,12 +185,12 @@ Touch a Device, Mixer or Channel knob, then press **SHIFT + AUTO**. Check the pa
 
 **SAMPLING** outside the sound editors opens the recording controls. D1 creates an audio track. D2 selects Resampling, D3 external input. Both set monitoring Off. D4 arms the track. Disarm other tracks first. D5 records in Arrangement or fires the highlighted empty Session slot. Use STOP to finish. Select the recording and press D6 to convert it to Simpler. D7 opens Slices.
 
-In **Slices**, D1 selects Slice mode. K1–3 adjust sample boundaries and cursor. K5–6 edit sensitivity and style. D2 inserts at the cursor and D3 removes the nearest removable marker. D4 crops, D5 reverses and D6 converts a sliced Simpler into a Drum Rack. D7 opens pad controls. Play the armed instrument from PAD MODE.
+In **Slices**, D1 selects Slice mode. K1–3 adjust sample boundaries and cursor (the encoder moves the cursor too). K5–6 edit sensitivity and style. D2 inserts at the cursor and D3 removes the nearest removable marker. D4 crops, D5 reverses and D6 converts a sliced Simpler into a Drum Rack. D7 opens pad controls. Play the armed instrument from PAD MODE.
 
 Press **CHANNEL twice** for Routing. K1–4 cycle available input/output types and channels, K5 monitoring, K6 a name preset applied with D3, K7 track color and K8 volume. D1 folds an existing group and D2 selects its parent. D7 opens Chain, D8 opens Pads.
 
-- **Chain** · D1/D2 select devices, D3 bypasses, D4/D5 move within the track, K1 chooses a native effect to insert with D6. PLUG-IN opens device banks. EQ Eight, Auto Filter, Compressor, Delay, Echo, Reverb and Roar offer shortcut banks when Live exposes at least four matching parameters. The graphs show normalized parameter levels. The original banks remain available.
-- **Pads** · D1/D2 mute and solo the selected drum pad. D3 enters the sample browser for a loaded pad. Check the destination before loading. D4 opens Slices. D5/D6 navigate pads. K1 changes choke group on supported chains, remaining knobs control its mixer.
+- **Chain** · D1/D2 select devices, D3 bypasses, D4/D5 move within the track, K1 or the encoder chooses a native effect to insert with D6. PLUG-IN opens device banks. EQ Eight, Auto Filter, Compressor, Delay, Echo, Reverb and Roar offer shortcut banks when Live exposes at least four matching parameters. The graphs show normalized parameter levels. The original banks remain available.
+- **Pads** · D1/D2 mute and solo the selected drum pad. D3 enters the sample browser for a loaded pad. Check the destination before loading. D4 opens Slices. D5/D6 or the encoder navigate pads. K1 changes choke group on supported chains, remaining knobs control its mixer.
 
 ## Note Repeat
 

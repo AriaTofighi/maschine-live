@@ -101,10 +101,11 @@ class SongPadTests(unittest.TestCase):
 
         transport = Transport()
         self.assertTrue(transport.apply(dict(action="page.mode", mode="Session"), self.song))
+        playing = self.song.is_playing
         for expected in (True, False):
             self.assertTrue(transport.apply(dict(action="transport.perform"), self.song))
             self.assertEqual(self.song.record_mode, expected)
-            self.assertTrue(self.song.is_playing)
+            self.assertEqual(self.song.is_playing, playing, "SHIFT + REC arms Arrangement Record; PLAY starts it")
 
     def test_pattern_length_and_layering(self):
         self.open("Patterns")

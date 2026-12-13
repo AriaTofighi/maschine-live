@@ -78,18 +78,16 @@ def _start_time_for_take(song):
 
 
 def record(song, bars, overdub):
-    """REC in Arrangement: record with the existing loop brace (or linearly if loop is off), layering if overdub is on."""
+    """REC in Arrangement: Live's Arrangement Record button, nothing more. It never moves the playhead or starts
+    playback: while playing it records from here on, and while stopped PLAY starts the take (with Live's count-in)."""
     _ = bars
-    if song.record_mode and song.is_playing:
-        song.record_mode = False
-        return True, "Recording off · still playing"
     if hasattr(song, "arrangement_overdub"):
         song.arrangement_overdub = bool(overdub)
+    song.record_mode = not song.record_mode
+    if not song.record_mode:
+        return True, "Recording off"
     if not song.is_playing:
-        song.current_song_time = _start_time_for_take(song)
-    song.record_mode = True
-    if not song.is_playing:
-        song.start_playing()
+        return True, "Ready to record"
     where = span(song) if song.loop else "bar %d" % bar_of(song, song.current_song_time)
     punch = " · punch" if song.loop and getattr(song, "punch_in", False) else ""
     return True, "Recording %s%s%s" % (where, " · layering" if overdub and song.loop else "", punch)

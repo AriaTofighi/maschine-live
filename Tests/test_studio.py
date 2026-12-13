@@ -55,6 +55,18 @@ class StudioTests(unittest.TestCase):
                 pages.apply(dict(action="page.soft", generation=data["generation"] - 1, index=1), self.song)
             )
 
+    def test_encoder_picks_the_effect_on_chain_and_does_nothing_on_lock(self):
+        pages = Pages()
+        self.assertTrue(pages.apply(dict(action="page.mode", mode="Channel", workspace="Chain"), self.song))
+        gen = pages.snapshot(self.song)["generation"]
+        before = pages.studio.fx
+        self.assertTrue(pages.apply(dict(action="page.axis", axis="horizontal", delta=1, generation=gen), self.song))
+        self.assertEqual(pages.studio.fx, before + 1)
+        self.assertFalse(pages.apply(dict(action="page.axis", axis="vertical", delta=1, generation=gen), self.song))
+        self.assertTrue(pages.apply(dict(action="page.mode", mode="Channel", workspace="Lock"), self.song))
+        gen = pages.snapshot(self.song)["generation"]
+        self.assertFalse(pages.apply(dict(action="page.axis", axis="horizontal", delta=1, generation=gen), self.song))
+
     def test_velocity_ramp(self):
         notes = [Obj(velocity=65, start_time=x) for x in range(3)]
         clip = Obj(looping=True, loop_start=0, loop_end=4, apply_note_modifications=lambda v: None)

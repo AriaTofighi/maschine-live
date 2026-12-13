@@ -1,4 +1,4 @@
-"""ERASE + GROUP A–H deletes that track; the Arrangement shows 4, 6 or 8 track rows."""
+"""ERASE + GROUP A–H or SHIFT + ERASE deletes a track; the Arrangement shows 4, 6 or 8 track rows."""
 import unittest
 from types import SimpleNamespace as Obj
 import virtual_live  # noqa: F401  (puts live/ on the path)
@@ -44,6 +44,19 @@ class TrackDeleteTests(unittest.TestCase):
         self.assertFalse(self.control._delete_track_index(song, 4))
         self.assertTrue(self.control._delete_track_index(song, 1))
         self.assertNotIn("T9", [t.name for t in song.tracks])
+
+    def test_shift_erase_deletes_the_selected_track(self):
+        song = FakeSong(["1 Drums", "2 Bass", "3 Keys"])
+        song.view.selected_track = song.tracks[1]
+        self.assertTrue(self.control.apply(dict(action="track.delete_selected"), song))
+        self.assertEqual([t.name for t in song.tracks], ["1 Drums", "3 Keys"])
+        self.assertEqual(song.events, ["begin", ("delete", 1), "end"])
+
+    def test_shift_erase_leaves_returns_and_master_alone(self):
+        song = FakeSong(["1 Drums", "2 Bass"])
+        song.view.selected_track = Obj(name="A Reverb")
+        self.assertFalse(self.control.apply(dict(action="track.delete_selected"), song))
+        self.assertEqual(len(song.tracks), 2)
 
     def test_keeps_the_last_track(self):
         song = FakeSong(["Only"])

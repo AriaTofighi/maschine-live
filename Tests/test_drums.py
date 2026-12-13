@@ -58,6 +58,18 @@ class DrumTests(unittest.TestCase):
         self.assertEqual(len(layout["pads"]), 16)
         self.assertFalse(self.track.arm)
 
+    def test_encoder_steps_the_selected_pad_within_the_shown_16(self):
+        gen = self.control.snapshot(self.song)["generation"]
+        step = lambda d: self.control.apply(dict(generation=gen, action="drum.step", delta=d), self.song)
+        self.assertTrue(step(1))
+        self.assertEqual(self.rack.view.selected_drum_pad.note, 52)
+        self.assertTrue(step(3))
+        self.assertEqual(self.rack.view.selected_drum_pad.note, 55)
+        self.assertTrue(step(-40))
+        self.assertEqual(self.rack.view.selected_drum_pad.note, 52)
+        self.assertTrue(step(40))
+        self.assertEqual(self.rack.view.selected_drum_pad.note, 67)
+
     def test_routing_and_banks(self):
         self.song.tracks.append(Obj(**vars(self.track)))
         self.assertFalse(self.control.snapshot(self.song)["pads"])

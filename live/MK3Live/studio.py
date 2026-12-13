@@ -394,7 +394,7 @@ class Studio:
                 ):
                     raise EditUnavailable("Disarm other tracks before sampling")
                 if pages.arranger:
-                    _, pages.notice = arrangement.record(song, 0, False)
+                    _, pages.notice = arrangement.record(song, overdub=False)
                 else:
                     slot = song.view.highlighted_clip_slot
                     if slot not in t.clip_slots or (slot.has_clip and not slot.clip.is_recording):

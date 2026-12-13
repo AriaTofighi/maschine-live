@@ -34,7 +34,6 @@ final class NoteRepeater {
     private var output: (([UInt8]) -> Void)?
 
     var isEnabled: Bool { lock.withLock { active || latched } }
-    var isLatched: Bool { lock.withLock { latched } }
     var isArp: Bool { lock.withLock { arpMode } }
 
     var status: NoteRepeatStatus? {

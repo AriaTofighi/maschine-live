@@ -72,9 +72,25 @@ final class Host: NSObject, NSApplicationDelegate {
     let versionFooter = Text.label("", size: 11, color: Theme.tertiaryText)
     lazy var captureButton = Controls.push("Start Capture", target: self, action: #selector(toggleCapture))
     var benchWindow: NSWindow?
-    private(set) var velocityMode = VelocityMode.defaultMode
-    private var lastDynamicVelocity = VelocityMode.defaultMode
-    private(set) var padResponse = PadResponse.default
+    var padPreferences = PadPreferences()
+    var padDefaults: UserDefaults?
+    var padSettings: PadSettings?
+    var velocityMode: VelocityMode { padPreferences.mode }
+    var padResponse: PadResponse { padPreferences.response }
+    private enum ModifierPress { case idle, pending, used }
+    private var fixedPress = ModifierPress.idle
+    private var settingsPress = ModifierPress.idle
+    private var settingsTouches = Set<Int>()
+    private var settingsTurns = [StepAccumulator(), StepAccumulator()]
+    var captureVelocity: Int { levelNote == nil ? velocityMode.rawValue : 5 }
+    private(set) var levelNote: UInt8? {
+        didSet {
+            guard oldValue != levelNote else { return }
+            performance.setLevelNote(levelNote)
+            inputTrace.record(.velocityMode, 0, captureVelocity, captureOnly: true)
+        }
+    }
+    func exitLevels() { levelNote = nil }
     private var peakingPads = Set<Int>()
     let trackMove = TrackMove()
     lazy var controls = PageControls(host: self)
@@ -287,6 +303,10 @@ final class Host: NSObject, NSApplicationDelegate {
         noteRepeater.resetSession()
         controls.reset()
         gesture = nil
+        levelNote = nil
+        fixedPress = .idle
+        settingsPress = .idle
+        settingsTouches.removeAll()
         live = LiveSessionState()
         volumeValue.stringValue = volume
         session = id
@@ -327,6 +347,7 @@ final class Host: NSObject, NSApplicationDelegate {
             route.stringValue = "MK3 Performance · Channel 1"
             route.toolTip = "MIDI unique ID \(midi!.uniqueID)"
         } catch { route.stringValue = error.localizedDescription }
+        restorePadSettings(.standard)
         connectBridge()
         configureVerification()
         buildInterface()
@@ -615,6 +636,25 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func turnKnob(_ i: Int, delta: Int, span: Int) {
+        if settingsPress != .idle || settingsTouches.contains(i) {
+            guard settingsPress != .idle else { return }
+            if delta != 0 { settingsPress = .used }
+            guard settingsTurns.indices.contains(i) else { return }
+            let step = settingsTurns[i].turn(delta, span: span, threshold: i == 0 ? 1 : 8)
+            guard step != 0 else { return }
+            var response = padResponse
+            if i == 0 {
+                let value = min(100, max(0, response.sensitivity.rawValue + step))
+                response.sensitivity = PadSensitivity.allCases[value]
+                showToast("Touch sensitivity · \(value)")
+            } else {
+                let curves = VelocityCurve.allCases
+                response.curve = curves[min(curves.count - 1, max(0, response.curve.rawValue + step))]
+                showToast("Velocity scaling · \(response.curve.title)")
+            }
+            setPadResponse(response)
+            return
+        }
         if self.controls.turn(i, delta: delta, span: span) { return }
         if i == 0, self.session != nil, self.generation > 0 {
             let steps = live.residual.turn(delta, span: span)
@@ -624,26 +664,65 @@ final class Host: NSObject, NSApplicationDelegate {
         }
     }
 
+    func handleFixedVelocityTurn(_ step: Int) -> Bool {
+        guard fixedPress != .idle else { return false }
+        if step != 0 {
+            fixedPress = .used
+            adjustFixedVelocity(step)
+        }
+        return true
+    }
+
     func handleButton(_ button: MK3Button, down: Bool) {
-        if down && button == .fixedVel {
-            let mode: VelocityMode = velocityMode == .fixed ? lastDynamicVelocity : .fixed
-            self.velocityChoice.selectItem(at: mode.rawValue)
-            self.changeVelocity()
+        if button == .settings {
+            if down {
+                guard settingsPress == .idle else { return }
+                settingsTurns = [StepAccumulator(), StepAccumulator()]
+                settingsPress = shiftHeld ? .used : .pending
+                if shiftHeld {
+                    noteShiftUse()
+                    showPadSettings()
+                }
+            } else {
+                let recall = settingsPress == .pending
+                settingsPress = .idle
+                if recall, let window {
+                    NSApp.activate(ignoringOtherApps: true)
+                    if window.isMiniaturized { window.deminiaturize(nil) }
+                    window.makeKeyAndOrderFront(nil)
+                }
+            }
+            return
+        }
+        // Consume both edges of a settings touch, even if SETTINGS is released first.
+        if let i = button.knobTouchIndex {
+            if down && settingsPress != .idle { settingsTouches.insert(i); return }
+            if !down && settingsTouches.remove(i) != nil { return }
+        }
+        if button == .fixedVel {
+            if down {
+                guard fixedPress == .idle else { return }
+                if shiftHeld {
+                    noteShiftUse()
+                    toggleLevels()
+                } else {
+                    fixedPress = .pending
+                }
+                return
+            }
+            defer { fixedPress = .idle }
+            if fixedPress == .pending {
+                let mode: VelocityMode = levelNote != nil || velocityMode != .fixed ? .fixed : padPreferences.dynamic
+                selectVelocity(mode)
+                showToast(mode == .fixed ? "Fixed velocity · \(padResponse.fixedVelocity)" : mode.title)
+            }
+            return
         }
         guard !controls.button(button, down: down) else { return }
         handleGlobalButton(button, down: down)
     }
 
     private func handleGlobalButton(_ button: MK3Button, down: Bool) {
-        if button == .settings {
-            // Recall the faceplate even when Live has opened a floating plug-in editor.
-            if down {
-                NSApp.activate(ignoringOtherApps: true)
-                if let window, window.isMiniaturized { window.deminiaturize(nil) }
-                window?.makeKeyAndOrderFront(nil)
-            }
-            return
-        }
         if button == .shift { self.shiftHeld = down; self.updateLEDs() }
         if down && button == .arrowLeft { self.bankDown() }
         if down && button == .arrowRight { self.bankUp() }
@@ -717,6 +796,7 @@ final class Host: NSObject, NSApplicationDelegate {
         }
         live.timing = state.timing ?? ""
         showVersions(script: state.scriptVersion ?? "0.1")
+        if name != live.selectedTrack { levelNote = nil }
         live.selectedTrack = name
         live.selectedColor = state.selectedColor ?? live.selectedColor
         live.tempo = bpm
@@ -834,6 +914,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func recordHardwarePadFocus(_ pad: Int, nowNS: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        guard levelNote == nil else { return }
         live.lastPad = pad
         focusDrumPad(pad)
         pruneHardwareEchoes(nowNS: nowNS)
@@ -868,6 +949,7 @@ final class Host: NSObject, NSApplicationDelegate {
             notes = live.nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note)
         }
         let rebind = notes != activeBank.notes || chords != activeBank.chords || live.nextLayout?.target != layout?.target
+        if levelNote != nil && (rebind || !canUseLevels) { levelNote = nil }
         guard performance.bind(notes, chords: chords, deferWhileHeld: rebind) else { return }
         if rebind {
             live.lastPad = nil
@@ -891,6 +973,9 @@ final class Host: NSObject, NSApplicationDelegate {
                     live.lastPad = nil
                 }
             }
+        }
+        if levelNote != nil, live.lastPad == nil, let selected = live.nextLayout?.pads.first(where: \.selected) {
+            levelNote = selected.note
         }
         layout = live.nextLayout
     }
@@ -949,7 +1034,9 @@ final class Host: NSObject, NSApplicationDelegate {
             let soft = mode == .drum ? drumLabels
                 : activeEditor.map { $0.buttonLabels() } ?? controls.page?.softLabels ?? []
             let labels: [String]
-            if let pads = controls.page?.pads, pads.count == 16 {
+            if levelNote != nil {
+                labels = (0..<16).map { String(PadBank.level($0)) }
+            } else if let pads = controls.page?.pads, pads.count == 16 {
                 labels = pads
             } else if ["Keys", "Chords"].contains(activePadMode), let dec = live.decoupledPadLabels, dec.count == 16 {
                 labels = dec
@@ -1011,6 +1098,11 @@ final class Host: NSObject, NSApplicationDelegate {
                 faces[0] = .patternHUD(hud, panel: 0, status: status)
             }
             faces[1] = .patternHUD(hud, panel: 1, status: status)
+            return faces
+        }
+        if let note = levelNote, mode == .drum {
+            let pad = layout?.pads.first { $0.note == note }
+            faces[1] = .velocities(note: note, name: pad?.name ?? "", held: bank.held.union(controls.controlPads), status: status)
             return faces
         }
         let showClip = mode == .drum ? showClipOnDrum && status.drumClipAvailable :
@@ -1158,40 +1250,22 @@ final class Host: NSObject, NSApplicationDelegate {
         return settings.playheadBarBeat
     }
 
-    @objc func changeVelocity() {
-        velocityMode = VelocityMode(rawValue: velocityChoice.indexOfSelectedItem) ?? .defaultMode
-        if velocityMode != .fixed { lastDynamicVelocity = velocityMode }
-        inputTrace.record(.velocityMode, 0, velocityMode.rawValue, captureOnly: true)
-        performance.setVelocity(velocityMode)
+    var canUseLevels: Bool {
+        activePadMode == "Drum" && (controls.page?.pageMode ?? .drum) == .drum && !controls.waitingForMode
+    }
+
+    @objc func toggleLevels() {
+        if levelNote != nil {
+            levelNote = nil
+        } else {
+            guard canUseLevels else { showToast("Use PAD MODE for 16 Velocities"); return }
+            let notes = bank.notes
+            let pitch = live.lastPad.map { notes[$0] } ?? layout?.pads.first(where: \.selected)?.note ?? notes[12]
+            guard pitch < 128 else { showToast("Select a playable drum"); return }
+            levelNote = pitch
+        }
+        updateLiveFaces()
         updateLEDs()
-    }
-
-    @objc func chooseVelocityMode(_ item: NSMenuItem) {
-        guard let mode = VelocityMode(rawValue: item.tag) else { return }
-        velocityChoice.selectItem(at: mode.rawValue)
-        changeVelocity()
-    }
-
-    @objc func chooseVelocityCurve(_ item: NSMenuItem) {
-        guard let curve = VelocityCurve(rawValue: item.tag) else { return }
-        padResponse.curve = curve
-        performance.setResponse(padResponse)
-    }
-
-    @objc func choosePadSensitivity(_ item: NSMenuItem) {
-        guard let level = PadSensitivity(rawValue: item.tag) else { return }
-        padResponse.sensitivity = level
-        performance.setResponse(padResponse)
-    }
-
-    @objc func toggleAftertouch() {
-        padResponse.aftertouch.toggle()
-        performance.setResponse(padResponse)
-    }
-
-    func setPadResponse(_ next: PadResponse) {
-        padResponse = next
-        performance.setResponse(next)
     }
 
     func samplePad(_ pad: Int, pressure: Int, flags: Int = 0, hardware: Bool = false) {
@@ -1330,15 +1404,6 @@ final class Host: NSObject, NSApplicationDelegate {
         MK3Paths.userLibrary
     }
 
-    var pigmentsTemplateURL: URL? {
-        if let bundled = Bundle.main.url(forResource: "MK3PigmentsTemplate", withExtension: "adg") {
-            return bundled
-        }
-        let dev = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("dist/MK3 Studio Bench Project/MK3 Pigments.adg")
-        return FileManager.default.fileExists(atPath: dev.path) ? dev : nil
-    }
-
     /// The page name the button guide uses: "Pigments" while the editor replaces the Device page.
     var guidePage: String {
         let mode = controls.page?.pageMode ?? .drum
@@ -1446,6 +1511,10 @@ final class Host: NSObject, NSApplicationDelegate {
         controls.resetPads()
         shiftHeld = false
         peakingPads.removeAll()
+        fixedPress = .idle
+        settingsPress = .idle
+        settingsTouches.removeAll()
+        levelNote = nil
         performance.release()
         applyLayout()
         updateDesktopControls()
@@ -1521,6 +1590,10 @@ final class Host: NSObject, NSApplicationDelegate {
                 lights.setPad(i, color: pressed ? .white : shortcut.color, brightness: pressed ? .flash : .bright)
             } else if controls.playhead == i || held.contains(i) {
                 lights.setPad(i, color: .white, brightness: .flash)
+            } else if levelNote != nil {
+                let row = PadBank.printedIndex(i) / 4
+                let shades: [MK3ColorGroup] = [.blue, .cyan, .warmYellow, .red]
+                lights.setPad(i, color: shades[row], brightness: .bright)
             } else if let palette = controls.page?.lights, palette.count == 16 {
                 lights.setPad(i, color: colors[palette[i]] ?? .off, brightness: palette[i] == "off" ? .dim : palette[i] == "empty" ? .dimFlash : .bright)
             } else if let layout, layout.hasRack {
@@ -1538,7 +1611,7 @@ final class Host: NSObject, NSApplicationDelegate {
             let isPad = page.rawValue == activePadMode && page.controlsPads
             lights.setWhiteButton(button, brightness: isScreen ? 63 : isPad ? 38 : 12)
         }
-        lights.setWhiteButton(.fixedVel, brightness: velocityMode == .fixed ? 63 : 12)
+        lights.setWhiteButton(.fixedVel, brightness: levelNote != nil || velocityMode == .fixed ? 63 : 12)
         lights.setWhiteButton(.shift, brightness: shiftHeld ? 63 : 12)
         lights.setWhiteButton(.select, brightness: controls.selectHeld ? 63 : (mode == .step ? 16 : 10))
         lights.setWhiteButton(.erase, brightness: controls.eraseHeld ? 63 : ([.step, .session, .drum].contains(mode) ? 16 : 10))
@@ -1917,7 +1990,7 @@ final class Host: NSObject, NSApplicationDelegate {
 
     @objc func toggleCapture() {
         if device.stopGuide() { return }
-        captureButton.title = inputTrace.toggle(velocity: velocityMode.rawValue) ? "Stop Capture" : "Start Capture"
+        captureButton.title = inputTrace.toggle(velocity: captureVelocity) ? "Stop Capture" : "Start Capture"
         device.updateCaptureGuidance()
     }
 

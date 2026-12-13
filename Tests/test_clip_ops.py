@@ -346,8 +346,8 @@ class ClipShortcutTests(unittest.TestCase):
                 self.assertEqual(self.song.root_note, 1)
                 self.assertEqual(self.command("clip.transpose", semitones=1), "Root D")
                 self.assertEqual(self.song.root_note, 2)
-                self.assertEqual(self.command("clip.transpose", semitones=12), "Octave 4")
-                self.assertEqual(self.command("clip.transpose", semitones=-12), "Octave 3")
+                self.assertEqual(self.command("clip.transpose", semitones=12), "Octave 4" if mode == "Keys" else "Octave 2")
+                self.assertEqual(self.command("clip.transpose", semitones=-12), "Octave 3" if mode == "Keys" else "Octave 1")
 
     def test_failed_note_edit_still_closes_undo_step(self):
         self.clip.note(60, 2.)

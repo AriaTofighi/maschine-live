@@ -406,7 +406,7 @@ class Transport:
         audio tracks.
         """
         if self._arranger():
-            ok, result.message = arrangement.record(song, self.looper.bars, self.looper.overdub)
+            ok, result.message = arrangement.record(song, self.looper.overdub)
             self.next_take = time.monotonic()
             return ok
         target, slot = self._performance_slot(song)
@@ -776,7 +776,7 @@ class Transport:
             scene_index = cmd.get("sceneIndex")
             if scene_index is not None and type(scene_index) is not int:
                 return False
-            ok, result.message = arrangement.stamp_scene(song, scene_index=scene_index, bars=self.looper.bars)
+            ok, result.message = arrangement.stamp_scene(song, scene_index=scene_index)
             if ok:
                 self.pages.arrange.reveal_range(song, song.loop_start, song.loop_length)
             return ok

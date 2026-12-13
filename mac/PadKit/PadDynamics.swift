@@ -1,26 +1,17 @@
 import Foundation
 
 public enum VelocityCurve: Int, CaseIterable {
-    case soft, linear, hard
+    case soft3, soft, soft1, linear, hard1, hard, hard3
 
     public static let defaultCurve = VelocityCurve.linear
 
     public var title: String {
-        switch self {
-        case .soft: return "Soft"
-        case .linear: return "Linear"
-        case .hard: return "Hard"
-        }
+        ["Soft 3", "Soft 2", "Soft 1", "Linear", "Hard 1", "Hard 2", "Hard 3"][rawValue]
     }
 
-    /// Power exponent applied to normalized [0, 1] pad force.
-    /// Soft (< 1) lifts light/medium strikes; Hard (> 1) reserves high velocities for firm strikes.
+    /// Local approximations. Soft 2 and Hard 2 preserve the original curves.
     public var exponent: Double {
-        switch self {
-        case .soft: return 0.60
-        case .linear: return 1.0
-        case .hard: return 1.65
-        }
+        [0.45, 0.60, 0.80, 1.0, 1.25, 1.65, 2.20][rawValue]
     }
 
     public func map(_ normalized: Double) -> Double {
@@ -36,49 +27,31 @@ public enum VelocityCurve: Int, CaseIterable {
     }
 }
 
-public enum PadSensitivity: Int, CaseIterable {
-    case high, medium, standard, low
+/// Continuous control through the four existing pressure profiles.
+public struct PadSensitivity: RawRepresentable, Equatable, CaseIterable {
+    public let rawValue: Int
 
-    public static let defaultSensitivity = PadSensitivity.medium
-
-    public var title: String {
-        switch self {
-        case .high: return "High"
-        case .medium: return "Medium"
-        case .standard: return "Standard"
-        case .low: return "Low"
-        }
+    public init?(rawValue: Int) {
+        guard (0...100).contains(rawValue) else { return nil }
+        self.rawValue = rawValue
     }
 
-    /// 12-bit pressure threshold to trigger note-on (0–4095).
-    public var press: Int {
-        switch self {
-        case .high: return 64
-        case .medium: return 120
-        case .standard: return 256
-        case .low: return 320
-        }
+    public static let low = Self(rawValue: 0)!
+    public static let standard = Self(rawValue: 25)!
+    public static let medium = Self(rawValue: 50)!
+    public static let high = Self(rawValue: 100)!
+    public static let defaultSensitivity = medium
+    public static let allCases = (0...100).compactMap(Self.init(rawValue:))
+
+    private func interpolate(_ low: Int, _ standard: Int, _ medium: Int, _ high: Int) -> Int {
+        let (a, b, offset, span) = rawValue < 25 ? (low, standard, rawValue, 25)
+            : rawValue < 50 ? (standard, medium, rawValue - 25, 25) : (medium, high, rawValue - 50, 50)
+        return a + Int((Double((b - a) * offset) / Double(span)).rounded())
     }
 
-    /// 12-bit pressure threshold to trigger note-off (0–4095, strictly below `press`).
-    public var release: Int {
-        switch self {
-        case .high: return 40
-        case .medium: return 75
-        case .standard: return 180
-        case .low: return 220
-        }
-    }
-
-    /// 12-bit peak pressure that maps to MIDI velocity 127.
-    public var ceiling: Int {
-        switch self {
-        case .high: return 2800
-        case .medium: return 3400
-        case .standard: return 4095
-        case .low: return 4095
-        }
-    }
+    public var press: Int { interpolate(320, 256, 120, 64) }
+    public var release: Int { interpolate(220, 180, 75, 40) }
+    public var ceiling: Int { interpolate(4095, 4095, 3400, 2800) }
 }
 
 /// Optional per-pad threshold and ceiling calibration (16 entries in HID order).
@@ -110,6 +83,7 @@ public struct PadResponse: Equatable {
     public var sensitivity: PadSensitivity
     public var curve: VelocityCurve
     public var aftertouch: Bool
+    public var fixedVelocity: UInt8 = 100
     public var calibration: PadCalibration?
 
     public static let `default` = PadResponse()
@@ -185,7 +159,7 @@ public enum VelocityMode: Int, CaseIterable {
     }
 
     public func velocity(peak: Int, response: PadResponse, pad: Int = 0) -> UInt8 {
-        guard self != .fixed else { return 100 }
+        guard self != .fixed else { return min(127, max(1, response.fixedVelocity)) }
         let threshold = response.pressThreshold(for: pad)
         let ceiling = max(threshold + 1, response.ceiling(for: pad))
         let norm = Double(max(0, peak - threshold)) / Double(ceiling - threshold)

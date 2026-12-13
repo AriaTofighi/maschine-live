@@ -68,6 +68,11 @@ public struct PadBank {
         return 4 * (3 - hid / 4) + hid % 4
     }
 
+    /// Printed pad 1 is the softest, pad 16 is full scale.
+    public static func level(_ pad: Int) -> UInt8 {
+        UInt8(min(127, 8 * (printedIndex(pad) + 1)))
+    }
+
     public static func note(_ pad: Int) -> UInt8 { UInt8(36 + printedIndex(pad)) }
 
     public func isSounding(_ pad: Int) -> Bool { sounding[pad] != nil }
@@ -93,10 +98,10 @@ public struct PadBank {
     }
 
     public mutating func inputAll(_ pad: Int, pressure: Int, shift: Bool, velocity: UInt8 = 100,
-                                  onsetOverride: Bool = false) -> [PadEvent] {
+                                  levelNote: UInt8? = nil) -> [PadEvent] {
         guard notes.indices.contains(pad), (0...4095).contains(pressure) else { return [] }
         let releaseLimit = releaseThreshold(for: pad)
-        if !onsetOverride && pressure <= releaseLimit {
+        if pressure <= releaseLimit {
             consumed.remove(pad)
             lastAftertouch.removeValue(forKey: pad)
             guard let pitches = sounding.removeValue(forKey: pad) else { return [] }
@@ -105,13 +110,15 @@ public struct PadBank {
             }
         }
         let pressLimit = pressThreshold(for: pad)
-        guard (onsetOverride || pressure >= pressLimit), sounding[pad] == nil, !consumed.contains(pad) else { return [] }
+        guard pressure >= pressLimit, sounding[pad] == nil, !consumed.contains(pad) else { return [] }
         if shift, let shortcut = PadShortcut.forHIDPad(pad) {
             consumed.insert(pad)
             return [.shortcut(shortcut)]
         }
         let targetPitches: [UInt8]
-        if let chords, !chords[pad].isEmpty {
+        if let levelNote, levelNote < 128 {
+            targetPitches = [levelNote]
+        } else if let chords, !chords[pad].isEmpty {
             targetPitches = chords[pad].filter { $0 < 128 }
         } else {
             let pitch = notes[pad]
@@ -130,9 +137,8 @@ public struct PadBank {
     }
 
     /// Single-event wrapper preserving compatibility with single-note callers and tests.
-    public mutating func input(_ pad: Int, pressure: Int, shift: Bool, velocity: UInt8 = 100,
-                               onsetOverride: Bool = false) -> PadEvent? {
-        inputAll(pad, pressure: pressure, shift: shift, velocity: velocity, onsetOverride: onsetOverride).first
+    public mutating func input(_ pad: Int, pressure: Int, shift: Bool, velocity: UInt8 = 100) -> PadEvent? {
+        inputAll(pad, pressure: pressure, shift: shift, velocity: velocity).first
     }
 
     /// Emits Polyphonic Key Pressure (`0xA0`) for a sounding pad when its 7-bit pressure changes.

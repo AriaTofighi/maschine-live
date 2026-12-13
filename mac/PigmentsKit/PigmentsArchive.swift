@@ -198,7 +198,6 @@ public struct PigmentsArchive {
 
     public var floatCount: Int { floats.count }
     public var blobCount: Int { blobs.count }
-    public var entryCount: Int { floats.count + blobs.count }
 
     /// Creator version string from the header (for example `7.0.1.6772`), which selects the enum scales.
     public var version: String? { versionToken().map(\.text) }

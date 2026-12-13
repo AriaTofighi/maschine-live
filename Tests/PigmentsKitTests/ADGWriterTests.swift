@@ -131,9 +131,7 @@ final class ADGWriterTests: XCTestCase {
     }
 
     func testRealTemplateIfPresent() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("dist/MK3 Studio Bench Project/MK3 Pigments.adg")
-        try XCTSkipIf(!FileManager.default.fileExists(atPath: url.path), "dist template not present")
+        guard let url = PigmentsExporter.defaultTemplateURL() else { throw XCTSkip("Local template not present") }
         let catalog = try Fixtures.catalog()
         let archive = try Fixtures.data("small-7.0.state")
         let window = WindowCompiler.compile(structure: PigmentsStructure(archive: try PigmentsArchive(data: archive), catalog: catalog), catalog: catalog)

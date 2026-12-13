@@ -136,7 +136,7 @@ def pad_samples(files, modes=None):
                     raise ValueError("Capture timestamps out of order")
                 previous = t
                 if row["kind"] == "velocityMode":
-                    velocity = {0: "fixed", 1: "firstContact", 2: "peak2ms", 3: "peak4ms", 4: "peak8ms"}.get(int(row["value"]), "unknown")
+                    velocity = {0: "fixed", 1: "firstContact", 2: "peak2ms", 3: "peak4ms", 4: "peak8ms", 5: "16velocities"}.get(int(row["value"]), "unknown")
                 if row["kind"] == "pad" and flags in (1, 2, 3):
                     # Pressure release can precede the explicit off flag. Do not
                     # pair a leftover edge with a later strike on the same pad.

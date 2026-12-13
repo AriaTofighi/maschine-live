@@ -48,17 +48,6 @@ def length(song, bars):
     return True, "Loop off · REC records until pressed again"
 
 
-def next_section(song, bars):
-    """Tap PATTERN: move the loop brace to the next section of the song, same length."""
-    if not song.loop:
-        set_brace(song, bars or 2)
-        return True, "Loop " + span(song)
-    song.loop_start = float(song.loop_start) + float(song.loop_length)
-    if not song.is_playing:
-        song.current_song_time = float(song.loop_start)
-    return True, "Next section · " + span(song)
-
-
 def _start_time_for_take(song):
     if song.loop:
         start = float(song.loop_start)
@@ -68,10 +57,9 @@ def _start_time_for_take(song):
     return float(song.current_song_time)
 
 
-def record(song, bars, overdub):
+def record(song, overdub):
     """REC in Arrangement: Live's Arrangement Record button, nothing more. It never moves the playhead or starts
     playback: while playing it records from here on, and while stopped PLAY starts the take (with Live's count-in)."""
-    _ = bars
     if hasattr(song, "arrangement_overdub"):
         song.arrangement_overdub = bool(overdub)
     song.record_mode = not song.record_mode
@@ -546,7 +534,7 @@ def jump_cue(song, delta):
     return True, "%s · bar %d" % (label, bar_of(song, landed))
 
 
-def stamp_scene(song, scene_index=None, bars=2, *, only_track=None, explicit_bars=None):
+def stamp_scene(song, scene_index=None, *, only_track=None, explicit_bars=None):
     """Place the requested row, or fall back to playing clips only for implicit selection."""
     scenes = list(song.scenes)
     selected = getattr(song.view, "selected_scene", None)

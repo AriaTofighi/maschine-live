@@ -34,33 +34,33 @@ class ArrangementTests(unittest.TestCase):
         self.assertEqual((song.loop, song.loop_start, song.loop_length), (True, 32.0, 16.0))
         self.assertEqual(arrangement.length(song, 1), (True, "Loop 1 bar · bar 9"))
 
-    def test_next_section_moves_brace(self):
+    def test_shift_section_forward_moves_brace(self):
         song = Song(loop=True)
         song.loop_start, song.loop_length = 32.0, 8.0
-        self.assertEqual(arrangement.next_section(song, 2), (True, "Next section · bars 11–12"))
+        self.assertEqual(arrangement.shift_section(song, 1), (True, "Next section · bars 11–12"))
         self.assertEqual(song.current_song_time, 40.0)
 
     def test_record_only_toggles_lives_record_button(self):
         # Stopped: REC arms Arrangement Record without moving the playhead or starting playback; PLAY starts the take.
         song = Song(time=5.0, loop=True)
         song.loop_start, song.loop_length = 0.0, 48.0  # a custom 12-bar loop stays as it is
-        ok, message = arrangement.record(song, 8, True)
+        ok, message = arrangement.record(song, overdub=True)
         self.assertTrue(ok and song.record_mode and song.arrangement_overdub)
         self.assertFalse(song.is_playing)
         self.assertEqual((song.loop, song.loop_start, song.loop_length, song.current_song_time), (True, 0.0, 48.0, 5.0))
         self.assertEqual(message, "Ready to record")
-        self.assertEqual(arrangement.record(song, 8, True), (True, "Recording off"))
+        self.assertEqual(arrangement.record(song, overdub=True), (True, "Recording off"))
         self.assertFalse(song.record_mode)
 
         # Playing: REC punches in where the playhead is, like Live's button.
         linear = Song(time=8.0, loop=False, playing=True)
         linear.loop_start, linear.loop_length = 0.0, 32.0
-        ok, message = arrangement.record(linear, 4, True)
+        ok, message = arrangement.record(linear, overdub=True)
         self.assertTrue(ok and linear.record_mode and linear.is_playing)
         self.assertFalse(linear.loop)
         self.assertEqual((linear.loop_length, linear.current_song_time), (32.0, 8.0))
         self.assertEqual(message, "Recording bar 3")
-        self.assertEqual(arrangement.record(linear, 4, True), (True, "Recording off"))
+        self.assertEqual(arrangement.record(linear, overdub=True), (True, "Recording off"))
         self.assertTrue(linear.is_playing, "turning recording off keeps playing")
 
     def test_take_wraps_inside_brace(self):
@@ -213,7 +213,7 @@ class ArrangementTests(unittest.TestCase):
         self.assertEqual(arrangement.toggle_punch(song), (True, "Punch in/out · bars 3–6"))
         self.assertTrue(song.punch_in and song.punch_out)
         song.start_playing()
-        ok, msg = arrangement.record(song, 2, True)
+        ok, msg = arrangement.record(song, overdub=True)
         self.assertTrue(ok and song.is_playing and song.record_mode)
         self.assertIn("punch", msg)
 

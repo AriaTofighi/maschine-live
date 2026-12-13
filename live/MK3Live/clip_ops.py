@@ -110,7 +110,7 @@ class ClipOps:
                     return True, "Root " + NOTE_NAMES[pages.key.step_root(song, delta)]
                 low, high = (0, 10) if keys is pages.keys else (1, 7)
                 keys.octave = max(low, min(high, keys.octave + delta // 12))
-                return True, "Octave %d" % keys.octave
+                return True, "Octave %d" % (keys.octave - 2)
             return False, "Select a MIDI clip"
         if action == "clip.clear":
             pitch, count = (pages.steps.pitch, 1) if pages.mode == "Step" else (0, 128)

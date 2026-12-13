@@ -30,7 +30,7 @@ class PadTraceTests(unittest.TestCase):
             with patch.object(sys, "argv", [str(SCRIPT)]), redirect_stdout(output):
                 analysis["main"]()
             self.assertIn(str(newest), output.getvalue())
-            self.assertIn("1 raw pad samples", output.getvalue())
+            self.assertIn("1 raw pad samples | press >= 120 | release <= 75", output.getvalue())
 
     def test_export_reader_preserves_raw_zeros_and_ignores_other_kinds(self):
         pads = analysis["read_trace"](io.StringIO(
@@ -86,12 +86,12 @@ class PadTraceTests(unittest.TestCase):
             self.assertIn("No pad samples", run(path).stdout)
             path.write_text(HEADER + "0\tpad\t12\t300\t0\n100\tpad\t12\t180\t0\n"
                             "1000\tpad\t12\t299\t0\n1100\tpad\t12\t0\t0\n")
-            result = run(path, "--press", "300")
+            result = run(path, "--press", "300", "--release", "180")
             self.assertEqual(result.returncode, 0, result.stderr)
             row = next(line.split() for line in result.stdout.splitlines()
                        if line.split()[:4] == ["12", "1", "4", "1"])
             self.assertEqual(row[4:], ["4", "0", "180", "300", "300", "1", "1", "0", "-", "-"])
-            self.assertNotEqual(run(path, "--press", "180").returncode, 0)
+            self.assertNotEqual(run(path, "--press", "75").returncode, 0)
             self.assertNotEqual(run(path, "--neighbor-ms", "nan").returncode, 0)
             for bad in ["1\tpad\t16\t500\t0", "1\tpad\t1\t4096\t0", "malformed",
                         "2\tpad\t0\t1\t0\n1\tpad\t0\t1\t0"]:

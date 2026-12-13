@@ -27,7 +27,7 @@ public struct PadTriggerGate: Equatable {
         var excursion: Excursion?
     }
 
-    /// Hard post-release mask rejecting all hardware re-onsets (including firmware `0x1`).
+    /// Pressure-only mask. Explicit new strikes after a clean release have a shorter guard.
     public var rearmMaskNS: UInt64
     /// End of the decaying retrigger-cancel envelope measured from release.
     public var retriggerDecayNS: UInt64
@@ -97,6 +97,14 @@ public struct PadTriggerGate: Equatable {
         }
 
         let elapsed: UInt64? = state.lastReleaseNS.map { nowNS >= $0 ? nowNS - $0 : 0 }
+
+        // A fresh firmware edge after a clean release can be a very quiet second
+        // stroke. Keep a short chatter guard, but do not scale it by the last accent.
+        if hardwareNoteOn, pressure >= pressLimit, let elapsed,
+           elapsed >= min(rearmMaskNS, 14_000_000), state.excursion != .blocked {
+            state.excursion = nil
+            return true
+        }
 
         // After the hard mask elapses, a fresh hardware Note-On (0x1) may re-arm even if pressure
         // never fell all the way to <= releaseLimit after a prior hardware Note-Off.

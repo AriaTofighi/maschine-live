@@ -92,6 +92,7 @@ final class NativeSynthEditor: SoundEditor {
         var props: [String: Double]
     }
     private struct Session {
+        let id = UUID()
         var key = ""
         var baseline: [Int: Double]?
         var baselinePending = false
@@ -1015,21 +1016,27 @@ final class NativeSynthEditor: SoundEditor {
 
     func save() {
         guard isActive, let device else { return }
+        let sessionID = session.id
         let suggested = device.name.isEmpty ? (kinds[device.cls] ?? device.kind) : device.name
         let ask = askName ?? { suggested, answer in answer(suggested) }
         ask(suggested) { [weak self] name in
-            guard let self, let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-            self.writePatch(named: name.trimmingCharacters(in: .whitespaces))
+            guard let self, let name = name?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { return }
+            guard self.isActive, self.session.id == sessionID else {
+                self.flash("Save cancelled · Device changed", warning: true)
+                self.onChange()
+                return
+            }
+            self.writePatch(named: name)
         }
     }
 
     private func writePatch(named name: String) {
         guard let device, let bound else { return }
-        let key = session.key
+        let sessionID = session.id
         let props = device.props
         let routes = matrix
         readAll { [weak self] result in
-            guard let self, self.session.key == key else { return }
+            guard let self, self.session.id == sessionID else { return }
             guard let result else {
                 self.flash("Couldn't read the device", warning: true)
                 self.onChange()

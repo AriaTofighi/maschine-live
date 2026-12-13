@@ -475,17 +475,14 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
             entry.tag = curve.rawValue
             return entry
         }
-        let sensitivityItems = PadSensitivity.allCases.map { level -> NSMenuItem in
-            let entry = item(level.title, #selector(choosePadSensitivity(_:)), target: self)
-            entry.tag = level.rawValue
-            return entry
-        }
         let padsMenu = menu("Pads", [
-            menu("Velocity", velocityItems),
-            menu("Curve", curveItems),
-            menu("Sensitivity", sensitivityItems),
+            item("Pad Settings…", #selector(showPadSettings), target: self),
             .separator(),
-            item("Polyphonic Aftertouch", #selector(toggleAftertouch), target: self)
+            menu("Velocity", velocityItems),
+            menu("Velocity Scaling", curveItems),
+            item("Polyphonic Aftertouch", #selector(toggleAftertouch), target: self),
+            .separator(),
+            item("16 Velocities", #selector(toggleLevels), target: self)
         ])
         let root = NSMenu()
         [
@@ -542,8 +539,9 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
             item.state = velocityMode.rawValue == item.tag ? .on : .off
         case #selector(chooseVelocityCurve(_:)):
             item.state = padResponse.curve.rawValue == item.tag ? .on : .off
-        case #selector(choosePadSensitivity(_:)):
-            item.state = padResponse.sensitivity.rawValue == item.tag ? .on : .off
+        case #selector(toggleLevels):
+            item.state = levelNote != nil ? .on : .off
+            return canUseLevels || levelNote != nil
         case #selector(toggleAftertouch):
             item.state = padResponse.aftertouch ? .on : .off
         case #selector(toggleAutoArmOnSelect):

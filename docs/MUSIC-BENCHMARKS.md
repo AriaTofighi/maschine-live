@@ -16,6 +16,17 @@ The test runs the release build of PerformancePads and PerformancePort with a pr
 
 The same pressure is used for each note, rotating across 16 pads. A single strong sample deliberately exercises the whole peak window. Real pressure curves can end that window early. The test excludes physical contact, HID transport, Ableton instruments and audio hardware.
 
+## Comparing pad response with Maschine
+
+Use the same MK3 for both passes. Save the project and record the firmware, software version, sensitivity and scaling settings. Let only one application own the controller at a time. Use Maschine in its native controller mode and MK3Live with a Live MIDI track. Disable fixed velocity, groove, note repeat, velocity effects and input quantization on both sides.
+
+1. Record a dry MIDI pattern in Maschine. Play ten soft, ten medium and ten strong hits on each pad, leaving a gap between groups. Repeat with a roll and an adjacent loud/quiet pair in both orders. Export the pattern as MIDI.
+2. Close Maschine. Repeat in Live with MK3Live's default settings. Capture the raw input through Window → Diagnostics at the same time and export the recorded MIDI clip.
+3. Compare the note counts against the intended hits before comparing velocities. For each pad and strength, compare median velocity, spread and how often velocity reaches 1 or 127. Check for missing quiet hits after accents and for extra neighboring notes. Alternate which application goes first on subsequent passes.
+4. Keep a separate pass for the 16 Velocities pads and fixed values. Check the note numbers and velocity on each pad. Two performances by hand can show a practical difference in feel. Establishing identical response curves would require repeatable, instrumented strikes.
+
+Raw pressure logs alone cannot establish the intended number of strikes. A hardware edge can be missing from a quiet pressure excursion, and the same movement can generate multiple sensor reports.
+
 ## Real Live under load
 
 Save your work first. Generate the Set from the installed Live 12 Suite template into a **new** folder. Keep the generated file local.

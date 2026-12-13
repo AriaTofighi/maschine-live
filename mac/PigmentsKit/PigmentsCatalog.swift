@@ -89,11 +89,6 @@ public struct PigmentsCatalog: Decodable {
         public var paramIdByType: [String: Int]?
     }
 
-    public enum CatalogError: Error, CustomStringConvertible {
-        case notFound
-        public var description: String { "Pigments catalog.json not found" }
-    }
-
     public let pigmentsVersion: String
     public let sections: [Section]
     public let enums: Enums

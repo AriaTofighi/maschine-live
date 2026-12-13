@@ -101,6 +101,37 @@ final class OfflinePadBench {
         return (at, UInt8(word & 127))
     }
 
+    func verifyVelocityLevels() throws {
+        func expect(_ status: UInt32, _ note: UInt32, _ velocity: UInt8) throws {
+            guard received.wait(timeout: .now() + 1) == .success else { throw MusicError("Missing level event") }
+            let word = lock.withLock { queue.removeFirst().0 }
+            XCTAssertEqual(word & 0xffffff, status << 16 | note << 8 | UInt32(velocity))
+        }
+        var response = PadResponse.default
+        response.fixedVelocity = 79
+        pads.setResponse(response)
+        pads.setVelocity(.fixed)
+        pads.setLevelNote(42)
+        for i in 0..<16 {
+            let pad = PadBank.printedIndex(i)
+            pads.sample(pad, pressure: 500)
+            if i > 0 {
+                try expect(0x80, 42, 0)
+                pads.sample(PadBank.printedIndex(i - 1), pressure: 0)
+            }
+            try expect(0x90, 42, UInt8(min(127, 8 * (i + 1))))
+        }
+        pads.setLevelNote(nil)
+        pads.sample(3, pressure: 0)
+        try expect(0x80, 42, 0)
+        pads.sample(3, pressure: 1200)
+        try expect(0x90, 63, 79)
+        pads.sample(3, pressure: 0)
+        try expect(0x80, 63, 0)
+        XCTAssertFalse(pads.busy)
+        XCTAssertTrue(lock.withLock { queue.isEmpty })
+    }
+
     private func blockHasSound() throws -> Bool {
         guard try engine.renderOffline(64, to: buffer) == .success, buffer.frameLength == 64 else {
             throw MusicError("Audio render failed")

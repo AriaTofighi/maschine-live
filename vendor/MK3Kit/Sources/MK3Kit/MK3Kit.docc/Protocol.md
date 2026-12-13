@@ -32,7 +32,7 @@ Bits known **not** to be buttons: 1.1 = pedal plugged in, 5.0 = microphone plugg
 
 ## Input Report 0x02 (63-byte raw payload)
 
-Up to 21 entries of 3 bytes each: `[pad number, high 4 bits noise | pressure high 4 bits, pressure low 8 bits]`. A pad number of 0 in any entry other than the first ends the list.
+Each report holds up to 21 three-byte entries in the format `[pad number, event flags (high 4 bits) | pressure high 4 bits, pressure low 8 bits]`. After the first entry, only an all-zero triplet ends the list. Pad 0 can follow other pads when its flags or pressure are nonzero.
 Pad numbers are 0-15; HID index 0 = top left, row by row. Pressure is 12-bit, with a threshold of 256.
 
 ## Button Numbers and LED Addresses

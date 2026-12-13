@@ -216,7 +216,7 @@ class Launcher:
         if action == "page.soft":
             if i < len(scenes):
                 if cmd.get("fine") is True:
-                    ok, pages.notice = arrangement.stamp_scene(song, scene_index=self.y + i, bars=pages.looper.bars)
+                    ok, pages.notice = arrangement.stamp_scene(song, scene_index=self.y + i)
                     return ok
                 scenes[i].fire()
                 return True
@@ -250,7 +250,7 @@ class Launcher:
 class Keys:
     def __init__(self, key=None):
         self.key = key or KeyState()
-        self.octave = 3
+        self.octave = 5  # MIDI octave index 5 starts at 60 (C3 in Live and Maschine).
 
     def compute(self, song):
         root, name, chromatic = self.key.read(song)
@@ -267,7 +267,7 @@ class Keys:
     def snapshot(self, pages, song):
         root, mode, notes = self.compute(song)
         pages.bind(("Keys", tuple(notes), mode, self.key.sync))
-        return dict(mode="Keys", title="%s %s" % (NOTE_NAMES[root], mode), subtitle="Octave %d" % self.octave,
+        return dict(mode="Keys", title="%s %s" % (NOTE_NAMES[root], mode), subtitle="Octave %d" % (self.octave - 2),
                     generation=pages.generation, notes=notes,
                     pads=[note_label(n) for n in notes],
                     lights=["off" if n < 0 else "root" if n % 12 == root else "key" for n in notes],
@@ -400,7 +400,7 @@ class Chords:
         return dict(
             mode="Chords",
             title="%s %s" % (NOTE_NAMES[root], mode),
-            subtitle="%s · Inversion %d · Octave %d%s" % (ctype, self.inversion, self.octave,
+            subtitle="%s · Inversion %d · Octave %d%s" % (ctype, self.inversion, self.octave - 2,
                                                           " · Keys chromatic" if chromatic else ""),
             generation=pages.generation,
             notes=roots,

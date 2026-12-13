@@ -1,5 +1,6 @@
-"""Record the installed Live build's timer behavior in Log.txt."""
+"""Run the Live bridge and publish timer statistics to the host."""
 from collections import deque
+import os
 from pathlib import Path
 import threading
 import time
@@ -61,11 +62,12 @@ class HardwareBench(ControlSurface):
         self._tick_ms = deque(maxlen=512)
         self._timer = None
         self._wrong_thread = False
+        self._verbose = os.getenv("MK3_LIVE_VERBOSE") == "1"
         self._logged_pigments = None
         try:
             self._timer = Live.Base.Timer(callback=self._sample, interval=4, repeat=True)
             self._timer.start()
-            self.log_message("MK3Live bench started, requested interval 4 ms")
+            self.log_message("MK3Live timer started, requested interval 4 ms")
         except Exception as error:
             self.log_message("MK3Live timer unavailable: %r" % error)
 
@@ -95,12 +97,19 @@ class HardwareBench(ControlSurface):
     def update_display(self):
         super().update_display()
         if self._wrong_thread:
-            self.log_message("MK3Live timer ran off the control-surface thread; probe stopped")
+            self.log_message("MK3Live timer ran off the control-surface thread and was stopped")
             self._stop_timer()
             self._wrong_thread = False
-        # Inspect the selected plug-in once per timing window, outside the command path.
         if len(self._intervals) < 256:
             return
+        self._transport.timing = timing_summary(self._intervals)
+        if self._verbose:
+            self._log_diagnostics()
+        self._intervals.clear()
+        self._tick_ms.clear()
+        self._transport.queue_wait_ms.clear()
+
+    def _log_diagnostics(self):
         try:
             dev = self._transport.pages.device(self.song())
             pig = dev if is_pigments_device(dev) else find_pigments_in_rack(dev)
@@ -115,15 +124,11 @@ class HardwareBench(ControlSurface):
                     self.log_message("MK3Live Pigments bound dev=%r total=%d first10=%s" % (sig[0], sig[1], ", ".join(pinfo)))
         except Exception:
             pass
-        self._transport.timing = timing_summary(self._intervals)
         self.log_message(
             "MK3Live timer requested=4 ms, actual ms %s playing=%s | tick ms %s | command queue wait ms %s"
             % (self._transport.timing, self.song().is_playing,
                timing_summary(self._tick_ms), timing_summary(self._transport.queue_wait_ms))
         )
-        self._intervals.clear()
-        self._tick_ms.clear()
-        self._transport.queue_wait_ms.clear()
 
     def _stop_timer(self):
         if self._timer is not None:

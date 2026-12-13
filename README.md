@@ -7,6 +7,8 @@ Play and control Ableton Live 12 from a full-size Maschine MK3.
 
 Requires macOS 14 or later, Xcode, Python 3 and Ableton Live 12.
 
+The [printable MK3Live handbook](docs/mk3live-handbook.pdf) covers the controller workflow. One recording shortcut has changed since publication. In Arrangement, if playback is stopped, press **REC** to arm recording and **PLAY** to start the take.
+
 ## Install
 
 ```sh
@@ -32,7 +34,14 @@ If notes play twice, turn off **Track** for the Maschine's own MIDI port.
 2. Connect the MK3. The app starts input and claims the displays when it finds the controller, including after a reconnect. If macOS requests **Input Monitoring**, allow MK3Live and reopen it.
 3. To use the controller with another app, turn off **MK3 input** and **Displays**. The switches stay off until you turn them on, reconnect the controller, or relaunch MK3Live.
 
-Pads start in **Peak · 4 ms**. Soft taps send lower velocities and harder strikes send higher ones. Press **FIXED VEL** for a constant velocity of 100, then press it again to return to your previous response. You can change the response under **Pads › Velocity**.
+### Pad response
+
+Start with **Peak · 4 ms**, sensitivity **50**, **Linear** scaling and polyphonic aftertouch. MK3Live saves changes automatically. Open **Pads › Pad Settings…** or press **SHIFT + SETTINGS** to adjust them or use **Reset Pad Settings**. These are MK3Live's own curves and timing settings.
+
+- Hold **SETTINGS** and turn **Knob 1** for touch sensitivity. Raise it for lighter taps. **Knob 2** changes velocity scaling from Soft 3 through Linear to Hard 3. Softer curves make quiet strikes louder.
+- Tap **FIXED VEL** for a constant velocity. Hold it and turn the **4-way encoder** to set the value from 1 to 127 (initially 100). Tap again to restore the previous dynamic mode.
+- In **PAD MODE**, select a drum, then press **SHIFT + FIXED VEL** for **16 Velocities**. Release SHIFT to play. Pad 1 plays softly at 8 and pad 16 plays at 127. The right display shows every value. Press the combination again to return. Switching pages or banks also ends this mode.
+- **KEYBOARD** starts on MIDI note 60 (C3) in a new C chromatic Set. The root and scale follow Live when Sync Live is on.
 
 ## Pages
 
@@ -246,7 +255,7 @@ python3 scripts/analyze-pad-trace.py
 python3 scripts/analyze-pad-trace.py --press 300 --release 160
 ```
 
-Compare each pad’s replayed presses and releases with your strike count. The first run uses the host defaults of 256 and 180. **Trial P/R** gives per-pad starting values from completed strikes. **Fast** counts short release-to-press gaps. The neighbor table includes weak signals below the press threshold and shows how many could cross it. Use `--help` to adjust the timing windows, neighbor pressure floor and peak ratio.
+Compare each pad’s replayed presses and releases with your strike count. The first run uses the default press and release thresholds of 120 and 75. This pressure-only replay omits hardware flags and the host’s bounce and crosstalk filters. **Trial P/R** gives per-pad starting values from completed strikes. **Fast** counts short release-to-press gaps. The neighbor table includes weak signals below the press threshold and shows how many could cross it. Use `--help` to adjust the timing windows, neighbor pressure floor and peak ratio.
 
 ## Troubleshooting
 
@@ -265,7 +274,7 @@ python3 scripts/install.py rollback --library "$HOME/Music/Ableton/User Library"
 python3 scripts/install.py remove --library "$HOME/Music/Ableton/User Library"
 ```
 
-Deselect MK3Live in Live before removing it.
+The installer keeps one rollback after each successful action. Deselect MK3Live in Live before removing it.
 
 ## Development
 
@@ -276,9 +285,11 @@ python3 -B -m unittest discover -s Tests -p 'test_*.py'
 ```
 
 - `python3 scripts/build-fixtures.py` builds test Live Sets from the Core Library.
+- To bundle a local Pigments template, run `python3 scripts/build-fixtures.py --pigments-set "/path/to/set.als"` with a Set containing a Pigments VST3 patch. The output directory must be new. Use `--output` to choose another directory if needed. Copy the generated `MK3 Pigments.adg` to `.local/MK3PigmentsTemplate.adg` before building the app. The build checks this file first, then falls back to `dist/MK3 Studio Bench Project/MK3 Pigments.adg`.
+- Set `MK3_LIVE_VERBOSE=1` in Ableton Live’s environment before launching Live to enable recurring Pigments and timer logs.
 - Set `MK3_SIGN_IDENTITY` to sign builds with your own identity.
 - Window › Diagnostics (⌥⌘D) has display timing and input capture tools. To check partial USB writes, select **Both** and use **Send Frame** twice with **Use region writes** off, then repeat with it on. Compare both moving markers with their desktop previews, including the cleared pixels behind each marker. The left marker sits lower than the right. Toggling the option sends a full frame first. Region writes are enabled at launch.
-- See the [implementation plan](docs/IMPLEMENTATION-PLAN.md) and the [MK3Kit audit](docs/MK3KIT-AUDIT.md) for project history.
+- See [hardware verification](docs/HARDWARE-VERIFICATION.md) for measurements and open checks, [sound editors](docs/SOUND-EDITORS.md) for parameter mapping and patch storage, and the [MK3Kit audit](docs/MK3KIT-AUDIT.md) for the vendored revision and local fixes.
 
 ## Repeatable performance checks
 

@@ -44,7 +44,6 @@ class Looper:
         self.triplet = False
         self.strength = 2
         self.pending = None  # (slot, deadline) of a fixed-length take that turns overdub on when it ends
-        self.next_progress = 0.0
 
     # Settings ---------------------------------------------------------------------------------
 

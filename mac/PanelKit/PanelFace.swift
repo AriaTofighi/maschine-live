@@ -20,6 +20,7 @@ public enum PanelFace: Equatable {
     case pigmentsBrowser(PigmentsBrowserView, detail: Bool, waveform: Waveform?, status: StatusContext? = nil)
     /// Sound editor navigation on the left and eight knobs on the right.
     case pigmentsEditor(SoundEditorView, panel: Int, status: StatusContext? = nil)
+    case velocities(note: UInt8, name: String, held: Set<Int>, status: StatusContext?)
     case drums(DrumLayout, selectedIndex: Int? = nil, status: StatusContext? = nil)
     case drumDetail(pad: DrumLayout.Pad?, editTrack: String, tempo: Double, playing: Bool, volume: String,
                     recordTarget: String, status: StatusContext? = nil)
@@ -173,6 +174,24 @@ extension PanelFace {
             for (index, pad) in layout.pads.prefix(16).enumerated() {
                 Self.drawDrumPad(index, pad, selected: index == selected, into: c)
             }
+
+        case let .velocities(note, name, held, status):
+            Self.drawDrumModeButtons(status, panel: 1, into: c)
+            Self.text("16 Velocities", 12, 51, size: 17, weight: .semibold, into: c)
+            Self.text(Self.noteName(note) + "  " + name, 468, 51, size: 15, weight: .medium,
+                      color: .secondary, width: 311, align: .right, into: c)
+            for pad in 0..<16 {
+                let x = CGFloat(8 + (pad % 4) * 117)
+                let y = CGFloat(61 + (pad / 4) * 46)
+                let down = held.contains(pad)
+                let level = PadBank.level(pad)
+                Self.fill(Self.box(x, y, 112, 41), down ? .text : .raised, radius: 5, into: c)
+                Self.fill(Self.box(x + 6, y + 35, 100 * CGFloat(level) / 127, 3),
+                          down ? .bg : RGB.live(status?.trackColor), radius: 1, into: c)
+                Self.text(String(level), x + 56, y + 25, size: 19, weight: .semibold,
+                          color: down ? .bg : .text, align: .center, into: c)
+            }
+            Self.drawStatus(status, panel: 1, into: c)
 
         case let .drumDetail(pad, editTrack, _, _, volume, recordTarget, status):
             Self.drawDrumModeButtons(status, panel: 1, into: c)

@@ -10,14 +10,16 @@ public enum PigmentsExporter {
 
     public static func defaultTemplateURL() -> URL? {
         if let bundled = Bundle.main.url(forResource: "MK3PigmentsTemplate", withExtension: "adg") { return bundled }
-        let relative = "dist/MK3 Studio Bench Project/MK3 Pigments.adg"
+        let paths = [".local/MK3PigmentsTemplate.adg", "dist/MK3 Studio Bench Project/MK3 Pigments.adg"]
         var starts = [URL(fileURLWithPath: FileManager.default.currentDirectoryPath)]
         if let exe = Bundle.main.executableURL { starts.append(exe.resolvingSymlinksInPath().deletingLastPathComponent()) }
         for start in starts {
             var dir = start
             for _ in 0..<10 {
-                let candidate = dir.appendingPathComponent(relative)
-                if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+                for path in paths {
+                    let candidate = dir.appendingPathComponent(path)
+                    if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+                }
                 let parent = dir.deletingLastPathComponent()
                 if parent == dir { break }
                 dir = parent

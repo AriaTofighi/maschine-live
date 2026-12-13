@@ -283,7 +283,7 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         captureError = nil
         guide = CaptureEvidence()
         sampleOffset = 0
-        host.inputTrace.start(velocity: host.velocityMode.rawValue)
+        host.inputTrace.start(velocity: host.captureVelocity)
         guideTimer.active = true
         host.captureButton.title = "Stop Capture"
         advanceGuide()

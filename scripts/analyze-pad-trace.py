@@ -202,12 +202,12 @@ def main():
         description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         epilog="Example: python3 scripts/analyze-pad-trace.py mk3-input.tsv --press 300")
     parser.add_argument("trace", type=Path, nargs="?", help="TSV path (omit for the newest saved capture)")
-    parser.add_argument("--press", type=int, default=256, help="press threshold")
-    parser.add_argument("--release", type=int, default=180, help="release threshold")
+    parser.add_argument("--press", type=int, default=120, help="press threshold")
+    parser.add_argument("--release", type=int, default=75, help="release threshold")
     parser.add_argument("--retrigger-ms", type=float, default=10, help="maximum release-to-press gap")
     parser.add_argument("--neighbor-ms", type=float, default=4, help="maximum adjacent peak separation")
     parser.add_argument("--floor", type=int, default=0, help="neighbor excursion ends at or below this pressure")
-    parser.add_argument("--ratio", type=float, default=.25, help="maximum weak/strong peak ratio")
+    parser.add_argument("--ratio", type=float, default=.18, help="maximum weak/strong peak ratio")
     args = parser.parse_args()
     if not 0 <= args.release < args.press <= 4095:
         parser.error("expected 0 <= release < press <= 4095")

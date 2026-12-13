@@ -447,6 +447,30 @@ final class NativeSynthEditorTests: XCTestCase {
         XCTAssertEqual(rig.last("synth.rename")?["name"] as? String, "Glass Keys")
     }
 
+    func testSaveCancelsWhenDeviceChangesDuringNaming() throws {
+        let rig = NativeRig()
+        rig.settleReads()
+        var answer: ((String?) -> Void)?
+        rig.editor.askName = { _, callback in answer = callback }
+        rig.editor.save()
+        let submit = try XCTUnwrap(answer)
+
+        let other = NativeRig(cls: "Drift", id: 2, track: "Bass")
+        rig.device = other.device
+        rig.names = other.names
+        rig.values = other.values
+        rig.push()
+        rig.settleReads()
+        rig.sent.removeAll()
+        submit("Glass Keys")
+        rig.settleReads()
+
+        XCTAssertNil(rig.last("synth.read"))
+        XCTAssertNil(rig.last("synth.rename"))
+        XCTAssertFalse(rig.editor.store.exists("Drift", name: "Glass Keys"))
+        XCTAssertFalse(rig.editor.store.exists("InstrumentVector", name: "Glass Keys"))
+    }
+
     func testNewSynthMenuLoadsAPatchOntoTheFreshDevice() throws {
         let rig = NativeRig()
         try rig.editor.store.save(NativePatch(cls: "Drift", name: "Warm", values: ["LP Freq": 440, "Volume": -6, "Gone": 1],

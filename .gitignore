@@ -4,3 +4,6 @@ dist/
 .DS_Store
 __pycache__/
 *.pyc
+.ruff_cache/
+/.local/
+/output/architecture/

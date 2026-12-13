@@ -14,7 +14,9 @@ cp live/MK3Live/*.py live/MK3Live/instruments.json "$resources/Remote Scripts/MK
 cp README.md "$resources/Controller Guide.md"
 cp scripts/export-pigments-racks.py "$resources/export-pigments-racks.py"
 # PigmentsKit's ADGWriter patches the template at run time (state, compiled ParameterSettings, chain name id), so it is copied as-is.
-if [ -f "dist/MK3 Studio Bench Project/MK3 Pigments.adg" ]; then
+if [ -f .local/MK3PigmentsTemplate.adg ]; then
+    cp .local/MK3PigmentsTemplate.adg "$resources/"
+elif [ -f "dist/MK3 Studio Bench Project/MK3 Pigments.adg" ]; then
     cp "dist/MK3 Studio Bench Project/MK3 Pigments.adg" "$resources/MK3PigmentsTemplate.adg"
 fi
 cp mac/PigmentsKit/Resources/catalog.json "$resources/PigmentsCatalog.json"

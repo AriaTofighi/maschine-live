@@ -20,7 +20,7 @@ final class PigmentsLibraryTests: XCTestCase {
 
     private func requirePigments() throws {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: factoryDir.appendingPathComponent("Default.nksf").path), "Pigments presets are not installed")
-        try XCTSkipUnless(PigmentsExporter.defaultTemplateURL() != nil, "dist/MK3 Studio Bench Project/MK3 Pigments.adg is missing")
+        try XCTSkipUnless(PigmentsExporter.defaultTemplateURL() != nil, "Local Pigments template is missing")
         try XCTSkipUnless(PigmentsCatalog.bundled() != nil, "Pigments catalog is missing")
     }
 

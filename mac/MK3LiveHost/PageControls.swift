@@ -1091,9 +1091,10 @@ final class PageControls: NSObject {
                 let chord = bank.chords?[index] ?? []
                 let pitches = chord.isEmpty ? (bank.notes[index] < 128 ? [bank.notes[index]] : []) : chord
                 let velocity = host.velocityMode.velocity(peak: pressure, response: host.padResponse, pad: index)
-                host.noteRepeater.updatePad(index, pitches: pitches, velocity: velocity, down: true)
+                host.noteRepeater.updatePad(index, pitches: host.levelNote.map { [$0] } ?? pitches,
+                                            velocity: host.levelNote == nil ? velocity : PadBank.level(index), down: true)
             } else if drum {
-                let note = Int(bank.notes[index])
+                let note = Int(host.levelNote ?? bank.notes[index])
                 if muteHeld { muteUsedAsChord = true; host.drumPadAction("drum.mute", note: note) }
                 else if soloHeld { soloUsedAsChord = true; host.drumPadAction("drum.solo", note: note) }
                 else if selectHeld { host.drumPadAction("drum.select", note: note) }
@@ -1136,6 +1137,7 @@ final class PageControls: NSObject {
     }
 
     func axis(_ step: Int) {
+        if host.handleFixedVelocityTurn(step) { return }
         if host.nativeEditor.launcherOpen { host.nativeEditor.menuMove(step); return }
         if patternHeld && host.arranger {
             menuUsed = true

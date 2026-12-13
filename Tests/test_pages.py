@@ -147,9 +147,11 @@ class PageTests(unittest.TestCase):
     def test_keys_pitch_order_and_octave_limits(self):
         self.command("mode", mode="Keys")
         pitches = self.pages.snapshot(self.song)["notes"]
-        self.assertEqual(pitches[12], 36)
-        self.assertEqual(pitches[3], 51)
+        self.assertEqual(pitches[12], 60)
+        self.assertEqual(self.pages.snapshot(self.song)["pads"][12], "C3")
+        self.assertEqual(self.pages.snapshot(self.song)["subtitle"], "Octave 3")
+        self.assertEqual(pitches[3], 75)
         self.command("axis", axis="vertical", delta=2)
-        self.assertEqual(self.pages.snapshot(self.song)["notes"][13], 38)
+        self.assertEqual(self.pages.snapshot(self.song)["notes"][13], 62)
         self.command("bank", delta=9)
         self.assertIn(-1, self.pages.snapshot(self.song)["notes"])

@@ -12,7 +12,7 @@ extension PanelFace {
         switch self {
         case .takeCue, .waiting, .marker: return nil
         case let .track(_, _, s), let .transport(_, _, s), let .controls(_, _, s), let .browser(_, _, _, s),
-             let .pigmentsBrowser(_, _, _, s), let .drums(_, _, s), let .pigmentsEditor(_, _, s),
+             let .pigmentsBrowser(_, _, _, s), let .drums(_, _, s), let .velocities(_, _, _, s), let .pigmentsEditor(_, _, s),
              let .patternHUD(_, _, s): return s
         case let .clipView(_, _, _, _, _, s), let .drumDetail(_, _, _, _, _, _, s): return s
         }
@@ -22,7 +22,7 @@ extension PanelFace {
     var panel: Int {
         switch self {
         case .track, .drums, .waiting: return 0
-        case .takeCue, .transport, .drumDetail, .clipView: return 1
+        case .takeCue, .transport, .drumDetail, .velocities, .clipView: return 1
         case let .controls(_, panel, _), let .pigmentsEditor(_, panel, _), let .patternHUD(_, panel, _): return panel
         case let .browser(_, detail, _, _), let .pigmentsBrowser(_, detail, _, _): return detail ? 1 : 0
         case let .marker(panel, _): return panel

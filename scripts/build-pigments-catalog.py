@@ -15,7 +15,7 @@ Optional verification against the factory presets:
   --verify-nks DIR                       scans the *.nksf archives and prints a JSON report (key coverage, enum decoding,
                                          wavetable agreement, mod route grammar) to stdout instead of writing the catalog.
 
-Output: the catalog (schema in docs/PIGMENTS-SOUND-DESIGN-PLAN.md and docs/PIGMENTS-CATALOG-NOTES.md).
+Output: the catalog (schema in docs/SOUND-EDITORS.md and docs/PIGMENTS-CATALOG-NOTES.md).
 """
 import argparse
 import collections

@@ -8,8 +8,10 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -46,6 +48,22 @@ def owned(target, key):
             return plistlib.load(stream).get("CFBundleIdentifier") == "local.maschinelive.host"
     init = target / "__init__.py"
     return init.is_file() and "from .surface import HardwareBench" in init.read_text()
+
+
+def prune_backups(state, current):
+    """Called under the install locks after committing the rollback record."""
+    if state.is_symlink() or (state / "transaction.json").exists():
+        return
+    for folder in state.iterdir():
+        if folder == current or not re.fullmatch(r"[0-9a-f]{32}", folder.name):
+            continue
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        try:
+            if all(p.name in ("app", "script") and owned(p, p.name) for p in folder.iterdir()):
+                shutil.rmtree(folder)
+        except (OSError, ValueError, plistlib.InvalidFileException) as error:
+            print("Skipped backup", folder, error, file=sys.stderr)
 
 
 def manage(action, bundle, app_dir, library):
@@ -102,6 +120,10 @@ def manage(action, bundle, app_dir, library):
             journal.unlink()
             raise
         os.replace(journal, last)
+        try:
+            prune_backups(state, backup)
+        except OSError as error:
+            print("Could not prune old backups:", error, file=sys.stderr)
         print(action, "completed for", dest["app"], "and", dest["script"])
 
 

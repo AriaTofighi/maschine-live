@@ -155,14 +155,6 @@ enum Controls {
         return stack
     }
 
-    /// Centres a view horizontally within whatever width it is given.
-    static func centered(_ view: NSView) -> NSStackView {
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.addView(view, in: .center)
-        return stack
-    }
-
     /// A short vertical separator between groups in a bar.
     static func divider() -> NSView {
         let line = NSBox()
@@ -171,12 +163,6 @@ enum Controls {
         line.heightAnchor.constraint(equalToConstant: 16).isActive = true
         line.widthAnchor.constraint(equalToConstant: 1).isActive = true
         return line
-    }
-
-    /// Gives buttons in a row equal widths.
-    static func equalWidths(_ views: [NSView]) {
-        guard let first = views.first else { return }
-        for view in views.dropFirst() { view.widthAnchor.constraint(equalTo: first.widthAnchor).isActive = true }
     }
 }
 

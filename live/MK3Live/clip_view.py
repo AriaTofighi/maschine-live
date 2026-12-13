@@ -195,7 +195,7 @@ class ClipViewReader:
             lanes = []
         loop_key = (clip, start, end, origin, pages.arranger) if clip is not None else (track, start, end, origin, pages.arranger)
         return dict(self.anchor.read(loop_key, beat % (end-start), playing, float(song.tempo)),
-                    name=clip_name(clip) if clip is not None else "Ready to record", empty=clip is None,
+                    name=clip_name(clip) if clip is not None else "Ready to record",
                     color=int(getattr(clip if clip is not None else track, "color", 0) or 0),
                     isAudio=False, isDrum=rack is not None, loopStart=start, loopEnd=end, bar=bar, recording=recording,
                     overdub=overdub, minPitch=low, maxPitch=high, lanes=lanes, notes=notes)

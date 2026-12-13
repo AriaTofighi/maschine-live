@@ -1170,13 +1170,7 @@ extension PanelFace {
         guard length > 0, view.bar > 0 else { return }
         let accent = RGB.live(view.color)
         let recording = view.showsRecording
-        // The colour square is the clip's colour; with no clip yet there is nothing for it to name.
-        if view.empty == true {
-            text(view.name, 6, 48, size: 15, weight: .semibold, width: 316, into: c)
-        } else {
-            fill(box(6, 38, 8, 8), accent, radius: 2, into: c)
-            text(view.name, 20, 48, size: 15, weight: .semibold, width: 302, into: c)
-        }
+        text(view.name, 6, 48, size: 15, weight: .semibold, width: 316, into: c)
         let bars = max(1, ceil(length/view.bar))
         text((recording ? "● REC · " : "") + String(format: "%.0f bars", bars), 474, 48,
              color: recording ? .rec : .secondary, width: 148, align: .right, into: c)

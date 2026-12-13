@@ -1,6 +1,8 @@
 """Read and revalidate the MK3 performance route on Live's control-surface thread."""
 
 
+from .interop import undo_step, LIVE_ERRORS
+
 def performance_route(song):
     armed, monitors = [], []
     for track in song.tracks:
@@ -41,6 +43,52 @@ def can_make_playable(song, route_target=None):
     return route_target is None or route_target != track
 
 
+def performance_input(track):
+    return next((t for t in getattr(track, "available_input_routing_types", ()) or ()
+                 if getattr(t, "display_name", None) == PERFORMANCE_INPUT), None)
+
+
+def arm_performance(song, track, *, source=None, selecting=False):
+    """Selection preserves external routing. Explicit setup and creation also set the channel and monitor."""
+    if getattr(track, "is_frozen", False) or not getattr(track, "can_be_armed", True):
+        return 0
+    if not selecting:
+        # Explicit setup must establish the route before changing the armed tracks.
+        if source is not None and getattr(getattr(track, "input_routing_type", None), "display_name", None) != PERFORMANCE_INPUT:
+            track.input_routing_type = source
+        channels = getattr(track, "available_input_routing_channels", ()) or ()
+        channel = next((c for c in channels if getattr(c, "display_name", None) == "All Channels"), None)
+        if channel and getattr(getattr(track, "input_routing_channel", None), "display_name", None) != "All Channels":
+            track.input_routing_channel = channel
+        if hasattr(track, "current_monitoring_state"):
+            track.current_monitoring_state = 1
+    disarmed = 0
+    track.arm = True
+    for other in getattr(song, "tracks", ()) or ():
+        try:
+            if (other != track and other.has_midi_input and other.can_be_armed and other.arm
+                    and (selecting or _receives_performance(other))):
+                other.arm = False
+                disarmed += 1
+        except LIVE_ERRORS:
+            continue
+    if selecting:
+        # Auto-arm works even when Live refuses an optional routing or monitoring change.
+        try:
+            if getattr(getattr(track, "input_routing_type", None), "display_name", None) == "No Input":
+                source = performance_input(track)
+                if source is not None:
+                    track.input_routing_type = source
+        except LIVE_ERRORS:
+            pass
+        try:
+            if getattr(track, "current_monitoring_state", None) == 2:
+                track.current_monitoring_state = 1
+        except LIVE_ERRORS:
+            pass
+    return disarmed
+
+
 def make_playable(song):
     """Route MK3 Performance to the selected MIDI track, set Monitor to Auto and arm it.
 
@@ -52,26 +100,14 @@ def make_playable(song):
         return False, "Select a MIDI track to play"
     if track.is_frozen:
         return False, "Unfreeze " + str(track.name)[:32] + " first"
-    source = next((t for t in track.available_input_routing_types if t.display_name == PERFORMANCE_INPUT), None)
+    source = performance_input(track)
     if source is None:
         return False, "Turn on Track for MK3 Performance in Live's MIDI settings"
-    disarmed = 0
-    song.begin_undo_step()
     try:
-        if track.input_routing_type.display_name != PERFORMANCE_INPUT:
-            track.input_routing_type = source
-        channel = next((c for c in track.available_input_routing_channels if c.display_name == "All Channels"), None)
-        if channel is not None and track.input_routing_channel.display_name != "All Channels":
-            track.input_routing_channel = channel
-        track.current_monitoring_state = 1  # Auto
-        for other in song.tracks:
-            if (other != track and other.has_midi_input and other.can_be_armed and other.arm and
-                    _receives_performance(other)):
-                other.arm = False
-                disarmed += 1
-        track.arm = True
-    finally:
-        song.end_undo_step()
+        with undo_step(song):
+            disarmed = arm_performance(song, track, source=source)
+    except LIVE_ERRORS:
+        return False, "Live couldn't set up the MK3 input"
     message = "Pads play " + str(track.name)[:32]
     if disarmed:
         message += " · disarmed %d other track%s" % (disarmed, "" if disarmed == 1 else "s")
@@ -88,45 +124,19 @@ def create_playable_midi_track(song):
     creator = getattr(song, "create_midi_track", None)
     if not callable(creator):
         return False, "Live can't create a MIDI track here"
-    begin_undo = getattr(song, "begin_undo_step", None)
-    end_undo = getattr(song, "end_undo_step", None)
-    undo_started = callable(begin_undo) and callable(end_undo)
-    if undo_started:
-        begin_undo()
     try:
-        new_track = creator(-1)
-        if new_track is None:
-            after = list(getattr(song, "tracks", ()) or ())
-            if after:
-                new_track = after[-1]
-        if new_track is None:
-            return False, "Couldn't find the new MIDI track"
-        song.view.selected_track = new_track
-        # Route MK3 Performance + Monitor Auto + exclusive MK3 arm when available.
-        avail_types = list(getattr(new_track, "available_input_routing_types", ()) or ())
-        source = next((t for t in avail_types if getattr(t, "display_name", None) == PERFORMANCE_INPUT), None)
-        if source is not None and getattr(getattr(new_track, "input_routing_type", None), "display_name", None) != PERFORMANCE_INPUT:
-            new_track.input_routing_type = source
-        avail_ch = list(getattr(new_track, "available_input_routing_channels", ()) or ())
-        channel = next((c for c in avail_ch if getattr(c, "display_name", None) == "All Channels"), None)
-        if channel is not None and getattr(getattr(new_track, "input_routing_channel", None), "display_name", None) != "All Channels":
-            new_track.input_routing_channel = channel
-        if hasattr(new_track, "current_monitoring_state"):
-            new_track.current_monitoring_state = 1  # Auto
-        for other in getattr(song, "tracks", ()) or ():
-            if other != new_track and getattr(other, "has_midi_input", False) and getattr(other, "can_be_armed", False) and getattr(other, "arm", False):
-                try:
-                    if _receives_performance(other):
-                        other.arm = False
-                except (AttributeError, RuntimeError, TypeError):
-                    other.arm = False
-        if getattr(new_track, "can_be_armed", True):
-            new_track.arm = True
-    except (AttributeError, IndexError, RuntimeError, TypeError, ValueError):
+        with undo_step(song):
+            new_track = creator(-1)
+            if new_track is None:
+                after = list(getattr(song, "tracks", ()) or ())
+                if after:
+                    new_track = after[-1]
+            if new_track is None:
+                return False, "Couldn't find the new MIDI track"
+            song.view.selected_track = new_track
+            arm_performance(song, new_track, source=performance_input(new_track))
+    except LIVE_ERRORS:
         return False, "Live couldn't create a MIDI track"
-    finally:
-        if undo_started:
-            end_undo()
     visible = list(getattr(song, "visible_tracks", song.tracks))
     slot = group_slot(visible.index(new_track)) if new_track in visible else "end"
     return True, "New MIDI track · %s · " % slot + str(getattr(new_track, "name", "") or "MIDI")[:24]
@@ -252,11 +262,7 @@ class DrumControls:
             if action == "drum.clear":
                 if arranger:
                     from . import arrangement
-                    detail = getattr(song.view, "detail_clip", None)
-                    if detail is not None and detail in getattr(target, "arrangement_clips", ()):
-                        target_clip = detail
-                    else:
-                        target_clip = arrangement.clip_at(song, target)
+                    target_clip = arrangement.selected_clip(song, target) or arrangement.clip_at(song, target)
                 else:
                     target_slot = getattr(song.view, "highlighted_clip_slot", None) or slot
                     target_clip = target_slot.clip if target_slot is not None and getattr(target_slot, "has_clip", False) else clip
@@ -267,11 +273,8 @@ class DrumControls:
                 existing = list(target_clip.get_notes_extended(note, 1, 0, span))
                 if not existing:
                     return True
-                song.begin_undo_step()
-                try:
+                with undo_step(song):
                     target_clip.remove_notes_by_id(tuple(n.note_id for n in existing))
-                finally:
-                    song.end_undo_step()
                 return True
         if action == "drum.record.start" and state["record"] == "start":
             slot.fire()

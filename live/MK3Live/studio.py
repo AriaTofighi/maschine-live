@@ -3,26 +3,15 @@
 from . import arrangement
 from .events import Events, clamp
 from .automation_pass import AutomationPass
-from .param_io import same
+from .interop import EditUnavailable, LIVE_ERRORS, same, undo_step
 from .banks import param_norm
-from .step import undo_step
 from .drums import visible_rack
+from .clip_ops import studio_target as target, bounds
 from .clip_view import PlayheadAnchor
 
 ROUTES = ("input_routing_type", "input_routing_channel", "output_routing_type", "output_routing_channel")
 NAMES = ("Drums", "Kick", "Bass", "Keys", "Lead", "Pad", "Vocal", "FX", "Resample")
 EFFECTS = ("EQ Eight", "Auto Filter", "Compressor", "Delay", "Echo", "Reverb", "Roar")
-
-
-def target(song, arranger):
-    if arranger:
-        return arrangement.timeline_target(song)
-    slot = song.view.highlighted_clip_slot
-    return (
-        slot.clip
-        if slot and slot.has_clip and slot in getattr(song.view.selected_track, "clip_slots", ())
-        else None
-    )
 
 
 def cycle(obj, key, delta):
@@ -91,7 +80,7 @@ class Studio:
         if self.param is not None and not same(self.param, pages.touched_param()):
             try:
                 _ = self.param.name
-            except arrangement.LIVE_ERRORS:
+            except LIVE_ERRORS:
                 self.param = None
         pages.bind(("Studio", self.kind, t, c, device, pad, chain, sample, self.param, pages.arranger))
         return t, c, device, sample, pad, chain
@@ -213,7 +202,6 @@ class Studio:
             picture = [self.events.a, self.events.b, self.events.count]
             if c and self.param and not c.is_arrangement_clip:
                 try:
-                    from .clip_ops import bounds
 
                     lo, hi = bounds(c)
                     env = c.automation_envelope(self.param)
@@ -233,7 +221,7 @@ class Studio:
                             )
                             for i in range(64)
                         ]
-                except arrangement.LIVE_ERRORS:
+                except LIVE_ERRORS:
                     pass
         if k in ("Sampling", "Routing"):
             rows[7]["norm"] = param_norm(t.mixer_device.volume)
@@ -291,6 +279,16 @@ class Studio:
         )
 
     def apply(self, pages, song, cmd):
+        try:
+            return self._apply(pages, song, cmd)
+        except EditUnavailable as err:
+            pages.notice = str(err)[:70]
+            return False
+        except LIVE_ERRORS:
+            pages.notice = "Live refused the edit"
+            return False
+
+    def _apply(self, pages, song, cmd):
         t, c, dev, sample, pad, chain = self.bind(pages, song)
         if cmd.get("generation") != pages.generation:
             return False
@@ -318,193 +316,209 @@ class Studio:
             return False
         fine = cmd.get("fine") is True
         k = self.kind
-        try:
-            if k in ("Events", "Automation"):
-                if k == "Automation" and pages.arranger and ((d and i == 0) or (not d and i == 6)):
-                    return False
-                if k == "Automation" and pages.arranger and not d and i in (0, 1, 3):
-                    if i == 3:
-                        self.stop_pass()
-                        pages.notice = "Pass stopped"
-                        return True
-                    if not fine:
-                        raise ValueError("SHIFT + D1/D2 during Arrangement recording")
-                    if self.automation_pass or self.morph:
-                        raise ValueError("Finish the current pass or morph first")
-                    self.automation_pass = AutomationPass(song, self.param, self.events, flat=i == 1)
-                    pages.notice = "Writing " + self.param.name
-                    return True
-                if not d and i == 7:
-                    if k == "Events":
-                        self.preview = not self.preview
-                    else:
-                        self.open("Events", pages)
-                else:
-                    self.preview = False
-                    pages.notice = self.events.apply(
-                        pages, song, c, self.param, k == "Automation", i, d, fine
-                    )
-            elif k == "Lock":
-                self.lock(song, t, i, d)
-            elif k in ("Routing", "Sampling"):
-                if d:
-                    if i < 4:
-                        pages.notice = cycle(t, ROUTES[i], d)
-                    elif i == 4 and t.can_be_armed:
-                        t.current_monitoring_state = (t.current_monitoring_state + d) % 3
-                    elif i == 5:
-                        self.name = (self.name + d) % len(NAMES)
-                    elif i == 6:
-                        t.color_index = (t.color_index + d) % 70
-                    elif i == 7:
-                        pages.nudge_studio(t.mixer_device.volume, d, fine)
-                elif i == 3 and t.can_be_armed:
-                    t.arm = not t.arm
-                elif k == "Sampling":
-                    if i == 0:
-                        song.create_audio_track(-1)
-                        song.view.selected_track = song.tracks[-1]
-                    elif i in (1, 2):
-                        key = ("Resampling", "Ext. In")[i - 1]
-                        src = next(
-                            (x for x in t.available_input_routing_types if x.display_name == key), None
-                        )
-                        if not t.has_audio_input or not src:
-                            raise ValueError("Select an audio track with " + key)
-                        t.current_monitoring_state = 2
-                        t.input_routing_type = src
-                    elif i == 4:
-                        if not t.has_audio_input or not t.arm:
-                            raise ValueError("Arm an audio track first")
-                        if (
-                            pages.arranger
-                            and not song.record_mode
-                            and any(other != t and getattr(other, "arm", False) for other in song.tracks)
-                        ):
-                            raise ValueError("Disarm other tracks before sampling")
-                        if pages.arranger:
-                            _, pages.notice = arrangement.record(song, 0, False)
-                        else:
-                            slot = song.view.highlighted_clip_slot
-                            if slot not in t.clip_slots or (slot.has_clip and not slot.clip.is_recording):
-                                raise ValueError("Select an empty audio slot")
-                            slot.fire()
-                    elif i == 5:
-                        if c and c.is_audio_clip:
-                            pages.notice = self.events.apply(pages, song, c, None, False, 3, 0, False)
-                            if not pages.notice:
-                                self.open("Slices", pages)
-                        else:
-                            self.open("Events", pages)
-                    elif i in (6, 7):
-                        self.open(("Slices", "Routing")[i - 6], pages)
-                elif i == 0 and t.is_foldable:
-                    t.fold_state = not t.fold_state
-                elif i == 1 and t.is_grouped:
-                    song.view.selected_track = t.group_track
-                elif i == 2:
-                    t.name = NAMES[self.name]
-                elif i == 4:
-                    t.mute = not t.mute
-                elif i == 5:
-                    t.solo = not t.solo
-                elif i in (6, 7):
-                    self.open(("Chain", "Pads")[i - 6], pages)
-            elif k == "Chain":
-                devices = list(t.devices)
-                if d:
-                    if i == 0:
-                        self.fx = (self.fx + d) % len(EFFECTS)
-                    elif dev and i < len(dev.parameters):
-                        pages.nudge_studio(dev.parameters[i], d, fine)
-                elif i == 7:
-                    self.open("Routing", pages)
-                elif i == 5:
-                    t.insert_device(EFFECTS[self.fx])
-                elif dev in devices:
-                    j = devices.index(dev)
-                    if i < 2:
-                        song.view.select_device(devices[(j + 2 * i - 1) % len(devices)])
-                    elif i == 2:
-                        dev.parameters[0].value = 1 - int(dev.parameters[0].value)
-                    elif i in (3, 4) and 0 <= j + (1 if i == 4 else -1) < len(devices):
-                        song.move_device(dev, t, j + 2 if i == 4 else j - 1)
-                    elif i == 6:
-                        dev.view.is_collapsed = not dev.view.is_collapsed
-            elif k == "Slices":
-                if not d and i >= 6:
-                    self.open(("Pads", "Sampling")[i - 6], pages)
-                elif not sample:
-                    raise ValueError("Select a loaded Simpler")
-                elif d:
-                    step = max(1, sample.length // (8192 if fine else 256)) * d
-                    if i == 0:
-                        sample.start_marker = clamp(sample.start_marker + step, 0, sample.end_marker - 1)
-                    if i == 1:
-                        sample.end_marker = clamp(
-                            sample.end_marker + step, sample.start_marker + 1, sample.length
-                        )
-                    if i == 2:
-                        self.cursor = clamp(self.cursor + step, 0, sample.length - 1)
-                    if i == 4:
-                        sample.slicing_sensitivity = clamp(sample.slicing_sensitivity + d / 100, 0, 1)
-                    if i == 5:
-                        sample.slicing_style = (int(sample.slicing_style) + d) % 4
-                elif i == 0:
-                    dev.playback_mode = 2
-                elif i == 1:
-                    sample.insert_slice(self.cursor)
-                elif i == 2 and len(sample.slices) > 1:
-                    sample.remove_slice(min(sample.slices[1:], key=lambda x: abs(x - self.cursor)))
-                elif i in (3, 4):
-                    method = ("crop", "reverse")[i - 3]
-                    (getattr(dev, method, None) or getattr(sample, method))()
-                elif i == 5:
-                    import Live
+        if k in ("Events", "Automation"):
+            return self._edit_events(pages, song, c, i, d, fine)
+        elif k == "Lock":
+            self.lock(song, t, i, d)
+        elif k in ("Routing", "Sampling"):
+            return self._edit_routing(pages, song, t, c, i, d, fine)
+        elif k == "Chain":
+            return self._edit_chain(pages, song, t, dev, i, d, fine)
+        elif k == "Slices":
+            return self._edit_slices(pages, song, dev, sample, i, d, fine)
+        elif k == "Pads":
+            return self._edit_pads(pages, song, t, pad, chain, i, d, fine)
+        return True
 
-                    Live.Conversions.sliced_simpler_to_drum_rack(song, dev)
-            elif k == "Pads":
-                if not d and i >= 6:
-                    self.open(("Chain", "Routing")[i - 6], pages)
-                elif not pad:
-                    raise ValueError("Select a Drum Rack")
-                elif d and chain:
-                    if i == 0:
-                        chain.choke_group = clamp(chain.choke_group + d, 0, 16)
-                    elif i <= len(parameters(chain)):
-                        pages.nudge_studio(parameters(chain)[i - 1], d, fine)
-                elif not d:
-                    if i == 0:
-                        pad.mute = not pad.mute
-                    if i == 1:
-                        pad.solo = not pad.solo
-                    if i == 2:
-                        app = pages.places.application()
-                        if not chain or not chain.devices:
-                            raise ValueError("Select a loaded drum pad")
-                        inst = chain.devices[0]
-                        if app.view.browse_mode:
-                            app.view.toggle_browse()
-                        rack = visible_rack(t.devices)
-                        try:
-                            rack.view.is_showing_chain_devices = True
-                            rack.view.selected_chain = chain
-                        except arrangement.LIVE_ERRORS:
-                            pass
-                        app.view.show_view("Detail/DeviceChain")
-                        song.view.select_device(inst)
-                        pages.apply(dict(action="page.mode", mode="Browser"), song)
-                        pages.places.start_pad_swap(t, pad, inst)
-                        pages.notice = "Choose a sample for " + pad.name
-                    if i == 3:
-                        self.open("Slices", pages)
-                    if i in (4, 5):
-                        rack = visible_rack(t.devices)
-                        rack.view.selected_drum_pad = rack.drum_pads[clamp(pad.note + 2 * i - 9, 0, 127)]
-            return True
-        except arrangement.LIVE_ERRORS as err:
-            pages.notice = str(err)[:70] or "Live refused the edit"
+    def _edit_events(self, pages, song, c, i, d, fine):
+        if self.kind == "Automation" and pages.arranger and ((d and i == 0) or (not d and i == 6)):
             return False
+        if self.kind == "Automation" and pages.arranger and not d and i in (0, 1, 3):
+            if i == 3:
+                self.stop_pass()
+                pages.notice = "Pass stopped"
+                return True
+            if not fine:
+                raise EditUnavailable("SHIFT + D1/D2 during Arrangement recording")
+            if self.automation_pass or self.morph:
+                raise EditUnavailable("Finish the current pass or morph first")
+            self.automation_pass = AutomationPass(song, self.param, self.events, flat=i == 1)
+            pages.notice = "Writing " + self.param.name
+            return True
+        if not d and i == 7:
+            if self.kind == "Events":
+                self.preview = not self.preview
+            else:
+                self.open("Events", pages)
+        else:
+            self.preview = False
+            pages.notice = self.events.apply(
+                pages, song, c, self.param, self.kind == "Automation", i, d, fine
+            )
+        return True
+
+    def _edit_routing(self, pages, song, t, c, i, d, fine):
+        if d:
+            if i < 4:
+                pages.notice = cycle(t, ROUTES[i], d)
+            elif i == 4 and t.can_be_armed:
+                t.current_monitoring_state = (t.current_monitoring_state + d) % 3
+            elif i == 5:
+                self.name = (self.name + d) % len(NAMES)
+            elif i == 6:
+                t.color_index = (t.color_index + d) % 70
+            elif i == 7:
+                pages.nudge_studio(t.mixer_device.volume, d, fine)
+        elif i == 3 and t.can_be_armed:
+            t.arm = not t.arm
+        elif self.kind == "Sampling":
+            if i == 0:
+                song.create_audio_track(-1)
+                song.view.selected_track = song.tracks[-1]
+            elif i in (1, 2):
+                key = ("Resampling", "Ext. In")[i - 1]
+                src = next(
+                    (x for x in t.available_input_routing_types if x.display_name == key), None
+                )
+                if not t.has_audio_input or not src:
+                    raise EditUnavailable("Select an audio track with " + key)
+                t.current_monitoring_state = 2
+                t.input_routing_type = src
+            elif i == 4:
+                if not t.has_audio_input or not t.arm:
+                    raise EditUnavailable("Arm an audio track first")
+                if (
+                    pages.arranger
+                    and not song.record_mode
+                    and any(other != t and getattr(other, "arm", False) for other in song.tracks)
+                ):
+                    raise EditUnavailable("Disarm other tracks before sampling")
+                if pages.arranger:
+                    _, pages.notice = arrangement.record(song, 0, False)
+                else:
+                    slot = song.view.highlighted_clip_slot
+                    if slot not in t.clip_slots or (slot.has_clip and not slot.clip.is_recording):
+                        raise EditUnavailable("Select an empty audio slot")
+                    slot.fire()
+            elif i == 5:
+                if c and c.is_audio_clip:
+                    pages.notice = self.events.apply(pages, song, c, None, False, 3, 0, False)
+                    if not pages.notice:
+                        self.open("Slices", pages)
+                else:
+                    self.open("Events", pages)
+            elif i in (6, 7):
+                self.open(("Slices", "Routing")[i - 6], pages)
+        elif i == 0 and t.is_foldable:
+            t.fold_state = not t.fold_state
+        elif i == 1 and t.is_grouped:
+            song.view.selected_track = t.group_track
+        elif i == 2:
+            t.name = NAMES[self.name]
+        elif i == 4:
+            t.mute = not t.mute
+        elif i == 5:
+            t.solo = not t.solo
+        elif i in (6, 7):
+            self.open(("Chain", "Pads")[i - 6], pages)
+        return True
+
+    def _edit_chain(self, pages, song, t, dev, i, d, fine):
+        devices = list(t.devices)
+        if d:
+            if i == 0:
+                self.fx = (self.fx + d) % len(EFFECTS)
+            elif dev and i < len(dev.parameters):
+                pages.nudge_studio(dev.parameters[i], d, fine)
+        elif i == 7:
+            self.open("Routing", pages)
+        elif i == 5:
+            t.insert_device(EFFECTS[self.fx])
+        elif dev in devices:
+            j = devices.index(dev)
+            if i < 2:
+                song.view.select_device(devices[(j + 2 * i - 1) % len(devices)])
+            elif i == 2:
+                dev.parameters[0].value = 1 - int(dev.parameters[0].value)
+            elif i in (3, 4) and 0 <= j + (1 if i == 4 else -1) < len(devices):
+                song.move_device(dev, t, j + 2 if i == 4 else j - 1)
+            elif i == 6:
+                dev.view.is_collapsed = not dev.view.is_collapsed
+        return True
+
+    def _edit_slices(self, pages, song, dev, sample, i, d, fine):
+        if not d and i >= 6:
+            self.open(("Pads", "Sampling")[i - 6], pages)
+        elif not sample:
+            raise EditUnavailable("Select a loaded Simpler")
+        elif d:
+            step = max(1, sample.length // (8192 if fine else 256)) * d
+            if i == 0:
+                sample.start_marker = clamp(sample.start_marker + step, 0, sample.end_marker - 1)
+            if i == 1:
+                sample.end_marker = clamp(
+                    sample.end_marker + step, sample.start_marker + 1, sample.length
+                )
+            if i == 2:
+                self.cursor = clamp(self.cursor + step, 0, sample.length - 1)
+            if i == 4:
+                sample.slicing_sensitivity = clamp(sample.slicing_sensitivity + d / 100, 0, 1)
+            if i == 5:
+                sample.slicing_style = (int(sample.slicing_style) + d) % 4
+        elif i == 0:
+            dev.playback_mode = 2
+        elif i == 1:
+            sample.insert_slice(self.cursor)
+        elif i == 2 and len(sample.slices) > 1:
+            sample.remove_slice(min(sample.slices[1:], key=lambda x: abs(x - self.cursor)))
+        elif i in (3, 4):
+            method = ("crop", "reverse")[i - 3]
+            (getattr(dev, method, None) or getattr(sample, method))()
+        elif i == 5:
+            import Live
+
+            Live.Conversions.sliced_simpler_to_drum_rack(song, dev)
+        return True
+
+    def _edit_pads(self, pages, song, t, pad, chain, i, d, fine):
+        if not d and i >= 6:
+            self.open(("Chain", "Routing")[i - 6], pages)
+        elif not pad:
+            raise EditUnavailable("Select a Drum Rack")
+        elif d and chain:
+            if i == 0:
+                chain.choke_group = clamp(chain.choke_group + d, 0, 16)
+            elif i <= len(parameters(chain)):
+                pages.nudge_studio(parameters(chain)[i - 1], d, fine)
+        elif not d:
+            if i == 0:
+                pad.mute = not pad.mute
+            if i == 1:
+                pad.solo = not pad.solo
+            if i == 2:
+                app = pages.places.application()
+                if not chain or not chain.devices:
+                    raise EditUnavailable("Select a loaded drum pad")
+                inst = chain.devices[0]
+                if app.view.browse_mode:
+                    app.view.toggle_browse()
+                rack = visible_rack(t.devices)
+                try:
+                    rack.view.is_showing_chain_devices = True
+                    rack.view.selected_chain = chain
+                except LIVE_ERRORS:
+                    pass
+                app.view.show_view("Detail/DeviceChain")
+                song.view.select_device(inst)
+                pages.apply(dict(action="page.mode", mode="Browser"), song)
+                pages.places.start_pad_swap(t, pad, inst)
+                pages.notice = "Choose a sample for " + pad.name
+            if i == 3:
+                self.open("Slices", pages)
+            if i in (4, 5):
+                rack = visible_rack(t.devices)
+                rack.view.selected_drum_pad = rack.drum_pads[clamp(pad.note + 2 * i - 9, 0, 127)]
+        return True
 
     def playhead_clock(self, song, clip, *, allow_audio=False):
         """Where the edited clip is playing, in beats from the start of what Events/Automation draws."""
@@ -570,7 +584,7 @@ class Studio:
         elif i < 4:
             state = self.saved[i // 2]
             if not state:
-                raise ValueError("Store first")
+                raise EditUnavailable("Store first")
             with undo_step(song):
                 for track, mute, solo, params in state:
                     track.mute, track.solo = mute, solo
@@ -580,7 +594,7 @@ class Studio:
             self.mix = (i // 2) * 100
         elif i < 6:
             if not all(self.saved):
-                raise ValueError("Store both snapshots")
+                raise EditUnavailable("Store both snapshots")
             self.progress = 0.0
             self.morph = (
                 song.current_song_time,
@@ -592,7 +606,7 @@ class Studio:
     def blend(self, song, mix):
         a, b = self.saved
         if not a or not b or len(a) != len(b) or any(not same(x[0], y[0]) for x, y in zip(a, b)):
-            raise ValueError("Store A and B on the same tracks")
+            raise EditUnavailable("Store A and B on the same tracks")
         for x, y in zip(a, b):
             for (p, v), (q, w) in zip(x[3], y[3]):
                 if same(p, q) and p.is_enabled:
@@ -614,7 +628,7 @@ class Studio:
             try:
                 if not self.automation_pass.advance(song):
                     self.stop_pass()
-            except arrangement.LIVE_ERRORS:
+            except LIVE_ERRORS:
                 self.stop_pass()
         if self.morph and song.is_playing:
             start, a, b, length = self.morph
@@ -634,5 +648,5 @@ class Studio:
                     self.blend(song, value)
                 if f >= 1:
                     self.morph = None
-            except arrangement.LIVE_ERRORS:
+            except (EditUnavailable,) + LIVE_ERRORS:
                 self.morph = None

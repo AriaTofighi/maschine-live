@@ -1,9 +1,8 @@
 import Foundation
 
-/// Everything the Pigments editor shows on the two displays. The host builds one per refresh; `PanelFace.pigmentsEditor`
-/// draws the left half (navigation, section, structure menu or mod-assign grid) and the right half (eight knob tiles
-/// and the footer) from it.
-public struct PigmentsEditorView: Equatable {
+/// Shared display state for Pigments and native synths. The left screen shows navigation or a menu.
+/// The right screen shows the knobs and footer.
+public struct SoundEditorView: Equatable {
     /// One routed mod source on a knob tile, drawn as an arc around the dial from the knob's value by the route's depth.
     /// `staged` arcs are dashed.
     public struct Ring: Equatable {

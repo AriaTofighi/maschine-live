@@ -8,37 +8,19 @@ every edit goes straight to the device and into Live's Undo history.
 
 Host -> Live lines are capped at 8,192 bytes (connection.py), so commands carry indices, never names.
 """
-import hashlib
 import json
 import os
-import time
 
-from .devices import LIVE_ERRORS
-from .param_io import grouped, is_number, name_of, norm_of, raw_of, same, text_of, write
+from .instruments import SUPPORTED
+from .interop import LIVE_ERRORS, name_of, same
+from .editor_control import EditorControl, ParameterBank, SCOPES, MAX_BANK, layout_hash
+from .param_io import is_number, norm_of, raw_of, text_of
 
 from .sound import editor_focus
 
-SCOPES = ("device", "sound")
-MAX_BANK = 8
 MAX_WATCH = 48
-MAX_CHUNK = 128
 MAX_SET = 192
 MAX_ITEMS = 160
-IN_FLIGHT_SECONDS = 20.0
-
-# class_name -> the name Live's browser and the host use.
-SUPPORTED = {
-    "InstrumentVector": "Wavetable",
-    "Drift": "Drift",
-    "InstrumentMeld": "Meld",
-    "Operator": "Operator",
-    "UltraAnalog": "Analog",
-    "Collision": "Collision",
-    "StringStudio": "Tension",
-    "LoungeLizard": "Electric",
-    "OriginalSimpler": "Simpler",
-    "DrumCell": "Drum Sampler",
-}
 
 # LOM properties that aren't parameters: (property, its list of choices or None, labels when Live has no list).
 # Each is optional: a property this Live version lacks is simply left out.
@@ -104,6 +86,10 @@ class Located:
     """A synth and where it sits: the Rack around it (when the focused device is that Rack), its track and the device
     at the top of the track's chain that holds it."""
     __slots__ = ("synth", "cls", "rack", "chain", "track", "top", "nested")
+
+    @property
+    def device(self):
+        return self.synth
 
     def __init__(self, synth, cls, rack=None, chain=None, track=None, top=None, nested=False):
         self.synth, self.cls, self.rack, self.chain = synth, cls, rack, chain
@@ -219,42 +205,37 @@ def props_of(device, cls):
     return values, options
 
 
-class Bank:
+class Bank(ParameterBank):
     """The knobs of one scope drive these parameter indices of one synth; `watch` are the indices whose values the
     host also wants (visibility rules, drawings)."""
 
-    def __init__(self, scope, indices, title, synth, instance, watch=()):
-        self.scope, self.title, self.synth, self.instance = scope, title, synth, instance
-        self.indices = (list(indices) + [None] * MAX_BANK)[:MAX_BANK]
-        self.watch = [i for i in watch if type(i) is int][:MAX_WATCH]
-        self.known_layout = None
-        self.cache = None
+    @property
+    def device(self):
+        return self.synth
 
-    def banks(self):
-        count = len(self.synth.parameters)
-        if self.cache is not None and self.cache[0] == count:
-            return self.cache[1]
-        params = list(self.synth.parameters)
-        row = [params[i] if i is not None and 1 <= i < len(params) else None for i in self.indices]
-        banks = [(self.title, row)]
-        self.cache = (count, banks)
-        return banks
+    def __init__(self, scope, indices, title, synth, instance, watch=()):
+        super().__init__(scope, indices, title)
+        self.synth, self.instance = synth, instance
+        self.watch = [i for i in watch if type(i) is int][:MAX_WATCH]
 
     def watched(self):
         params = list(self.synth.parameters)
         return [params[i] for i in self.watch if 0 <= i < len(params)], [i for i in self.watch if 0 <= i < len(params)]
 
 
-class SynthControl:
+class SynthControl(EditorControl):
+    locate = staticmethod(locate)
+    label = "synth"
+    missing = "That synth isn't here any more"
+    max_set = MAX_SET
+    supports_raw = True
+
     def __init__(self):
+        super().__init__()
         self.ids = []           # [(synth, id)]: a session-local id per synth, resolved with `same()`.
         self.next_id = 1
         self.banks = {}         # scope -> Bank
-        self.read_state = None
         self.load_state = None
-        self.inflight = None
-        self.cache = None
-        self.miss = None
         self.matrix_cache = None
         self.matrix_dirty = True
 
@@ -287,14 +268,14 @@ class SynthControl:
                 _ = device.parameters
             except LIVE_ERRORS:
                 continue    # Deleted from the Set: its id is never handed out again.
-            alive.append((device, ident))
-            if found is None and same(device, synth):
+            if same(device, synth):
                 found = ident
-        self.ids = alive[-64:]
+            else:
+                alive.append((device, ident))
         if found is None:
             found = self.next_id
             self.next_id += 1
-            self.ids.append((synth, found))
+        self.ids = alive[-63:] + [(synth, found)]
         return found
 
     def by_id(self, ident):
@@ -309,26 +290,15 @@ class SynthControl:
 
     def snapshot(self, song, pages, reference=None, refresh=False):
         """The `synth` state field, or None when no supported synth is in focus."""
-        scope, device = editor_focus(song, pages, reference)
-        if device is None:
-            return None
-        if not refresh and self.miss is not None and same(self.miss, device):
-            return None
-        loc = locate(device, song)
+        scope, loc = self._focus(song, pages, reference, refresh)
         if loc is None:
-            self.miss = device
             return None
-        self.miss = None
         synth = loc.synth
         params = list(synth.parameters)
         key = (synth, len(params))
-        try:
-            fresh = self.cache is not None and self.cache[0] == key and not refresh
-        except LIVE_ERRORS:
-            fresh = False
-        if not fresh:
+        if not self._fresh(key, refresh):
             names = [str(getattr(p, "original_name", "") or getattr(p, "name", "") or "") for p in params]
-            layout = hashlib.sha256(json.dumps([loc.cls] + names, ensure_ascii=True).encode("ascii")).hexdigest()[:24]
+            layout = layout_hash([loc.cls] + names)
             self.cache = (key, names, layout)
         _, names, layout = self.cache
         ident = self.instance_id(synth)
@@ -432,20 +402,11 @@ class SynthControl:
 
     # -- banks ----------------------------------------------------------------------------------
 
-    def banks_for(self, device, scope):
-        """`[(title, params)]` while a bank is bound to this scope's synth, else None (normal banks)."""
-        bank = self.banks.get(scope)
-        if bank is None or device is None:
-            return None
-        loc = locate(device)
-        if loc is None or not same(loc.synth, bank.synth):
-            self.banks.pop(scope, None)    # The device changed under the bank: its indices mean nothing now.
-            return None
-        try:
-            return bank.banks()
-        except LIVE_ERRORS:
-            self.banks.pop(scope, None)
-            return None
+    def _bank_for(self, scope):
+        return self.banks.get(scope)
+
+    def _drop_bank(self, scope):
+        self.banks.pop(scope, None)
 
     # -- commands -------------------------------------------------------------------------------
 
@@ -495,40 +456,10 @@ class SynthControl:
             pages.sound.bank = 0
         return True, ""
 
-    def _read(self, cmd, song, pages, reference):
-        token, start, count = cmd.get("token"), cmd.get("start"), cmd.get("count")
-        if any(type(v) is not int for v in (token, start, count)) or start < 0 or count < 0:
-            return False, "Bad synth read"
-        synth = self._target(cmd, song, pages, reference)
-        if synth is None:
-            return False, "That synth isn't here any more"
-        try:
-            params = list(synth.parameters)[start:start + min(count, MAX_CHUNK)]
-            norms = [round(norm_of(p), 6) for p in params]
-            raws = [raw_of(p) for p in params]
-            steps = [1 if getattr(p, "is_quantized", False) else 0 for p in params]
-        except LIVE_ERRORS:
-            return False, "That synth isn't here any more"
-        self.read_state = dict(token=token, start=start, id=self.instance_id(synth), values=norms, raw=raws,
-                               quantized=steps, total=len(synth.parameters))
-        return True, ""
-
-    def _set(self, cmd, song, pages, reference):
-        values = cmd.get("values")
-        if not isinstance(values, list) or len(values) > MAX_SET:
-            return False, "Bad synth write"
-        synth = self._target(cmd, song, pages, reference)
-        if synth is None:
-            return False, "That synth isn't here any more"
-        raw = cmd.get("raw") is True
-        undo = cmd.get("undo", len(values) > 1) is True
-        try:
-            params = list(synth.parameters)
-        except LIVE_ERRORS:
-            return False, "That synth isn't here any more"
-        # A recall, VARIATION or patch load is one Undo step; a snapshot blend sweep isn't grouped (`undo: false`).
-        applied = grouped(song, lambda: write(params, values, raw=raw), enabled=undo and len(values) > 1)
-        return applied > 0 or not values, ""
+    def _read_metadata(self, state, device, params):
+        state.update(id=self.instance_id(device), total=len(device.parameters),
+                     raw=[raw_of(p) for p in params],
+                     quantized=[1 if getattr(p, "is_quantized", False) else 0 for p in params])
 
     def _prop(self, cmd, song, pages, reference):
         name, value = cmd.get("name"), cmd.get("value")
@@ -611,26 +542,7 @@ class SynthControl:
         self.matrix_dirty = True
         return True, ""
 
-    def _rename(self, cmd, song, pages, reference):
-        name = cmd.get("name")
-        synth = self._target(cmd, song, pages, reference)
-        if synth is None or not isinstance(name, str) or not name.strip():
-            return False, "Bad name"
-        try:
-            synth.name = name.strip()[:64]
-        except LIVE_ERRORS:
-            return False, "Live won't rename this device"
-        return True, ""
-
-    # -- a fresh device -------------------------------------------------------------------------
-
-    def busy(self, pages):
-        if self.inflight is None:
-            return False
-        if pages.places.pending_load is None and time.monotonic() - self.inflight["started"] > IN_FLIGHT_SECONDS:
-            self.inflight = None
-            return False
-        return True
+    _rename_target = _target
 
     @staticmethod
     def browser_item(browser, kind):
@@ -670,28 +582,12 @@ class SynthControl:
             if int(getattr(device, "type", 0) or 0) == 1:    # Live.Device.DeviceType.instrument
                 old = device
                 break
-        self.inflight = dict(token=token, started=time.monotonic())
-        self.load_state = dict(token=token, status="pending", message="", id=None)
-        spec = dict(device=old, verb="New", on_done=self._done(token))
-        places.stop()
-        try:
-            ok = places.begin_replacement(song, item, track, spec)
-        except Exception:
-            places.complete(spec, False, "Couldn't load " + SUPPORTED[cls])
-            return False, "Couldn't load " + SUPPORTED[cls]
-        if not ok:
-            places.complete(spec, False, places.status or "Couldn't load " + SUPPORTED[cls])
-            return False, places.status or "Couldn't load " + SUPPORTED[cls]
-        return True, places.status or "Loading %s…" % SUPPORTED[cls]
+        return self._replace(token, places, song, item, track, dict(device=old, verb="New"),
+                             "Couldn't load " + SUPPORTED[cls], "Loading %s…" % SUPPORTED[cls])
 
-    def _done(self, token):
-        def done(ok, message, new=None):
-            if self.inflight is not None and self.inflight.get("token") == token:
-                self.inflight = None
-            ident = self.instance_id(new) if ok and new is not None and class_of(new) else None
-            self.load_state = dict(token=token, status="done" if ok else "failed", message=str(message or "")[:96],
-                                   id=ident)
-        return done
+    def _status(self, token, status, message, new):
+        ident = self.instance_id(new) if new is not None and class_of(new) else None
+        self.load_state = dict(token=token, status=status, message=message, id=ident)
 
     # -- debug dump (Phase 0, Spike A) ------------------------------------------------------------
 

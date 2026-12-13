@@ -1,3 +1,4 @@
+import MK3Paths
 import AppKit
 import PanelKit
 import UniformTypeIdentifiers
@@ -6,7 +7,7 @@ import UniformTypeIdentifiers
 /// the user picked. A picked file is copied into Application Support, so moving the original doesn't lose it.
 extension Host {
     private static let backgroundKey = "WaitingBackground"
-    static let backgroundFolder = URL.applicationSupportDirectory.appendingPathComponent("MK3Live/Backgrounds")
+    static let backgroundFolder = MK3Paths.support.appendingPathComponent("Backgrounds")
 
     private enum BackgroundTag: Int { case none, animation, file }
 

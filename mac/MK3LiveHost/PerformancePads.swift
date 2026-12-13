@@ -15,19 +15,12 @@ final class PerformancePads {
         let timer: DispatchSourceTimer
     }
 
-    private struct ReleaseState {
-        let startedAt: UInt64
-        let deadline: DispatchTime
-        let timer: DispatchSourceTimer
-    }
-
     private let lock = NSLock()
     private let timers = DispatchQueue(label: "mk3live.peak", qos: .userInteractive)
     private var bank = PadBank()
     private var response = PadResponse.default
-    private var gate = PadTriggerGate()
+    private let debounce: PadDebounce
     private var peaks = [Int: PeakState]()
-    private var pendingReleases = [Int: ReleaseState]()
     private var noteOnNS = [Int: UInt64]()
     private var activePeaks = [Int: Int]()
     private var recentStrikes = [Int: (timeNS: UInt64, peak: Int)]()
@@ -49,16 +42,16 @@ final class PerformancePads {
 
     /// Hardware bounce, release-debounce & crosstalk tuning (only applied to physical hardware strikes).
     var rearmLockoutNS: UInt64 {
-        get { lock.withLock { gate.rearmMaskNS } }
-        set { lock.withLock { gate.rearmMaskNS = newValue; gate.retriggerDecayNS = max(newValue, gate.retriggerDecayNS) } }
+        get { lock.withLock { debounce.trigger.rearmMaskNS } }
+        set { lock.withLock { debounce.trigger.rearmMaskNS = newValue; debounce.trigger.retriggerDecayNS = max(newValue, debounce.trigger.retriggerDecayNS) } }
     }
     var retriggerDecayNS: UInt64 {
-        get { lock.withLock { gate.retriggerDecayNS } }
-        set { lock.withLock { gate.retriggerDecayNS = max(gate.rearmMaskNS, newValue) } }
+        get { lock.withLock { debounce.trigger.retriggerDecayNS } }
+        set { lock.withLock { debounce.trigger.retriggerDecayNS = max(debounce.trigger.rearmMaskNS, newValue) } }
     }
     var releaseDebounceNS: UInt64 {
-        get { lock.withLock { gate.releaseDebounceNS } }
-        set { lock.withLock { gate.releaseDebounceNS = newValue } }
+        get { lock.withLock { debounce.trigger.releaseDebounceNS } }
+        set { lock.withLock { debounce.trigger.releaseDebounceNS = newValue } }
     }
     var crosstalkWindowNS: UInt64 = 4_000_000
     var crosstalkRatio: Double = 0.18
@@ -67,6 +60,7 @@ final class PerformancePads {
     var aftertouchSettleNS: UInt64 = 25_000_000
 
     init() {
+        debounce = PadDebounce(queue: timers, lock: lock)
         bank.apply(response)
     }
 
@@ -115,11 +109,7 @@ final class PerformancePads {
             let nowNS = clock()
             let pressLimit = bank.pressThreshold(for: pad)
             let releaseLimit = bank.releaseThreshold(for: pad)
-            // MK3 HID report 0x02 upper nibble: 0x1 = hardware Note-On, 0x2/0x3 = hardware Note-Off.
-            // Keep onset at the full pressLimit (preserving the full hysteresis band above releaseLimit)
-            // so light taps cannot chatter across a narrowed threshold margin.
-            let hardwareNoteOn = hardware && flags == 0x1 && pressure >= pressLimit
-            let hardwareNoteOff = hardware && (flags == 0x2 || flags == 0x3)
+            let hardwareNoteOff = PadDebounce.isNoteOff(flags: flags, hardware: hardware)
 
             if let peak = peaks[pad] {
                 if !hardwareNoteOff && now < peak.deadline {
@@ -168,7 +158,7 @@ final class PerformancePads {
                                           hardware: hardware, nowNS: nowNS)
                     return
                 }
-                cancelPendingRelease(pad)
+                debounce.cancel(pad)
                 activePeaks[pad] = max(activePeaks[pad] ?? 0, pressure)
                 if response.aftertouch,
                    let started = noteOnNS[pad],
@@ -183,19 +173,12 @@ final class PerformancePads {
 
             if hardwareNoteOff {
                 emit(pad, pressure: 0, shift: shifted, hardware: hardware, nowNS: nowNS)
-                gate.blockUntilRelease(pad, pressure: pressure, releaseLimit: releaseLimit)
+                debounce.trigger.blockUntilRelease(pad, pressure: pressure, releaseLimit: releaseLimit)
                 return
             }
 
-            let triggersOnset: Bool
-            if hardware {
-                triggersOnset = gate.observeIdle(pad, pressure: pressure, pressLimit: pressLimit,
-                                                 releaseLimit: releaseLimit,
-                                                 hardwareNoteOn: hardwareNoteOn, nowNS: nowNS)
-            } else {
-                triggersOnset = pressure >= pressLimit
-            }
-
+            let triggersOnset = debounce.accepts(pad, pressure: pressure, press: pressLimit, release: releaseLimit,
+                                                   flags: flags, hardware: hardware, now: nowNS)
             let shortcut = shifted
             if triggersOnset {
                 if velocity.windowMS > 0 && !shortcut {
@@ -223,56 +206,25 @@ final class PerformancePads {
         }
     }
 
-    private func cancelPendingRelease(_ pad: Int) {
-        if let pending = pendingReleases.removeValue(forKey: pad) {
-            pending.timer.cancel()
-        }
-    }
-
     private func handlePressureRelease(_ pad: Int, pressure: Int, releaseLimit: Int,
                                        hardware: Bool, nowNS: UInt64) {
-        guard hardware && gate.releaseDebounceNS > 0 else {
-            commitRelease(pad, pressure: pressure, releaseLimit: releaseLimit,
-                          hardware: hardware, blockTail: false, nowNS: nowNS)
-            return
-        }
-        if let pending = pendingReleases[pad] {
-            if nowNS >= pending.startedAt && nowNS - pending.startedAt >= gate.releaseDebounceNS {
-                commitRelease(pad, pressure: pressure, releaseLimit: releaseLimit,
-                              hardware: hardware, blockTail: false, nowNS: nowNS)
-            }
-            return
-        }
-        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: timers)
-        let deadline = DispatchTime.now() + .nanoseconds(Int(gate.releaseDebounceNS))
-        timer.setEventHandler { [weak self] in
+        let immediate = debounce.shouldRelease(pad, hardware: hardware, noteOff: false, now: nowNS) { [weak self] in
             guard let self else { return }
-            self.lock.withLock {
-                guard self.pendingReleases[pad]?.deadline == deadline else { return }
-                let currentRelease = self.bank.releaseThreshold(for: pad)
-                self.commitRelease(pad, pressure: 0, releaseLimit: currentRelease,
-                                   hardware: true, blockTail: false, nowNS: self.clock())
-            }
+            self.commitRelease(pad, pressure: 0, releaseLimit: self.bank.releaseThreshold(for: pad),
+                               hardware: true, blockTail: false, nowNS: self.clock())
         }
-        pendingReleases[pad] = ReleaseState(startedAt: nowNS, deadline: deadline, timer: timer)
-        timer.schedule(deadline: deadline, leeway: .nanoseconds(0))
-        timer.resume()
+        if immediate {
+            commitRelease(pad, pressure: pressure, releaseLimit: releaseLimit, hardware: hardware, blockTail: false, nowNS: nowNS)
+        }
     }
 
     private func commitRelease(_ pad: Int, pressure: Int, releaseLimit: Int,
                                hardware: Bool, blockTail: Bool, nowNS: UInt64) {
-        cancelPendingRelease(pad)
         let peak = activePeaks.removeValue(forKey: pad) ?? 0
         let wasDown = bank.isDown(pad)
         emit(pad, pressure: 0, shift: shifted, hardware: hardware, nowNS: nowNS)
-        if hardware {
-            if wasDown {
-                gate.recordRelease(pad, peak: peak, pressure: pressure,
-                                   releaseLimit: releaseLimit, nowNS: nowNS, blockTail: blockTail)
-            } else if blockTail {
-                gate.blockUntilRelease(pad, pressure: pressure, releaseLimit: releaseLimit)
-            }
-        }
+        debounce.commit(pad, wasDown: wasDown, peak: peak, pressure: pressure, release: releaseLimit,
+                        hardware: hardware, blockTail: blockTail, now: nowNS)
     }
 
     private func isCrosstalk(_ pad: Int, peak: Int, nowNS: UInt64) -> Bool {
@@ -358,11 +310,10 @@ final class PerformancePads {
             if waitForRelease { bank.suppressUntilRelease(Array(peaks.keys)) }
             for peak in peaks.values { peak.timer.cancel() }
             peaks.removeAll()
-            for pending in pendingReleases.values { pending.timer.cancel() }
-            pendingReleases.removeAll()
+            debounce.cancelAll()
             noteOnNS.removeAll()
             activePeaks.removeAll()
-            gate.reset()
+            debounce.trigger.reset()
             for message in bank.releaseAll(waitForRelease: waitForRelease) { send(message) }
             if let deferred = deferredNotes { bank.setNotes(deferred.0, chords: deferred.1); deferredNotes = nil }
         }

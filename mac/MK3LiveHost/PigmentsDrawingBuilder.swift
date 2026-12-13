@@ -208,7 +208,7 @@ struct PigmentsDrawingBuilder {
                                      polyRhythm: level("ArpSeq_PolyRhythm")))
     }
 
-    func visualization() -> PigmentsEditorView.Visualization {
+    func visualization() -> SoundEditorView.Visualization {
         var title = section.title
         var detail = page
         var drawing = PigmentsDrawing.none
@@ -244,7 +244,7 @@ struct PigmentsDrawingBuilder {
                 if drawnBypass("FX\(k + 1)_Bypass") { detail = "Bypassed · " + page }
             }
         }
-        return PigmentsEditorView.Visualization(kind: section.id, title: title, detail: detail, drawing: drawing)
+        return SoundEditorView.Visualization(kind: section.id, title: title, detail: detail, drawing: drawing)
     }
 
 }

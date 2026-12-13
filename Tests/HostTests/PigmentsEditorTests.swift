@@ -10,7 +10,7 @@ import XCTest
 // MARK: - Fixtures
 
 enum Fixture {
-    static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    static let root = repositoryRoot
 
     /// The catalog is loaded by path: `PigmentsCatalog.bundled()` can be nil when the tests run from the repo root.
     static func catalog() throws -> PigmentsCatalog {
@@ -163,7 +163,7 @@ final class Rig {
     func commands(_ action: String) -> [[String: Any]] { sent.filter { $0.action == action }.map(\.fields) }
     func forget() { sent.removeAll(); answered = 0 }
 
-    var view: PigmentsEditorView { editor.view(rows: []) }
+    var view: SoundEditorView { editor.view(rows: []) }
 
     func go(to section: String, subpage: Int = 0) {
         let at = editor.sections.firstIndex { $0.id == section } ?? 0
@@ -182,7 +182,7 @@ final class Rig {
 
     /// Navigates to the knob that drives `index` and touches it, so it becomes the mod assign target.
     @discardableResult
-    func touch(index: Int, erase: Bool = false) -> PigmentsEditor.KnobTouch? {
+    func touch(index: Int, erase: Bool = false) -> KnobTouch? {
         guard let spot = locate(index: index) else { return nil }
         go(to: spot.section)
         editor.selectSubpage(spot.subpage)
@@ -728,6 +728,56 @@ final class PigmentsEditorTests: XCTestCase {
         XCTAssertEqual(rig.view.footer, "Applied")
     }
 
+    func testLosingFocusCancelsQueuedReadsAndRestartsInterruptedBaseline() throws {
+        let rig = try Rig()
+        rig.editor.receive(device: rig.device)
+        rig.editor.readAll { _ in XCTFail("Old read escaped cancellation") }
+        let token = try XCTUnwrap(rig.commands("pigments.read").first?["token"] as? Int)
+        rig.editor.receive(device: nil)
+        rig.editor.receive(device: nil, read: PigmentsReadResult(token: token, start: 1, values: []))
+        rig.fire(upTo: 5)
+        XCTAssertEqual(rig.commands("pigments.read").count, 1)
+        rig.bind()
+        XCTAssertEqual(rig.commands("pigments.read").count, 2)
+        XCTAssertTrue(rig.commands("pigments.read").allSatisfy { $0["deviceId"] as? String == rig.device.id })
+    }
+
+    func testSecondRebuildCanBeCancelledDuringItsReadAfterAnyTerminalResult() throws {
+        for outcome in ["done", "failed", "error", "timeout"] {
+            let rig = try Rig()
+            rig.bind()
+            func stage() {
+                openMenu(rig, section: "engine1")
+                rig.editor.menuMove(1)
+                rig.editor.menuPush()
+                rig.editor.closeMenu()
+            }
+            stage()
+            pressApply(rig)
+            rig.pump()
+            let fields = try XCTUnwrap(rig.commands("pigments.rebuild").first)
+            let token = try XCTUnwrap(fields["token"] as? Int)
+            switch outcome {
+            case "timeout": rig.fire(upTo: 60)
+            case "error":
+                rig.editor.commandResult(CommandResult(action: "pigments.rebuild", ok: false,
+                                                       message: "Refused", retry: false, fields: fields))
+            default: rig.status(token, outcome)
+            }
+            XCTAssertFalse(rig.editor.rebuildInFlight)
+            if outcome == "done" { stage() }
+            pressApply(rig)
+            XCTAssertTrue(rig.editor.rebuildInFlight)
+            rig.editor.commandResult(CommandResult(action: "pigments.rebuild", ok: false,
+                                                   message: "Old error", retry: false, fields: fields))
+            XCTAssertTrue(rig.editor.rebuildInFlight, "A late failure must not end the next preparation")
+            rig.device.track = "Other"
+            rig.bind()
+            XCTAssertFalse(rig.editor.rebuildInFlight, outcome)
+            XCTAssertEqual(rig.commands("pigments.rebuild").count, 1)
+        }
+    }
+
     func testAFailedRebuildReportsLivesMessageAndUnblocks() throws {
         let rig = try Rig()
         rig.bind()
@@ -756,15 +806,34 @@ final class PigmentsEditorTests: XCTestCase {
         rig.pump()
         let first = try XCTUnwrap(rig.commands("pigments.rebuild").first)
         rig.scheduled.removeAll()
-        rig.editor.commandResult(CommandResult(action: "pigments.rebuild", ok: false, message: "not indexed", retry: true, fields: [:]))
+        rig.editor.commandResult(CommandResult(action: "pigments.rebuild", ok: false, message: "not indexed", retry: true, fields: first))
         rig.fire(upTo: 1)
         let rebuilds = rig.commands("pigments.rebuild")
         XCTAssertEqual(rebuilds.count, 2)
         XCTAssertEqual(rebuilds[1]["token"] as? Int, first["token"] as? Int)
         XCTAssertTrue(rig.editor.rebuildInFlight)
-        rig.editor.commandResult(CommandResult(action: "pigments.rebuild", ok: false, message: "The device is locked", retry: false, fields: [:]))
+        rig.editor.commandResult(CommandResult(action: "pigments.rebuild", ok: false, message: "The device is locked", retry: false, fields: first))
         XCTAssertFalse(rig.editor.rebuildInFlight)
         XCTAssertEqual(rig.view.footer, "The device is locked")
+    }
+
+    func testIndexRetryCannotFollowFocusToAnotherTrack() throws {
+        let rig = try Rig()
+        rig.bind()
+        openMenu(rig, section: "engine1")
+        rig.editor.menuMove(1)
+        rig.editor.menuPush()
+        rig.editor.closeMenu()
+        pressApply(rig)
+        rig.pump()
+        let fields = try XCTUnwrap(rig.commands("pigments.rebuild").first)
+        rig.device.track = "Other"
+        rig.bind()
+        rig.editor.commandResult(CommandResult(action: "pigments.rebuild", ok: false,
+                                               message: "Indexing", retry: true, fields: fields))
+        rig.fire(upTo: 1)
+        XCTAssertFalse(rig.editor.rebuildInFlight)
+        XCTAssertEqual(rig.commands("pigments.rebuild").count, 1)
     }
 
     func testARebuildThatNeverAnswersTimesOut() throws {
@@ -913,7 +982,7 @@ final class PigmentsEditorTests: XCTestCase {
         XCTAssertTrue(rig.editor.knobTurned(7, delta: 10, span: 127, fine: false))
         XCTAssertTrue(rig.commands("pigments.set").isEmpty, "ticks are gathered, not sent one by one")
         XCTAssertEqual(rig.editor.knobTouched(7, erase: false), .handled, "touching knob 8 to blend starts no gesture")
-        rig.fire(upTo: PigmentsEditor.blendInterval)
+        rig.fire(upTo: blendInterval)
         let blendSets = rig.commands("pigments.set")
         XCTAssertFalse(blendSets.isEmpty)
         XCTAssertEqual(blendSets.count, 1, "one write of the blend for both ticks")
@@ -1178,7 +1247,7 @@ final class PigmentsEditorTests: XCTestCase {
 
     // MARK: Faces
 
-    private func face(_ view: PigmentsEditorView, _ panel: Int) -> [UInt8] {
+    private func face(_ view: SoundEditorView, _ panel: Int) -> [UInt8] {
         MK3DisplayProtocol.rgb565(from: PanelFace.pigmentsEditor(view, panel: panel).render())
     }
 
@@ -1221,10 +1290,10 @@ final class PigmentsEditorTests: XCTestCase {
         rig.go(to: "engine2")
         XCTAssertTrue(rig.view.tiles.contains { $0.state == .hidden })
         XCTAssertNotEqual(face(rig.editor.view(rows: rows), 1), right)
-        let warned = PigmentsEditorView(tiles: plain.tiles, footer: "Not in window · D8 adds it", footerWarning: true)
-        XCTAssertNotEqual(face(warned, 1), face(PigmentsEditorView(tiles: plain.tiles), 1))
+        let warned = SoundEditorView(tiles: plain.tiles, footer: "Not in window · D8 adds it", footerWarning: true)
+        XCTAssertNotEqual(face(warned, 1), face(SoundEditorView(tiles: plain.tiles), 1))
         // An editor with no window yet still draws.
-        XCTAssertGreaterThan(Set(face(PigmentsEditorView(), 0)).count, 0)
+        XCTAssertGreaterThan(Set(face(SoundEditorView(), 0)).count, 0)
     }
 
     func testRendersAreIncrementalSafe() throws {

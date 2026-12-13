@@ -1,6 +1,6 @@
 # Plan: building Pigments sounds from the MK3
 
-Today the MK3 can browse 1,821 Pigments NKS presets, audition them, load them as `.adg` Racks and turn 61 fixed parameters (the NKS set in `scripts/export-pigments-racks.py` and `live/MK3Live/banks.py`). This plan extends that to building a sound from a starting point: every engine, filter, modulator and effect section, engine/filter/FX type changes, wavetable and sample choice, the modulation matrix, and saving the result. Pads keep playing the sound the whole time.
+Today the MK3 can browse 1,821 Pigments NKS presets, audition them, load them as `.adg` Racks and turn 61 fixed parameters (the NKS set in `live/MK3Live/instruments.json`). This plan extends that to building a sound from a starting point: every engine, filter, modulator and effect section, engine/filter/FX type changes, wavetable and sample choice, the modulation matrix, and saving the result. Pads keep playing the sound the whole time.
 
 *Revised 2026-12-07 after two reviews. First review: device identity and a saved copy of each device's state, a rebuild that keeps the device's position in the chain, controls that leave device navigation alone, value text and step counts read from Live, and drawings moved to Phase 5. Second review, from earlier Pigments bug fixes (`c2bbcd9`, `d932801`, `418d0ee`, `7be2fa1`, `bdab01f`):*
 - *IDs are hashes of the state, kept in the Rack's chain name.*

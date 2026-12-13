@@ -54,6 +54,26 @@ class MakePlayableTests(unittest.TestCase):
         self.synth = midi_track("Synth")
         self.song = LiveSong([self.drums, self.hardware, self.synth], self.synth)
 
+    def test_auto_arm_survives_refused_routing_and_monitor_changes(self):
+        class ReadOnlyInput:
+            has_midi_input = can_be_armed = True
+            arm = False
+            is_frozen = False
+            name = "Synth"
+            available_input_routing_types = [Obj(display_name="MK3 Performance")]
+            input_routing_type = property(lambda self: Obj(display_name="No Input"))
+            current_monitoring_state = property(lambda self: 2)
+
+        target = ReadOnlyInput()
+        self.song.tracks[2] = target
+        self.song.view.selected_track = self.drums
+        self.assertTrue(Transport().apply(dict(action="track.select", index=2, autoArm=True), self.song))
+        self.assertTrue(target.arm)
+        self.assertFalse(self.drums.arm)
+        self.assertFalse(self.hardware.arm)
+        self.assertFalse(make_playable(self.song)[0], "A refused explicit routing request must not report success")
+        self.assertEqual(self.song.undo_steps, ["begin", "end"])
+
     def test_routes_arms_and_only_disarms_other_mk3_tracks(self):
         self.assertTrue(can_make_playable(self.song, self.drums))
         ok, message = make_playable(self.song)

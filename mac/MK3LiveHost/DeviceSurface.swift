@@ -14,7 +14,7 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
     private var lastLights = MK3LEDFrame()
     private var lightsPending = false
     private var latched = Set<MK3Button>()
-    private var dragRemainder = [HardwareControl: CGFloat]()
+    private var dragRemainder = [HardwareControl: StepAccumulator]()
     /// Shows verification evidence and inspects controls instead of playing them.
     var checking = false {
         didSet {
@@ -615,17 +615,14 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         case .encoder, .button(.navTouch): target = .encoder
         default: return
         }
-        let total = (dragRemainder[target] ?? 0) + points
         if target == .encoder {
-            let steps = Int(total / 14)
-            dragRemainder[target] = total - CGFloat(steps) * 14
+            let steps = dragRemainder[target, default: StepAccumulator()].add(Double(points), threshold: 14)
             if steps != 0 {
                 host.controls.axis(steps)
                 buttons[.encoder]?.angle += CGFloat(steps) * 0.3
             }
         } else if case .knob(let i) = target {
-            let delta = Int(total)
-            dragRemainder[target] = total - CGFloat(delta)
+            let delta = dragRemainder[target, default: StepAccumulator()].add(Double(points), threshold: 1)
             if delta != 0 {
                 host.turnKnob(i, delta: delta, span: 256)
                 turn(target, delta: delta, span: 256)

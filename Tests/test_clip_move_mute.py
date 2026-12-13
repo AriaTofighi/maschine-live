@@ -196,7 +196,6 @@ class ClipCommandTests(unittest.TestCase):
 
     def command(self, action, **fields):
         fields.setdefault("generation", self.transport.pages.generation)
-        self.transport.message = None
         ok = self.transport.apply(dict(action=action, **fields), self.song)
         return ok, self.transport.message
 

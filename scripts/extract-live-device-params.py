@@ -4,7 +4,7 @@
 Live ships them as Python 3.11 bytecode in its MIDI Remote Scripts: `_Generic/device_parameters` names every
 parameter of every native device, and `ableton/v3/control_surface/default_bank_definitions` holds Ableton's banks.
 This reads those `.pyc` files with a small marshal reader and a stack evaluator that only understands constant
-module and class bodies, and writes `mac/NativeSynthKit/Resources/live-params.json`.
+module and class bodies, and writes `Tests/NativeSynthKitTests/live-params.json`.
 
     python3 -I scripts/extract-live-device-params.py ["/Applications/Ableton Live 12 Suite.app"]
 """
@@ -14,8 +14,8 @@ import plistlib
 import sys
 from pathlib import Path
 
-SYNTHS = ["InstrumentVector", "Drift", "InstrumentMeld", "Operator", "UltraAnalog", "Collision", "StringStudio",
-          "LoungeLizard", "OriginalSimpler", "DrumCell"]
+CATALOG = Path(__file__).resolve().parents[1] / "live/MK3Live/instruments.json"
+SYNTHS = [cls for cls, _ in json.loads(CATALOG.read_text())["synths"]]
 
 
 class Code:
@@ -366,7 +366,7 @@ def main():
             title = "Main" if "MAIN" in str(title) else str(title)
             device_banks.append({"title": title, "params": [_resolve(names, p) for p in params]})
         out["devices"][cls] = {"names": list(dict.fromkeys(ordered)), "banks": device_banks}
-    target = Path(__file__).resolve().parents[1] / "mac/NativeSynthKit/Resources/live-params.json"
+    target = Path(__file__).resolve().parents[1] / "Tests/NativeSynthKitTests/live-params.json"
     target.write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n")
     print("Wrote %s (Live %s)" % (target, out["liveVersion"]))
 

@@ -1,13 +1,10 @@
 """Device on/off and delete, and Rack macro variations, with a message for each."""
 
-LIVE_ERRORS = (AttributeError, RuntimeError, TypeError, ValueError, IndexError)
+from .interop import LIVE_ERRORS, name_of as live_name, undo_step
 
 
 def name_of(obj, fallback="device"):
-    try:
-        return str(obj.name)[:32] or fallback
-    except LIVE_ERRORS:
-        return fallback
+    return live_name(obj, 32) or fallback
 
 
 def toggle(device):
@@ -36,13 +33,11 @@ def delete(song, device):
     except LIVE_ERRORS:
         return False, "Can't find where " + name_of(device) + " is"
     name = name_of(device)
-    song.begin_undo_step()
     try:
-        parent.delete_device(index)
+        with undo_step(song):
+            parent.delete_device(index)
     except LIVE_ERRORS:
         return False, "Live can't delete " + name
-    finally:
-        song.end_undo_step()
     return True, "Deleted " + name
 
 

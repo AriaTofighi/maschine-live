@@ -419,6 +419,16 @@ final class InputTests: XCTestCase {
                                        hardwareNoteOn: false, nowNS: t + 56_000_000))
     }
 
+    func testExpiredDebounceCanScheduleAnotherReleaseWithoutCallerCleanup() {
+        let gate = PadDebounce()
+        gate.trigger.releaseDebounceNS = 1_000_000
+        let first = expectation(description: "release")
+        XCTAssertFalse(gate.shouldRelease(0, hardware: true, noteOff: false, now: 0) { first.fulfill() })
+        wait(for: [first], timeout: 1)
+        XCTAssertFalse(gate.shouldRelease(0, hardware: true, noteOff: false, now: 2_000_000) { XCTFail("Cancelled") })
+        gate.cancelAll()
+    }
+
     func testLightTapBounceMidPeakDipAndReleaseDebounceDoNotDoubleTrigger() {
         let pads = PerformancePads()
         var nowNS: UInt64 = 1_000_000_000

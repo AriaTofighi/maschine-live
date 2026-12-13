@@ -4,6 +4,8 @@ import virtual_live
 from MK3Live.events import automate, edit_notes
 from MK3Live.pages import Pages
 from MK3Live.studio import Studio
+from MK3Live.automation_pass import AutomationPass
+from MK3Live.interop import EditUnavailable
 
 
 class StudioTests(unittest.TestCase):
@@ -32,6 +34,17 @@ class StudioTests(unittest.TestCase):
             loop=False,
             session_automation_record=False,
         )
+
+    def test_automation_prerequisites_and_unexpected_live_errors_have_distinct_messages(self):
+        self.song.record_mode = False
+        with self.assertRaisesRegex(EditUnavailable, "Start Arrangement recording"):
+            AutomationPass(self.song, self.p, None, False)
+        pages = Pages()
+        def stale_binding(*args):
+            raise RuntimeError("private wrapper error")
+        pages.studio.bind = stale_binding
+        self.assertFalse(pages.studio.apply(pages, self.song, dict(action="page.soft")))
+        self.assertEqual(pages.notice, "Live refused the edit")
 
     def test_automation_is_scaled_and_grouped(self):
         values = []

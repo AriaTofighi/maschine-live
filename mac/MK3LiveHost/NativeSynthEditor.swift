@@ -26,22 +26,21 @@ final class NativeSynthEditor: SoundEditor {
     var showDevicePage: () -> Void = {}
     /// "Browse presets…": Live's browser on the synth's presets.
     var openBrowser: (String) -> Void = { _ in }
-    var layouts: NativeLayoutFile?
+    let layouts: NativeLayoutFile?
     var store = NativePatchStore()
 
-    static let order = ["InstrumentVector", "Drift", "InstrumentMeld", "Operator", "UltraAnalog", "Collision", "StringStudio",
-                        "LoungeLizard", "OriginalSimpler", "DrumCell"]
-    static let kinds = ["InstrumentVector": "Wavetable", "Drift": "Drift", "InstrumentMeld": "Meld", "Operator": "Operator",
-                        "UltraAnalog": "Analog", "Collision": "Collision", "StringStudio": "Tension", "LoungeLizard": "Electric",
-                        "OriginalSimpler": "Simpler", "DrumCell": "Drum Sampler"]
+    private static let catalog = NativeLayoutFile.bundled()
+    private let order: [String]
+    private let kinds: [String: String]
     static let readChunk = 128
     static let writeChunk = 64
     static let maxWatch = 48
-    static let blendInterval: TimeInterval = 0.06
     static let auditionDelay: TimeInterval = 0.15
 
-    init(layouts: NativeLayoutFile? = NativeLayoutFile.bundled()) {
+    init(layouts: NativeLayoutFile? = NativeSynthEditor.catalog) {
         self.layouts = layouts
+        kinds = layouts?.devices.mapValues(\.title) ?? [:]
+        order = layouts?.order ?? kinds.keys.sorted()
     }
 
     // MARK: - What Live reports
@@ -53,54 +52,39 @@ final class NativeSynthEditor: SoundEditor {
     private var watched = [Int: SynthValues.Watched]()
     private var options = [String: [String]]()
     private var matrix: SynthMatrix?
-    private var rows = [ControlPage.Row]()
     private var pageBanks: [String]?
     private var pageMode: String?
 
     // MARK: - Editor state
 
-    private struct Place {
-        var section: String?
-        var subpages = [String: Int]()
-    }
-    private var places = [String: Place]()
-    private var placeKey = ""
-    private var place = Place()
+    private var navigation = SectionNavigator()
 
     /// The last touched knob: what SAMPLING routes to and its pads light for.
     private(set) var target: (knob: Int, index: Int)?
     private var modHeld = false
     private var activeSource: Int?
-    private var amountRemainder = 0.0
+    private var amountRemainder = StepAccumulator()
 
     private struct Picker {
         var item: BoundSynth.Menu
         var options: [String]
         var index: Int
         var original: Int
-        var auditioned: Bool
+        var auditioned: Int?
     }
     private struct Menu {
         var index = 0
         var picker: Picker?
     }
-    private var menu: Menu?
+    private var menu: Menu? { didSet { if menu?.picker == nil { auditionToken += 1 } } }
     private var auditionToken = 0
 
-    /// The New synth menu (SHIFT+PLUG-IN): level 0 lists the synths, level 1 a synth's Init, patches and presets.
-    private final class Launcher {
-        var patches: [[String]]?
-        var index = 0
-        var cls: String?
-        var items = [String]()
-        var parentIndex = 0
-    }
-    private var launcher: Launcher?
+    private var launcher: SynthLauncher?
     private var loadToken = 0
     private var pendingLoad: (token: Int, cls: String, patch: NativePatch?)?
     private var pendingRecall: (id: Int, patch: NativePatch)?
 
-    private var message: (text: String, until: Date, warning: Bool)?
+    private let message = FlashMessage()
 
     private struct Snapshot {
         var values: [Int: Double]
@@ -111,16 +95,9 @@ final class NativeSynthEditor: SoundEditor {
         var key = ""
         var baseline: [Int: Double]?
         var baselinePending = false
-        var snapshots: [Snapshot?] = [nil, nil]
-        var nextStore = 0
-        var lastRecalled: Int?
+        let blend = SnapshotBlend<Snapshot>()
     }
     private var session = Session()
-    private var blendOpen = false
-    private var blendFraction = 0.0
-    private var pendingBlend: UUID?
-    private var blendToken = 0
-
     private struct BankRequest: Equatable {
         var key: String
         var scope: String
@@ -132,19 +109,15 @@ final class NativeSynthEditor: SoundEditor {
     private var sentBank: BankRequest?
     private var sentBankAt = Date.distantPast
 
-    private var readToken = 0
-    private var pendingRead: Read?
-    private var readQueue = [(Read.Result?) -> Void]()
+    private let reads = ReadQueue<Read, Read.Result>()
     struct Read {
         typealias Result = (norms: [Int: Double], raws: [Int: Double], quantized: Set<Int>)
-        var token: Int
         var id: Int
         var next: Int
         var total: Int
         var norms = [Int: Double]()
         var raws = [Int: Double]()
         var quantized = Set<Int>()
-        var completion: (Result?) -> Void
     }
 
     // MARK: - Session
@@ -156,20 +129,21 @@ final class NativeSynthEditor: SoundEditor {
         watched = [:]
         options = [:]
         matrix = nil
-        rows = []
         menu = nil
         launcher = nil
         modHeld = false
         target = nil
         sentBank = nil
-        pendingRead = nil
-        readQueue = []
+        reads.cancel()
+        navigation = SectionNavigator()
+        message.clear()
+        namesByLayout.removeAll()
+        pageBanks = nil
+        pageMode = nil
+        activeSource = nil
         pendingLoad = nil
         pendingRecall = nil
         session = Session()
-        pendingBlend = nil
-        blendToken += 1
-        blendOpen = false
     }
 
     // MARK: - Activity
@@ -180,7 +154,9 @@ final class NativeSynthEditor: SoundEditor {
     var menuOpen: Bool { menu != nil || launcher != nil }
     var launcherOpen: Bool { launcher != nil }
     var hasMK3State: Bool { isActive }
-    var guideName: String { device.map { Self.kinds[$0.cls] ?? $0.kind } ?? "Synth" }
+    var guideName: String { "Synth" }
+    var commandPrefix: String { "synth." }
+    private var synthName: String { device.map { kinds[$0.cls] ?? $0.kind } ?? "Synth" }
     var d8Highlighted: Bool { menuOpen }
 
     // MARK: - Live state
@@ -188,38 +164,40 @@ final class NativeSynthEditor: SoundEditor {
     func receive(device next: NativeSynthDevice?, values: SynthValues? = nil, options nextOptions: SynthOptions? = nil,
                  matrix nextMatrix: SynthMatrix? = nil, read: SynthReadResult? = nil, load: SynthLoadStatus? = nil) {
         receiveLoad(load)
-        receiveRead(read)
-        let previousID = device?.id
+        if device?.id != next?.id || device?.layout != next?.layout {
+            // Other pages temporarily hide the device. Keep its snapshots until a different identity binds.
+            reads.cancel()
+            session.baselinePending = false
+            session.blend.close()
+            menu = nil
+            target = nil
+            modHeld = false
+            activeSource = nil
+            watched = [:]
+            options = [:]
+            matrix = nil
+            sentBank = nil
+        }
         device = next
         guard let next else {
-            if previousID != nil { menu = nil; modHeld = false }
             bound = nil
             boundKey = ""
             return
         }
         if !next.names.isEmpty { namesByLayout[next.layout] = next.names }
-        if previousID != next.id {
-            menu = nil
-            target = nil
-            activeSource = nil
-            watched = [:]
-            options = [:]
-            matrix = nil
-            blendOpen = false
-        }
         if let values, values.id == next.id {
             watched = Dictionary(values.values.map { ($0.index, $0) }, uniquingKeysWith: { _, b in b })
         }
         if let nextOptions, nextOptions.id == next.id { options = nextOptions.options }
         matrix = nextMatrix?.id == next.id ? nextMatrix : nil
         rebind()
+        receiveRead(read)
         recallIfReady()
         syncBank()
     }
 
     /// The Device page (or pads' sound page) Live shows: its rows carry the bound knobs' values and Live's text.
     func receive(page: ControlPage?) {
-        rows = page?.rows ?? []
         pageBanks = page?.banks
         pageMode = page?.mode
         // Live drops a bank whose device changed under it; ask again once the page shows something else.
@@ -242,23 +220,14 @@ final class NativeSynthEditor: SoundEditor {
             return
         }
         let key = "\(device.id)|\(device.layout)"
-        if key != boundKey {
+        let newlyBound = key != boundKey
+        if newlyBound {
             bound = NativeLayoutBinder.bind(cls: device.cls, layout: layouts?.devices[device.cls], names: names)
             boundKey = key
         }
-        let newPlace = Self.placeKey(of: device)
-        if newPlace != placeKey {
-            if !placeKey.isEmpty { places[placeKey] = place }
-            placeKey = newPlace
-            place = places[newPlace] ?? Place()
-        }
-        let sessionKey = "\(device.id)"
-        if session.key != sessionKey {
-            pendingBlend = nil
-            blendToken += 1
-            session = Session(key: sessionKey)
-            requestBaseline()
-        }
+        navigation.focus(Self.placeKey(of: device))
+        if session.key != key { session = Session(key: key) }
+        if newlyBound, session.baseline == nil { requestBaseline() }
     }
 
     // MARK: - Navigation
@@ -274,7 +243,7 @@ final class NativeSynthEditor: SoundEditor {
 
     var sectionIndex: Int {
         let all = sections
-        return all.firstIndex { $0.id == place.section } ?? 0
+        return all.firstIndex { $0.id == navigation.place.section } ?? 0
     }
 
     var currentSection: BoundSynth.Section? {
@@ -284,7 +253,7 @@ final class NativeSynthEditor: SoundEditor {
 
     var subpageIndex: Int {
         guard let section = currentSection else { return 0 }
-        return min(place.subpages[section.id] ?? 0, max(0, section.pages.count - 1))
+        return min(navigation.place.subpages[section.id] ?? 0, max(0, section.pages.count - 1))
     }
 
     var currentPage: BoundSynth.Page? {
@@ -295,7 +264,7 @@ final class NativeSynthEditor: SoundEditor {
     private func navigated() {
         menu = nil
         target = nil
-        places[placeKey] = place
+        session.blend.close()
         syncBank()
         onChange()
     }
@@ -304,8 +273,7 @@ final class NativeSynthEditor: SoundEditor {
         guard isActive, launcher == nil else { return }
         let all = sections
         guard !all.isEmpty else { return }
-        let next = max(0, min(all.count - 1, sectionIndex + delta))
-        place.section = all[next].id
+        navigation.step(delta, ids: all.map(\.id))
         navigated()
     }
 
@@ -315,16 +283,13 @@ final class NativeSynthEditor: SoundEditor {
         let all = sections
         var groups: [String] = []
         for s in all where !groups.contains(s.group) { groups.append(s.group) }
-        guard let at = groups.firstIndex(of: section.group) else { return }
-        let next = max(0, min(groups.count - 1, at + delta))
-        place.section = all.first { $0.group == groups[next] }?.id
+        guard navigation.group(delta, current: section.group, groups: groups, sections: all.map { ($0.id, $0.group) }) else { return }
         navigated()
     }
 
     func selectSubpage(_ index: Int) {
         guard isActive, launcher == nil, let section = currentSection, section.pages.indices.contains(index) else { return }
-        place.section = section.id
-        place.subpages[section.id] = index
+        navigation.select(index, section: section.id)
         navigated()
     }
 
@@ -393,23 +358,24 @@ final class NativeSynthEditor: SoundEditor {
 
     func readAll(_ completion: @escaping (Read.Result?) -> Void) {
         guard let device, device.count > 1 else { return completion(nil) }
-        if pendingRead != nil {
-            readQueue.append(completion)
-            return
-        }
-        readToken += 1
-        pendingRead = Read(token: readToken, id: device.id, next: 1, total: device.count, completion: completion)
-        requestChunk()
+        reads.enqueue(Read(id: device.id, next: 1, total: device.count), completion: completion, start: requestChunk)
     }
 
     private func requestChunk() {
-        guard let read = pendingRead else { return }
-        send("synth.read", ["token": read.token, "start": read.next, "count": min(Self.readChunk, read.total - read.next),
+        guard let read = reads.request else { return }
+        issueChunk(read)
+    }
+
+    private func issueChunk(_ read: Read) {
+        let token = reads.issue(read, schedule: schedule) { [weak self] in self?.finishRead(nil) }
+        send("synth.read", ["token": token, "start": read.next, "count": min(Self.readChunk, read.total - read.next),
                             "deviceId": read.id])
     }
 
     private func receiveRead(_ result: SynthReadResult?) {
-        guard let result, var read = pendingRead, result.token == read.token, result.start == read.next else { return }
+        guard let result, var read = reads.request, result.token == reads.token else { return }
+        guard result.id == read.id, result.start == read.next, result.total == 0 || result.total == read.total,
+              result.values.count == min(Self.readChunk, read.total - read.next) else { finishRead(nil); return }
         for (offset, norm) in result.values.enumerated() {
             let index = result.start + offset
             read.norms[index] = norm
@@ -417,25 +383,15 @@ final class NativeSynthEditor: SoundEditor {
             if result.quantized.indices.contains(offset), result.quantized[offset] != 0 { read.quantized.insert(index) }
         }
         read.next = result.start + result.values.count
-        if result.total > 0 { read.total = result.total }
-        if result.values.isEmpty || read.next >= read.total {
+        if read.next == read.total {
             finishRead((read.norms, read.raws, read.quantized))
         } else {
-            readToken += 1
-            read.token = readToken
-            pendingRead = read
-            requestChunk()
+            issueChunk(read)
         }
     }
 
     private func finishRead(_ result: Read.Result?) {
-        let completion = pendingRead?.completion
-        pendingRead = nil
-        completion?(result)
-        if !readQueue.isEmpty {
-            let next = readQueue.removeFirst()
-            readAll(next)
-        }
+        reads.finish(result, start: requestChunk)
     }
 
     private func requestBaseline() {
@@ -463,10 +419,10 @@ final class NativeSynthEditor: SoundEditor {
         return names[index]
     }
 
-    func knobTouched(_ knob: Int, erase: Bool) -> PigmentsEditor.KnobTouch {
+    func knobTouched(_ knob: Int, erase: Bool) -> KnobTouch {
         guard isActive, launcher == nil else { return .gesture }
-        if blendOpen && knob == 7 && !modHeld {
-            scheduleBlendClose()
+        if session.blend.isOpen && knob == 7 && !modHeld {
+            session.blend.renew(schedule: schedule, changed: onChange)
             return .handled
         }
         guard let index = index(at: knob) else {
@@ -475,7 +431,7 @@ final class NativeSynthEditor: SoundEditor {
         }
         if target?.index != index { activeSource = nil }
         target = (knob, index)
-        amountRemainder = 0
+        amountRemainder = StepAccumulator()
         if modHeld { pickActiveSource(); return .handled }
         if isDisabled(index) {
             flash("\(name(index)) is mapped to a Macro or automated", warning: true)
@@ -499,7 +455,7 @@ final class NativeSynthEditor: SoundEditor {
 
     func knobTurned(_ knob: Int, delta: Int, span: Int, fine: Bool) -> Bool {
         guard isActive, launcher == nil else { return false }
-        if blendOpen && knob == 7 {
+        if session.blend.isOpen && knob == 7 {
             turnBlend(delta: delta, span: span)
             return true
         }
@@ -510,10 +466,8 @@ final class NativeSynthEditor: SoundEditor {
                 activeSource = nil
                 pickActiveSource()
             }
-            amountRemainder += Double(delta) * 127 / Double(max(1, span))
-            let steps = Int(amountRemainder)
+            let steps = amountRemainder.turn(delta, span: span)
             if steps != 0 {
-                amountRemainder -= Double(steps)
                 nudgeAmount(steps: steps, fine: fine)
             }
             return true
@@ -584,7 +538,7 @@ final class NativeSynthEditor: SoundEditor {
     }
 
     func closeMenu() {
-        if let picker = menu?.picker, picker.auditioned, picker.index != picker.original { apply(picker.item, choice: picker.original) }
+        if let picker = menu?.picker, let sent = picker.auditioned, sent != picker.original { apply(picker.item, choice: picker.original) }
         menu = nil
         launcher = nil
         onChange()
@@ -592,19 +546,14 @@ final class NativeSynthEditor: SoundEditor {
 
     func menuBack() {
         if let launcher {
-            if launcher.cls != nil {
-                launcher.cls = nil
-                launcher.index = launcher.parentIndex
-            } else {
-                self.launcher = nil
-            }
+            if !launcher.back() { self.launcher = nil }
             onChange()
             return
         }
         guard var current = menu else { return }
         if let picker = current.picker {
             // Leaving an auditioned list puts the original back.
-            if picker.auditioned, picker.index != picker.original { apply(picker.item, choice: picker.original) }
+            if let sent = picker.auditioned, sent != picker.original { apply(picker.item, choice: picker.original) }
             current.picker = nil
             menu = current
         } else {
@@ -615,8 +564,7 @@ final class NativeSynthEditor: SoundEditor {
 
     func menuMove(_ delta: Int) {
         if let launcher {
-            let count = launcher.cls == nil ? Self.order.count : launcher.items.count
-            launcher.index = max(0, min(count - 1, launcher.index + delta))
+            launcher.move(delta)
             onChange()
             return
         }
@@ -624,7 +572,6 @@ final class NativeSynthEditor: SoundEditor {
         if var picker = current.picker {
             picker.index = max(0, min(picker.options.count - 1, picker.index + delta))
             if case .param(_, _, true) = picker.item {
-                picker.auditioned = true
                 auditionToken += 1
                 let token = auditionToken
                 let item = picker.item
@@ -632,6 +579,7 @@ final class NativeSynthEditor: SoundEditor {
                 // Turning through 100 wavetables would queue 100 loads: send the one it rests on.
                 schedule(Self.auditionDelay) { [weak self] in
                     guard let self, self.auditionToken == token else { return }
+                    self.menu?.picker?.auditioned = choice
                     self.apply(item, choice: choice)
                 }
             }
@@ -648,7 +596,7 @@ final class NativeSynthEditor: SoundEditor {
         guard var current = menu else { return }
         if let picker = current.picker {
             auditionToken += 1
-            if !picker.auditioned || picker.index != currentChoice(for: picker.item) { apply(picker.item, choice: picker.index) }
+            if picker.index != picker.auditioned { apply(picker.item, choice: picker.index) }
             current.picker = nil
             menu = current
             flash("\(picker.item.title): \(picker.options.indices.contains(picker.index) ? picker.options[picker.index] : "")")
@@ -671,7 +619,7 @@ final class NativeSynthEditor: SoundEditor {
             return
         }
         let at = currentChoice(for: item) ?? 0
-        current.picker = Picker(item: item, options: list, index: at, original: at, auditioned: false)
+        current.picker = Picker(item: item, options: list, index: at, original: at, auditioned: nil)
         menu = current
         onChange()
     }
@@ -693,43 +641,25 @@ final class NativeSynthEditor: SoundEditor {
 
     func openLauncher() {
         menu = nil
-        let current = Launcher()
+        let current = SynthLauncher(order: order, kinds: kinds, store: store)
         launcher = current
-        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak current, store] in
-            let patches = Self.order.map(store.list)
-            DispatchQueue.main.async { [weak self, weak current] in
-                guard let self, let current, self.launcher === current else { return }
-                current.patches = patches
-                if current.cls == nil { self.onChange() }
-            }
-        }
+        current.scan { [weak self] in self?.onChange() }
         onChange()
     }
 
     private func launcherPush() {
-        guard let current = launcher else { return }
-        guard let cls = current.cls else {
-            let cls = Self.order[current.index]
-            current.parentIndex = current.index
-            current.cls = cls
-            // An immediate push may beat the scan. Resolve just that folder and
-            // freeze the visible choices so a late completion cannot shift selection.
-            let names = current.patches?[current.index] ?? store.list(cls)
-            current.items = ["Init"] + names + ["Browse presets…"]
-            current.index = 0
-            onChange()
-            return
-        }
-        let item = current.items[current.index]
-        let kind = Self.kinds[cls] ?? cls
+        guard let selection = launcher?.choose() else { onChange(); return }
         launcher = nil
-        if item == "Browse presets…" {
+        let cls = selection.cls
+        let kind = kinds[cls] ?? cls
+        var patch: NativePatch?
+        switch selection.action {
+        case .browse:
             openBrowser(kind)
             onChange()
             return
-        }
-        var patch: NativePatch?
-        if item != "Init" {
+        case .initial: break
+        case .patch(let item):
             do { patch = try store.load(cls, name: item) } catch {
                 flash("Couldn't open \(item)", warning: true)
                 onChange()
@@ -752,10 +682,10 @@ final class NativeSynthEditor: SoundEditor {
                 pendingRecall = (id, patch)
                 flash("Loading \(patch.name)…")
             } else {
-                flash("\(Self.kinds[pending.cls] ?? pending.cls) ready")
+                flash("\(kinds[pending.cls] ?? pending.cls) ready")
             }
         } else {
-            flash(status.message.isEmpty ? "Couldn't load \(Self.kinds[pending.cls] ?? pending.cls)" : status.message, warning: true)
+            flash(status.message.isEmpty ? "Couldn't load \(kinds[pending.cls] ?? pending.cls)" : status.message, warning: true)
         }
         onChange()
     }
@@ -804,9 +734,9 @@ final class NativeSynthEditor: SoundEditor {
     func setModAssign(_ down: Bool) {
         guard modHeld != down else { return }
         modHeld = down
-        amountRemainder = 0
+        amountRemainder = StepAccumulator()
         if down {
-            if bound?.mod == nil, isActive { flash("\(guideName) has no modulation to assign from the MK3") }
+            if bound?.mod == nil, isActive { flash("\(synthName) has no modulation to assign from the MK3") }
             pickActiveSource()
         }
         onChange()
@@ -883,8 +813,7 @@ final class NativeSynthEditor: SoundEditor {
     }
 
     static func amountText(_ amount: Double) -> String {
-        let percent = Int((amount * 100).rounded())
-        return percent > 0 ? "+\(percent)%" : "\(percent)%"
+        Modulation.text(amount)
     }
 
     func modPad(printed: Int, erase: Bool, page: Int) -> Bool {
@@ -976,7 +905,7 @@ final class NativeSynthEditor: SoundEditor {
             return
         }
         activeSource = source
-        let step = Double(steps) * (fine ? 0.002 : 0.01)
+        let step = Modulation.delta(steps, fine: fine)
         if bound.mod == "wavetable" {
             guard let row = matrixRow(for: target.index), let current = matrix?.rows[row].amounts[source] else { return }
             let next = max(-1, min(1, current + step))
@@ -998,7 +927,6 @@ final class NativeSynthEditor: SoundEditor {
 
     func storeSnapshot() {
         guard isActive else { return }
-        let slot = session.nextStore
         let key = session.key
         let props = device?.props ?? [:]
         readAll { [weak self] result in
@@ -1008,9 +936,8 @@ final class NativeSynthEditor: SoundEditor {
                 self.onChange()
                 return
             }
-            self.session.snapshots[slot] = Snapshot(values: result.norms, quantized: result.quantized, props: props)
-            self.session.nextStore = (slot + 1) % 2
-            self.flash("Stored snapshot \(slot == 0 ? "A" : "B")")
+            let slot = self.session.blend.store(Snapshot(values: result.norms, quantized: result.quantized, props: props))
+            self.flash("Stored snapshot \(slot)")
             self.onChange()
         }
     }
@@ -1018,56 +945,24 @@ final class NativeSynthEditor: SoundEditor {
     /// MACRO: snapshot A, then B. Knob 8 then blends A to B. Properties and the matrix change only on a recall.
     func recallSnapshot() {
         guard isActive else { return }
-        let have = session.snapshots.indices.filter { session.snapshots[$0] != nil }
-        guard !have.isEmpty else {
-            flash("No snapshot yet · SHIFT + MACRO stores one")
-            onChange()
-            return
-        }
-        let next: Int
-        if let last = session.lastRecalled, have.count > 1 { next = have.first { $0 != last } ?? have[0] } else { next = have[0] }
-        session.lastRecalled = next
-        if let snapshot = session.snapshots[next] {
+        let notice = session.blend.recall(schedule: schedule, changed: onChange) { snapshot in
             sendValues(snapshot.values, undo: true)
             for (name, value) in snapshot.props.sorted(by: { $0.key < $1.key }) where device?.props[name] != value {
                 send("synth.prop", targeted(["name": name, "value": value]))
             }
         }
-        blendOpen = session.snapshots[0] != nil && session.snapshots[1] != nil
-        blendFraction = next == 0 ? 0 : 1
-        scheduleBlendClose()
-        flash("Snapshot \(next == 0 ? "A" : "B")" + (blendOpen ? " · knob 8 blends A to B" : ""))
+        flash(notice)
         onChange()
     }
 
-    private func scheduleBlendClose() {
-        blendToken += 1
-        let token = blendToken
-        schedule(4) { [weak self] in
-            guard let self, self.blendToken == token, self.blendOpen else { return }
-            self.blendOpen = false
-            self.onChange()
-        }
-    }
-
     private func turnBlend(delta: Int, span: Int) {
-        guard session.snapshots[0] != nil, session.snapshots[1] != nil else { return }
-        blendFraction = max(0, min(1, blendFraction + Double(delta) / Double(max(1, span))))
-        scheduleBlendClose()
-        guard pendingBlend == nil else { return }
-        let request = UUID()
-        pendingBlend = request
-        schedule(Self.blendInterval) { [weak self] in
-            guard let self, self.pendingBlend == request else { return }
-            self.pendingBlend = nil
-            self.sendBlend()
-        }
+        session.blend.turn(delta, span: span, schedule: schedule, changed: onChange) { [weak self] in self?.sendBlend() }
     }
 
     /// Values between A and B. A quantized parameter (a wave, a filter type) switches at the halfway point; a blend
     /// sweep is not an Undo step.
     func blended(_ fraction: Double) -> [Int: Double] {
-        guard let a = session.snapshots[0], let b = session.snapshots[1] else { return [:] }
+        guard let a = session.blend.slots[0], let b = session.blend.slots[1] else { return [:] }
         var out = [Int: Double]()
         for (index, from) in a.values {
             guard let to = b.values[index], abs(to - from) > 1e-6 else { continue }
@@ -1082,7 +977,7 @@ final class NativeSynthEditor: SoundEditor {
 
     private func sendBlend() {
         guard isActive else { return }
-        sendValues(blended(blendFraction), undo: false)
+        sendValues(blended(session.blend.fraction), undo: false)
         onChange()
     }
 
@@ -1120,7 +1015,7 @@ final class NativeSynthEditor: SoundEditor {
 
     func save() {
         guard isActive, let device else { return }
-        let suggested = device.name.isEmpty ? (Self.kinds[device.cls] ?? device.kind) : device.name
+        let suggested = device.name.isEmpty ? (kinds[device.cls] ?? device.kind) : device.name
         let ask = askName ?? { suggested, answer in answer(suggested) }
         ask(suggested) { [weak self] name in
             guard let self, let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
@@ -1165,10 +1060,11 @@ final class NativeSynthEditor: SoundEditor {
     func commandResult(_ result: CommandResult) {
         switch result.action {
         case "synth.read":
-            if !result.ok, let read = pendingRead, result.fields["token"] as? Int == read.token { finishRead(nil) }
+            if !result.ok, reads.request != nil, result.fields["token"] as? Int == reads.token { finishRead(nil) }
         case "synth.insert":
+            guard let pendingLoad, result.fields["token"] as? Int == pendingLoad.token else { return }
             if !result.ok {
-                pendingLoad = nil
+                self.pendingLoad = nil
                 flash(result.message.flatMap { $0.isEmpty ? nil : $0 } ?? "Couldn't load the synth", warning: true)
             }
         case "synth.bind":
@@ -1185,17 +1081,11 @@ final class NativeSynthEditor: SoundEditor {
     }
 
     func flash(_ text: String, seconds: TimeInterval = 2.5, warning: Bool = false) {
-        let until = now().addingTimeInterval(seconds)
-        message = (text, until, warning)
-        schedule(seconds + 0.05) { [weak self] in
-            guard let self, let current = self.message, current.until <= self.now() else { return }
-            self.message = nil
-            self.onChange()
-        }
+        message.show(text, warning: warning, seconds: seconds, now: now(), schedule: schedule, expired: onChange)
     }
 
     private func footer() -> (String, Bool) {
-        if let message, message.until > now() { return (message.text, message.warning) }
+        if let current = message.current(at: now()) { return current }
         if pendingLoad != nil { return ("Loading…", false) }
         if let device {
             if device.nested { return ("Inside your own Rack · parameters only", false) }
@@ -1226,39 +1116,39 @@ final class NativeSynthEditor: SoundEditor {
     }
 
     /// A row of Live's page is trusted for a knob only while it shows that knob's parameter.
-    private func row(_ knob: Int, index: Int) -> ControlPage.Row? {
+    private func row(_ knob: Int, index: Int, rows: [ControlPage.Row]) -> ControlPage.Row? {
         guard rows.indices.contains(knob), rows[knob].label == name(index) else { return nil }
         return rows[knob]
     }
 
-    private func value(_ index: Int?) -> (norm: Double, text: String)? {
+    private func value(_ index: Int?, rows: [ControlPage.Row]) -> (norm: Double, text: String)? {
         guard let index else { return nil }
         if let w = watched[index] { return (w.norm, w.text) }
-        if let page = currentPage, let knob = page.indices.firstIndex(of: index), let r = row(knob, index: index) {
+        if let page = currentPage, let knob = page.indices.firstIndex(of: index), let r = row(knob, index: index, rows: rows) {
             return (r.norm ?? 0, r.value)
         }
         return nil
     }
 
-    private func tile(_ knob: Int) -> PigmentsEditorView.Tile {
-        guard let index = index(at: knob) else { return PigmentsEditorView.Tile() }
+    private func tile(_ knob: Int, rows: [ControlPage.Row]) -> SoundEditorView.Tile {
+        guard let index = index(at: knob) else { return SoundEditorView.Tile() }
         let isTarget = target?.index == index
         let label = Self.shortLabel(name(index), section: currentSection?.title ?? "")
         if isDisabled(index) {
-            return PigmentsEditorView.Tile(state: .hidden, label: label, value: "Mapped", target: isTarget)
+            return SoundEditorView.Tile(state: .hidden, label: label, value: "Mapped", target: isTarget)
         }
-        let r = row(knob, index: index)
+        let r = row(knob, index: index, rows: rows)
         let w = watched[index]
         var text = r?.value ?? w?.text ?? ""
-        var rings: [PigmentsEditorView.Ring] = []
+        var rings: [SoundEditorView.Ring] = []
         if bound?.mod != nil, isTarget || modHeld {
             let list = isTarget ? routes() : []
-            rings = list.map { PigmentsEditorView.Ring(color: Self.sourceColor(sources()[safe: $0.source] ?? ""), amount: ($0.amount + 1) / 2) }
+            rings = list.map { SoundEditorView.Ring(color: Self.sourceColor(sources()[safe: $0.source] ?? ""), amount: ($0.amount + 1) / 2) }
             if modHeld, isTarget, let active = activeSource, let route = list.first(where: { $0.source == active }) {
                 text = "\(sources()[safe: active] ?? "") \(Self.amountText(route.amount))"
             }
         }
-        return PigmentsEditorView.Tile(state: .live, label: label, value: text, norm: r?.norm ?? w?.norm ?? 0,
+        return SoundEditorView.Tile(state: .live, label: label, value: text, norm: r?.norm ?? w?.norm ?? 0,
                                        bipolar: r?.bipolar == true, target: isTarget, rings: rings)
     }
 
@@ -1289,13 +1179,13 @@ final class NativeSynthEditor: SoundEditor {
         return (Self.lightColor(list[printed]), routed ? .bright : .dimFlash)
     }
 
-    private func visualization() -> PigmentsEditorView.Visualization {
+    private func visualization(rows: [ControlPage.Row]) -> SoundEditorView.Visualization {
         guard let section = currentSection else { return .init() }
         guard let drawing = section.drawing else {
             let detail = currentPage.map { $0.title } ?? ""
             return .init(kind: "", title: section.title, detail: detail)
         }
-        return NativeDrawingBuilder.visualization(drawing, section: section.title, value: value, matrix: matrixSummary())
+        return NativeDrawingBuilder.visualization(drawing, section: section.title, value: { value($0, rows: rows) }, matrix: matrixSummary())
     }
 
     private func matrixSummary() -> [String] {
@@ -1317,41 +1207,20 @@ final class NativeSynthEditor: SoundEditor {
         return []
     }
 
-    func view(rows: [ControlPage.Row], touched: Set<Int> = [], shift: Bool = false) -> PigmentsEditorView {
-        self.rows = rows
+    func view(rows: [ControlPage.Row], touched: Set<Int> = [], shift: Bool = false) -> SoundEditorView {
         let (text, warning) = footer()
         if let launcher {
-            var view = PigmentsEditorView(groups: ["New synth"], sectionTitle: "New synth",
-                                          sectionDetail: launcher.cls.map { Self.kinds[$0] ?? $0 } ?? "Live's instruments",
-                                          buttonLabels: Array(repeating: "", count: 7) + ["Close"], footer: text,
-                                          footerWarning: warning)
-            if let cls = launcher.cls {
-                view.menuTitle = "\(Self.kinds[cls] ?? cls) · onto the selected track"
-                view.menuRows = launcher.items.indices.map { i in
-                    PigmentsEditorView.MenuRow(title: launcher.items[i], detail: i == 0 ? "Live's default sound" : "",
-                                               selected: i == launcher.index)
-                }
-            } else {
-                view.menuTitle = "New synth · replaces the track's instrument"
-                view.menuRows = Self.order.indices.map { i in
-                    PigmentsEditorView.MenuRow(title: Self.kinds[Self.order[i]] ?? "",
-                                               detail: launcher.patches.map { "\($0[i].count) MK3" } ?? "…",
-                                               selected: i == launcher.index)
-                }
-            }
-            view.menuHint = "Turn the 4-D to choose · push to open · tilt left goes back"
-            view.d8Highlighted = true
-            return view
+            return launcher.view(footer: text, warning: warning)
         }
-        guard let section = currentSection else { return PigmentsEditorView(footer: text, footerWarning: warning) }
+        guard let section = currentSection else { return SoundEditorView(footer: text, footerWarning: warning) }
         let all = sections
         var groups: [String] = []
         for s in all where !groups.contains(s.group) { groups.append(s.group) }
-        var view = PigmentsEditorView(
+        var view = SoundEditorView(
             groups: groups, activeGroup: groups.firstIndex(of: section.group) ?? 0, sectionTitle: section.title,
-            sectionDetail: "\(sectionIndex + 1) of \(all.count) · \(device.map { Self.kinds[$0.cls] ?? $0.kind } ?? "")",
+            sectionDetail: "\(sectionIndex + 1) of \(all.count) · \(device.map { kinds[$0.cls] ?? $0.kind } ?? "")",
             buttonLabels: buttonLabels(), activeButton: section.pages.isEmpty ? nil : subpageIndex,
-            visualization: visualization(), tiles: (0..<8).map(tile), footer: text, footerWarning: warning)
+            visualization: visualization(rows: rows), tiles: (0..<8).map { tile($0, rows: rows) }, footer: text, footerWarning: warning)
         if modAssignActive {
             view.modTarget = target.map { name($0.index) }
             view.modPage = 0
@@ -1359,9 +1228,9 @@ final class NativeSynthEditor: SoundEditor {
             let list = sources()
             let routed = routes()
             view.chips = (0..<16).map { i in
-                guard list.indices.contains(i) else { return PigmentsEditorView.Chip(label: "", color: "") }
+                guard list.indices.contains(i) else { return SoundEditorView.Chip(label: "", color: "") }
                 let route = routed.first { $0.source == i }
-                return PigmentsEditorView.Chip(label: list[i], color: Self.sourceColor(list[i]), routed: route != nil,
+                return SoundEditorView.Chip(label: list[i], color: Self.sourceColor(list[i]), routed: route != nil,
                                                active: route != nil && activeSource == i,
                                                amount: route.map { Self.amountText($0.amount) } ?? "")
             }
@@ -1372,7 +1241,7 @@ final class NativeSynthEditor: SoundEditor {
             let items = menuItems
             view.menuTitle = "\(section.title) · Structure"
             view.menuRows = items.indices.map { i in
-                PigmentsEditorView.MenuRow(title: items[i].title, detail: detail(for: items[i]),
+                SoundEditorView.MenuRow(title: items[i].title, detail: detail(for: items[i]),
                                            selected: menu.picker == nil && i == menu.index)
             }
             if let picker = menu.picker {
@@ -1380,7 +1249,7 @@ final class NativeSynthEditor: SoundEditor {
                 if case .param(_, _, true) = picker.item { audition = true } else { audition = false }
                 view.menuTitle = "\(picker.item.title) · " + (audition ? "turn to hear, push to keep" : "turn to choose, push to set")
                 view.menuRows = picker.options.indices.map {
-                    PigmentsEditorView.MenuRow(title: picker.options[$0], selected: $0 == picker.index, staged: $0 == picker.original)
+                    SoundEditorView.MenuRow(title: picker.options[$0], selected: $0 == picker.index, staged: $0 == picker.original)
                 }
                 view.menuHint = audition ? "Push keeps it · tilt left or D8 puts the original back" : "Push sets it · tilt left or D8 goes back"
             } else {
@@ -1388,8 +1257,8 @@ final class NativeSynthEditor: SoundEditor {
             }
         }
         view.d8Highlighted = d8Highlighted
-        if blendOpen, session.snapshots[0] != nil, session.snapshots[1] != nil {
-            view.blend = PigmentsEditorView.Blend(fraction: blendFraction, label: "A ◀ \(Int((blendFraction * 100).rounded()))% ▶ B")
+        if session.blend.isOpen, session.blend.slots[0] != nil, session.blend.slots[1] != nil {
+            view.blend = SoundEditorView.Blend(fraction: session.blend.fraction, label: "A ◀ \(Int((session.blend.fraction * 100).rounded()))% ▶ B")
         }
         return view
     }
@@ -1404,7 +1273,7 @@ extension Array {
 enum NativeDrawingBuilder {
     typealias Lookup = (Int?) -> (norm: Double, text: String)?
 
-    static func visualization(_ drawing: BoundSynth.Drawing, section: String, value: Lookup, matrix: [String]) -> PigmentsEditorView.Visualization {
+    static func visualization(_ drawing: BoundSynth.Drawing, section: String, value: Lookup, matrix: [String]) -> SoundEditorView.Visualization {
         func v(_ key: String) -> (norm: Double, text: String)? { value(drawing.params[key]) }
         switch drawing.kind {
         case "envelope":

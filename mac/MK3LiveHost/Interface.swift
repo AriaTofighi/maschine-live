@@ -256,26 +256,3 @@ final class Hairline: NSBox {
 
     required init?(coder: NSCoder) { fatalError() }
 }
-
-/// A live mirror of one hardware display.
-final class DisplayPreview: NSImageView {
-    init(label: String) {
-        super.init(frame: .zero)
-        imageScaling = .scaleProportionallyUpOrDown
-        wantsLayer = true
-        layer?.cornerRadius = 3
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-        layer?.backgroundColor = NSColor.black.cgColor
-        translatesAutoresizingMaskIntoConstraints = false
-        setAccessibilityLabel(label)
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 432),
-            heightAnchor.constraint(equalTo: widthAnchor, multiplier: 272.0 / 480.0)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var mouseDownCanMoveWindow: Bool { true }
-}

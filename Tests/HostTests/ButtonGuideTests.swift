@@ -65,8 +65,7 @@ final class ButtonGuideTests: XCTestCase {
     }
 
     func testReadmeListsEveryPage() throws {
-        let readme = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let readme = repositoryRoot
             .appendingPathComponent("README.md")
         let text = try String(contentsOf: readme, encoding: .utf8)
         for page in ShortcutProfile.modes {

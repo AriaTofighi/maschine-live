@@ -1,23 +1,12 @@
 """Read one MIDI lane and edit only explicit Live note IDs."""
-from contextlib import contextmanager
 import math
 import time
 
-NOTE_NAMES = ("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B")
-
-
-@contextmanager
-def undo_step(song):
-    song.begin_undo_step()
-    try:
-        yield
-    finally:
-        song.end_undo_step()
-
-
-def make_note(**fields):
-    import Live
-    return Live.Clip.MidiNoteSpecification(**fields)
+from . import arrangement
+from .events import edit_notes, automate, clamp
+from .interop import undo_step
+from .notes import NOTE_NAMES, make_note
+from .looping import bar_length
 
 
 class Steps:
@@ -40,7 +29,6 @@ class Steps:
         slot = song.view.highlighted_clip_slot
         track = song.view.selected_track
         if arranger:
-            from . import arrangement
             eligible = (getattr(track, "has_midi_input", False) and not track.is_frozen
                         and hasattr(track, "create_midi_clip"))
             clip = arrangement.edit_clip(song, getattr(pages, "route_track", None))
@@ -99,7 +87,6 @@ class Steps:
                      footer=empty_footer)
         if not clip:
             if arranger and eligible:
-                from .looping import bar_length
                 anchor_beat = float(song.loop_start) if (getattr(song, "loop", False) and getattr(song, "is_playing", False)) else float(song.current_song_time)
                 bar = int(anchor_beat // bar_length(song)) + 1
                 track = song.view.selected_track
@@ -159,10 +146,10 @@ class Steps:
                                           tempo=float(song.tempo), start=clip_start, end=clip_end,
                                           pageStart=float(start), width=width, running=running))
             self.next_anchor = now + 0.12
-        bar_length = song.signature_numerator * 4 / song.signature_denominator
+        bar = bar_length(song)
         soft_labels = ["Page −", "Page +", "Pitch −", "Pitch +", "1/8", "1/16", "1/32", "1/16T"]
         state.update(title="%s%d (%d)" % (NOTE_NAMES[self.pitch % 12], self.pitch // 12 - 2, self.pitch),
-                     subtitle="Bar %d · Page %d" % (math.floor(start / bar_length) + 1, self.page + 1),
+                     subtitle="Bar %d · Page %d" % (math.floor(start / bar) + 1, self.page + 1),
                      softActive=[4 + self.grid],
                      pads=[labels[i] for i in hid], lights=[lights[i] for i in hid],
                      velocities=[velocities[i] for i in hid],
@@ -182,7 +169,6 @@ class Steps:
         if action == "page.padUp":
             return True
         if action == "page.soft" and getattr(pages, "arranger", False) and not self.clip and eligible:
-            from .looping import bar_length
             if index not in (0, 1, 2):
                 return False
             track = song.view.selected_track
@@ -190,23 +176,13 @@ class Steps:
             anchor_beat = float(song.loop_start) if (getattr(song, "loop", False) and getattr(song, "is_playing", False)) else float(song.current_song_time)
             start = max(0, anchor_beat // bar * bar)
             length = (1, 2, 4)[index] * bar
-            from . import arrangement
-            if any(arrangement.overlaps(c, start, start + length) for c in track.arrangement_clips):
-                pages.notice = "A clip is in the way · move the playhead"
-                return False
-            with undo_step(song):
-                created = track.create_midi_clip(start, length)
-            if not getattr(song, "is_playing", False):
+            ok, notice = arrangement.create_midi_range(
+                song, track, start, length, occupied_message="A clip is in the way · move the playhead")
+            if not ok:
+                pages.notice = notice
+            elif not getattr(song, "is_playing", False):
                 song.current_song_time = start
-            if created is None:
-                created = next((c for c in track.arrangement_clips if abs(float(c.start_time) - start) < arrangement.EPSILON), None)
-            if created is not None:
-                # Select it: a non-MIDI clip in Detail View would otherwise keep Step on the empty prompt.
-                try:
-                    song.view.detail_clip = created
-                except arrangement.LIVE_ERRORS:
-                    pass
-            return True
+            return ok
         if (action == "page.soft" and index == 0 and not getattr(pages, "arranger", False) and not self.clip
                 and eligible and slot is not None and not slot.has_clip):
             with undo_step(song):
@@ -220,7 +196,6 @@ class Steps:
         steps = sorted({(3 - i // 4) * 4 + i % 4 for i in held})
         if action == "page.soft" and type(index) is int:
             if steps and 4 <= index <= 7:
-                from .events import edit_notes
                 width = self.durations[self.grid]
                 if index == 5:
                     # Fill only empty cells between the outer pads, preserving dynamics and existing hits.
@@ -305,7 +280,6 @@ class Steps:
                 self.note_id = next((n.note_id for n in added if abs(n.start_time - pos) < 1e-6), None)
             return True
         if action == "page.nudge" and type(index) is int and 0 <= index < 8:
-            from .events import edit_notes, automate, clamp
             if index == 7:
                 param = pages.touched_param()
                 if not steps or not param or pages.arranger:

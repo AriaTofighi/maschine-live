@@ -1,6 +1,5 @@
 """Drive one continuous parameter during an already armed Arrangement take."""
-from .arrangement import LIVE_ERRORS
-from .param_io import same
+from .interop import EditUnavailable, LIVE_ERRORS, same
 
 
 def ready(song, track, param):
@@ -30,7 +29,7 @@ class AutomationPass:
         self.param = param
         reason = ready(song, self.track, param)
         if reason:
-            raise ValueError(reason)
+            raise EditUnavailable(reason)
         self.start = self.previous = float(song.current_song_time)
         self.length = events.duration / 4
         self.a = events.a
@@ -38,11 +37,11 @@ class AutomationPass:
         self.count = events.count
         self.step = -1
         if song.loop and self.start + self.length > song.loop_start + song.loop_length:
-            raise ValueError("Pass would cross loop end")
+            raise EditUnavailable("Pass would cross loop end")
         if getattr(song, "punch_in", False) and self.start < song.loop_start:
-            raise ValueError("Wait for punch-in")
+            raise EditUnavailable("Wait for punch-in")
         if getattr(song, "punch_out", False) and self.start + self.length > song.loop_start + song.loop_length:
-            raise ValueError("Pass would cross punch-out")
+            raise EditUnavailable("Pass would cross punch-out")
         param.begin_gesture()
         try:
             self.write(0)

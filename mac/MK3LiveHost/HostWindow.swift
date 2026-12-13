@@ -54,7 +54,6 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         frameRate.selectedSegment = 2
         panicButton.hasDestructiveAction = true
         panicButton.toolTip = "Release every held note (⌘.)"
-        hitButton.toolTip = "Play the bottom-left pad"
         inputSwitch.target = self
         inputSwitch.action = #selector(inputSwitched)
         displaySwitch.target = self
@@ -533,7 +532,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         switch item.action {
         case #selector(toggleInput): item.state = inputStarted ? .on : .off
         case #selector(toggleDisplays): item.state = displaysWanted ? .on : .off
-        case #selector(hitPad): return hitButton.isEnabled
+        case #selector(hitPad): return canHitPad
         case #selector(toggleCollapsed): item.title = collapsed ? "Show Controller" : "Show Displays Only"
         case #selector(toggleChecking): item.state = device.checking ? .on : .off
         case #selector(choosePage(_:)):

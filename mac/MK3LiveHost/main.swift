@@ -1,3 +1,4 @@
+import MK3Paths
 import AppKit
 import PanelKit
 import ControlLink
@@ -35,11 +36,11 @@ final class Host: NSObject, NSApplicationDelegate {
     var bridge: LiveBridge?
     var liveBenchmark: LiveBenchmark?
     private var activity: NSObjectProtocol?
+    private var live = LiveSessionState()
     var session: String? { didSet { updateActivity() } }
-    var livePlaying = false
-    var generation = 0
+    var livePlaying: Bool { get { live.livePlaying } set { live.livePlaying = newValue } }
+    var generation: Int { get { live.generation } set { live.generation = newValue } }
     var gesture: String? { didSet { volumeRenewal.active = gesture != nil } }
-    var residual = 0.0
     private lazy var volumeRenewal = MainLoopTimer(every: 0.2) { [weak self] in self?.sendVolume("gesture.held") }
     let liveStatus = Text.label("", size: 12, color: Theme.secondaryText)
     let panels = MK3DisplayEngine()
@@ -85,70 +86,52 @@ final class Host: NSObject, NSApplicationDelegate {
     }
     private var shiftLegendTimer: Timer?
     private var shiftUsed = false
-    private var nextLayout: DrumLayout?
     private var layout: DrumLayout?
-    private var lastPad: Int?
-    private var pendingHardwareEchoes = [(note: UInt8, timeNS: UInt64)]()
     private static let hardwareEchoWindowNS: UInt64 = 300_000_000
-    private var selectedTrack = ""
-    private var selectedColor = 0
-    private var tempo = 0.0
-    var volume = ""
-    var tracks = [TrackStrip]()
-    var activePadMode = "Drum"
-    var metronome = false
-    var autoArm = false
-    var sessionRecordOn = false
-    var looping = false
-    var deviceLocked = false
-    var follow = false
+    var volume: String { get { live.volume } set { live.volume = newValue } }
+    var tracks: [TrackStrip] { get { live.tracks } set { live.tracks = newValue } }
+    var activePadMode: String { get { live.activePadMode } set { live.activePadMode = newValue } }
+    var metronome: Bool { get { live.metronome } set { live.metronome = newValue } }
+    var autoArm: Bool { get { live.autoArm } set { live.autoArm = newValue } }
+    var sessionRecordOn: Bool { get { live.sessionRecordOn } set { live.sessionRecordOn = newValue } }
+    var looping: Bool { get { live.looping } set { live.looping = newValue } }
+    var deviceLocked: Bool { get { live.deviceLocked } set { live.deviceLocked = newValue } }
+    var follow: Bool { get { live.follow } set { live.follow = newValue } }
     var showClipOnDrum = true
     // Playheads move at the displays' 60 Hz; each step redraws only its affected strips or cells.
     private lazy var timeline = MainLoopTimer(every: 1/60, tolerance: 0) { [weak self] in self?.advanceTimeline() }
-    private var clipSmoother = PlayheadSmoother()
-    private var arrangeSmoother = PlayheadSmoother()
-    private var loopSmoother = PlayheadSmoother()
-    private var eventsSmoother = PlayheadSmoother()
-    private var lastDevicePadLabels: [String]?
-    private var lastTooltipKey: (page: String, soft: [String], arranger: Bool)?
-    var clipView: ClipViewData?
-    var arranger = false
-    var backToArranger = false
-    var punchIn = false
-    var punchOut = false
-    var canCaptureMidi = false
-    var reEnableAuto = false
-    var lastArrangeCues = [ArrangeData.Cue]()
+    var clipView: ClipViewData? { get { live.clipView } set { live.clipView = newValue } }
+    var arranger: Bool { get { live.arranger } set { live.arranger = newValue } }
+    var backToArranger: Bool { get { live.backToArranger } set { live.backToArranger = newValue } }
+    var punchIn: Bool { get { live.punchIn } set { live.punchIn = newValue } }
+    var punchOut: Bool { get { live.punchOut } set { live.punchOut = newValue } }
+    var canCaptureMidi: Bool { get { live.canCaptureMidi } set { live.canCaptureMidi = newValue } }
+    var reEnableAuto: Bool { get { live.reEnableAuto } set { live.reEnableAuto = newValue } }
+    var lastArrangeCues: [ArrangeData.Cue] { get { live.lastArrangeCues } set { live.lastArrangeCues = newValue } }
     /// The Pigments sound-design editor behind the Device page and the Sound Knobs. Macro names come from its state by id.
     let pigmentsEditor = PigmentsEditor()
     /// The same editor for Live's own synths (Wavetable, Drift, …) and the New synth menu (SHIFT + PLUG-IN).
     let nativeEditor = NativeSynthEditor()
+    private var editors: [SoundEditor] { [pigmentsEditor, nativeEditor] }
     /// The Device page's sound editor, while one is active; the New synth menu takes over every page while it's open.
     var activeEditor: SoundEditor? {
         if nativeEditor.launcherOpen { return nativeEditor }
-        guard controls.page?.mode == "Device" else { return nil }
+        guard controls.page?.pageMode == .device else { return nil }
         if pigmentsEditor.isActive { return pigmentsEditor }
         if nativeEditor.isActive { return nativeEditor }
         return nil
     }
     private var pigmentsLoadToken = 0
-    private var lastLoadNoticeID = 0
-    var canMakePlayable = false
-    var looper = LoopSettings()
-    var sound: ControlPage?
+    var canMakePlayable: Bool { get { live.canMakePlayable } set { live.canMakePlayable = newValue } }
+    var looper: LoopSettings { get { live.looper } set { live.looper = newValue } }
+    var sound: ControlPage? { get { live.sound } set { live.sound = newValue } }
     private var drumFocus: DispatchWorkItem?
-    private var recordCueUntil = 0.0
-    private var recordCuePosition = ""
     /// Redraws the count-in on the next beat, or clears the Recording cue when it expires.
     private var takeTick: DispatchWorkItem?
-    /// The Keys or Chords pad names Live sends while another page is shown: the pads still play them.
-    private var decoupledPadLabels: [String]?
-    var take: Take?
+    var take: Take? { get { live.take } set { live.take = newValue } }
     /// Shown on the right display's bottom line for a moment after an action.
-    private(set) var toast: String?
-    private var toastTimer: Timer?
-    private var decoupledPadNotes: [Int]?
-    private var decoupledPadChords: [[Int]]?
+    private let notification = FlashMessage()
+    var toast: String? { notification.current(at: Date())?.0 }
     var midi: PerformancePort? {
         didSet {
             performance.setPort(midi)
@@ -159,7 +142,7 @@ final class Host: NSObject, NSApplicationDelegate {
     let screens = NSTextField(labelWithString: "Displays · off")
     let events = Text.caption("No input yet")
     let linkVersion = Text.caption()
-    var timing = ""
+    var timing: String { live.timing }
     private var commandTimings = [LiveBridge.Message]()
     private var frameTimes = [UInt64](repeating: 0, count: 2)
     let route = Text.label("", size: 11, color: Theme.tertiaryText)
@@ -174,7 +157,7 @@ final class Host: NSObject, NSApplicationDelegate {
         if full { self.captureButton.title = "Start Capture" }
     }
     private var desktopRelease: Timer?
-    private(set) lazy var hitButton = Controls.push("Test Pad", target: self, action: #selector(hitPad))
+    var canHitPad: Bool { !inputStarted && midi != nil && desktopRelease == nil }
     private(set) lazy var liveButtons: [NSButton] = [
         Controls.symbol("play.fill", title: "Play", target: self, action: #selector(playFromDesktop)),
         Controls.symbol("stop.fill", title: "Stop", target: self, action: #selector(stopFromDesktop)),
@@ -193,16 +176,9 @@ final class Host: NSObject, NSApplicationDelegate {
 
     /// Show a short message on the MK3's right display, then return to the usual status line.
     func showToast(_ message: String, seconds: TimeInterval = 2.5) {
-        toastTimer?.invalidate()
-        toast = message
-        let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            self.toast = nil
-            self.toastTimer = nil
-            self.updateLiveFaces()
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        toastTimer = timer
+        notification.show(message, seconds: seconds, now: Date(), schedule: { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }) { [weak self] in self?.updateLiveFaces() }
         updateLiveFaces()
     }
 
@@ -213,15 +189,8 @@ final class Host: NSObject, NSApplicationDelegate {
             return
         }
         if result.action == "page.mode", !result.ok { controls.modeRejected(result.fields) }
-        if result.action.hasPrefix("synth.") {
-            nativeEditor.commandResult(result)
-            if !result.ok, let message = result.message, !message.isEmpty { showToast(message) }
-            updateLiveFaces()
-            updateLEDs()
-            return
-        }
-        if result.action.hasPrefix("pigments.") {
-            pigmentsEditor.commandResult(result)
+        if let editor = editors.first(where: { result.action.hasPrefix($0.commandPrefix) }) {
+            editor.commandResult(result)
             if !result.ok, let message = result.message, !message.isEmpty { showToast(message) }
             updateLiveFaces()
             updateLEDs()
@@ -231,7 +200,7 @@ final class Host: NSObject, NSApplicationDelegate {
             let token = result.fields["loadToken"] as? Int
             if let token, token != pigmentsLoadToken { return }
             let targetTrack = result.fields["targetTrack"] as? String
-            if let targetTrack, !targetTrack.isEmpty, selectedTrack != targetTrack {
+            if let targetTrack, !targetTrack.isEmpty, live.selectedTrack != targetTrack {
                 pigments.status = "Track changed · load cancelled"
                 showToast(pigments.status)
                 return
@@ -243,7 +212,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 let expectedToken = token ?? pigmentsLoadToken
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                     guard let self, self.session == expectedSession, self.pigmentsLoadToken == expectedToken else { return }
-                    if let targetTrack, !targetTrack.isEmpty, self.selectedTrack != targetTrack {
+                    if let targetTrack, !targetTrack.isEmpty, self.live.selectedTrack != targetTrack {
                         self.pigments.status = "Track changed · load cancelled"
                         self.showToast(self.pigments.status)
                         return
@@ -275,7 +244,6 @@ final class Host: NSObject, NSApplicationDelegate {
     private let recordStopImage = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "Finish Recording")
     private let ledQueue = DispatchQueue(label: "mk3live.led", qos: .userInteractive)
     private let renderQueue = DispatchQueue(label: "mk3live.render", qos: .userInitiated)
-    let previews = [DisplayPreview(label: "Left display"), DisplayPreview(label: "Right display")]
     private var waitingTick: DispatchWorkItem?
     var liveFaces: [PanelFace] = [.waiting("Waiting for Live", frame: 0), .waiting("Waiting for Live", frame: 0)]
     var wantedFaces: [PanelFace] = []
@@ -311,6 +279,39 @@ final class Host: NSObject, NSApplicationDelegate {
         }
     }
 
+    func beginSession(_ id: String?) {
+        if session != nil {
+            panicNotes()
+            controls.resetPads()
+        }
+        noteRepeater.resetSession()
+        controls.reset()
+        gesture = nil
+        live = LiveSessionState()
+        volumeValue.stringValue = volume
+        session = id
+        takeTick?.cancel()
+        takeTick = nil
+        device.setPadLabels([])
+        pigmentsEditor.reset()
+        nativeEditor.reset()
+        pigmentsLoadToken += 1
+        notification.clear()
+        drumFocus?.cancel()
+        drumFocus = nil
+        shiftLegendTimer?.invalidate()
+        shiftLegendTimer = nil
+        applyLayout()
+        bridgeError = nil
+        showVersions(script: nil)
+        liveStatus.stringValue = ""
+        liveFaces = Array(repeating: id == nil ? .waiting("Waiting for Live", frame: 0) : .waiting("Waiting for state"), count: 2)
+        updateDesktopControls()
+        updateIndicators()
+        updateLEDs()
+        refreshPanels()
+    }
+
     func applicationDidFinishLaunching(_ note: Notification) {
         let lockURL = FileManager.default.temporaryDirectory.appendingPathComponent("mk3live-performance.lock")
         lockFD = Darwin.open(lockURL.path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
@@ -326,80 +327,21 @@ final class Host: NSObject, NSApplicationDelegate {
             route.stringValue = "MK3 Performance · Channel 1"
             route.toolTip = "MIDI unique ID \(midi!.uniqueID)"
         } catch { route.stringValue = error.localizedDescription }
+        connectBridge()
+        configureVerification()
+        buildInterface()
+        configureEditors()
+        configureObservers()
+        configurePerformance()
+        configureInput()
+        configureDisplays()
+        if liveBenchmark?.hardware != false { startHardwareMonitoring() }
+    }
+
+    private func connectBridge() {
         do {
-            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                      appropriateFor: nil, create: true)
-            let server = try LiveBridge(keyURL: support.appendingPathComponent("MK3Live/bridge.key"))
-            server.onSession = { [weak self] id in
-                guard let self else { return }
-                if self.session != nil {
-                    self.panicNotes()
-                    self.controls.resetPads()
-                }
-                self.controls.reset()
-                self.gesture = nil
-                self.generation = 0
-                self.residual = 0
-                self.session = id
-                self.livePlaying = false
-                self.selectedTrack = ""
-                self.lastLoadNoticeID = 0
-                self.selectedColor = 0
-                self.tracks = []
-                self.activePadMode = "Drum"
-                self.metronome = false
-                self.autoArm = false
-                self.sessionRecordOn = false
-                self.looping = false
-                self.deviceLocked = false
-                self.follow = false
-                self.clipView = nil
-                self.clipSmoother.reset()
-                self.arrangeSmoother.reset()
-                self.loopSmoother.reset()
-                self.eventsSmoother.reset()
-                self.lastDevicePadLabels = nil
-                self.lastTooltipKey = nil
-                self.arranger = false
-                self.backToArranger = false
-                self.punchIn = false
-                self.punchOut = false
-                self.canCaptureMidi = false
-                self.reEnableAuto = false
-                self.lastArrangeCues = []
-                self.canMakePlayable = false
-                self.looper = LoopSettings()
-                self.sound = nil
-                self.take = nil
-                self.recordCueUntil = 0
-                self.recordCuePosition = ""
-                self.takeTick?.cancel()
-                self.takeTick = nil
-                self.decoupledPadLabels = nil
-                self.device.setPadLabels([])
-                self.pigmentsEditor.reset()
-                self.nativeEditor.reset()
-                self.pigmentsLoadToken += 1
-                self.toastTimer?.invalidate()
-                self.toastTimer = nil
-                self.toast = nil
-                self.drumFocus?.cancel()
-                self.drumFocus = nil
-                self.shiftLegendTimer?.invalidate()
-                self.shiftLegendTimer = nil
-                self.decoupledPadNotes = nil
-                self.decoupledPadChords = nil
-                self.nextLayout = nil
-                self.applyLayout()
-                self.bridgeError = nil
-                self.showVersions(script: nil)
-                self.liveStatus.stringValue = ""
-                self.liveFaces = Array(repeating: id == nil ? .waiting("Waiting for Live", frame: 0) : .waiting("Waiting for state"), count: 2)
-                self.updateDesktopControls()
-                self.updateIndicators()
-                self.updateLEDs()
-                self.refreshPanels()
-            }
+            let server = try LiveBridge(keyURL: MK3Paths.support.appendingPathComponent("bridge.key"))
+            server.onSession = { [weak self] id in self?.beginSession(id) }
             liveBenchmark = LiveBenchmark(host: self)
             if liveBenchmark != nil {
                 server.onPublication = { [weak self] start, ns, state in
@@ -432,6 +374,9 @@ final class Host: NSObject, NSApplicationDelegate {
             try server.start()
             bridge = server
         } catch { bridgeError = error.localizedDescription }
+    }
+
+    private func configureVerification() {
         verification.onUpdate = { [weak self] result in
             guard let self else { return }
             do {
@@ -444,41 +389,34 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.device.showError(error)
             }
         }
-        buildInterface()
+    }
+
+    private func configureEditors() {
         pigmentsEditor.backend = pigments
         pigmentsEditor.libraryRoot = abletonUserLibraryURL
-        pigmentsEditor.send = { [weak self] action, fields in
-            guard let self else { return }
-            self.bridge?.command(action, session: self.session, fields: fields)
+        for editor in editors {
+            editor.send = { [weak self] action, fields in
+                guard let self else { return }
+                self.bridge?.command(action, session: self.session, fields: fields)
+            }
+            editor.onChange = { [weak self] in self?.controls.editorChanged() }
         }
         pigmentsEditor.askName = { [weak self] suggested, answer in
             self?.askPatchName(suggested: suggested, answer: answer) ?? answer(nil)
         }
         pigments.onStateIndexReady = { [weak self] in self?.pigmentsEditor.stateIndexBecameReady() }
-        nativeEditor.send = { [weak self] action, fields in
-            guard let self else { return }
-            self.bridge?.command(action, session: self.session, fields: fields)
-        }
         nativeEditor.askName = { [weak self] suggested, answer in
             self?.askPatchName(suggested: suggested, title: "Save synth patch",
                                detail: "Saved to MK3Live › Native in Application Support. SHIFT + PLUG-IN loads it. "
                                    + "A patch with the same name is replaced.", answer: answer) ?? answer(nil)
         }
-        nativeEditor.onChange = { [weak self] in
-            self?.updateLiveFaces()
-            self?.updateLEDs()
-        }
-        nativeEditor.showDevicePage = { [weak self] in self?.controls.showPage("Device") }
+        nativeEditor.showDevicePage = { [weak self] in self?.controls.showPage(.device) }
         nativeEditor.openBrowser = { [weak self] kind in
             guard let self else { return }
-            self.controls.showPage("Browser")
+            self.controls.showPage(.browser)
             self.showToast("Pick a \(kind) preset in the Browser")
         }
         if pigments.isAvailable { pigments.prewarmIndex() }
-        pigmentsEditor.onChange = { [weak self] in
-            self?.updateLiveFaces()
-            self?.updateLEDs()
-        }
         pigments.onChange = { [weak self] in
             self?.updateLiveFaces()
             self?.updateLEDs()
@@ -486,11 +424,17 @@ final class Host: NSObject, NSApplicationDelegate {
         pigments.onPreviewFile = { [weak self] path in
             self?.controls.selectWaveformFile(path)
         }
+    }
+
+    private func configureObservers() {
         NotificationCenter.default.addObserver(self, selector: #selector(previewVisibilityChanged(_:)),
             name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         refreshPanels()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep),
             name: NSWorkspace.willSleepNotification, object: nil)
+    }
+
+    private func configurePerformance() {
         performance.onTouchDown = { [weak self] pad in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -511,7 +455,7 @@ final class Host: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.peakingPads.remove(pad)
-                // Do not overwrite `lastPad` here: `onTouchDown` already set focus in exact press order,
+                // Do not overwrite `live.lastPad` here: `onTouchDown` already set focus in exact press order,
                 // so an earlier pad whose peak timer finishes later cannot revert focus backward.
                 self.flushPadFeedback(urgent: held)
             }
@@ -535,6 +479,9 @@ final class Host: NSObject, NSApplicationDelegate {
         performance.onError = { [weak self] error in
             DispatchQueue.main.async { self?.route.stringValue = error.localizedDescription }
         }
+    }
+
+    private func configureInput() {
         hid.onPadRawSample = { [weak self] pad, pressure, flags in
             guard let self else { return }
             self.inputTrace.record(.pad, pad, pressure, flags)
@@ -582,6 +529,9 @@ final class Host: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.input.deliverControl { self.connectionChanged(connected) }
         }
+    }
+
+    private func configureDisplays() {
         panels.onFrameWritten = { [weak self] panel, time in
             guard let self else { return }
             self.frameTimes[panel] = time
@@ -605,7 +555,6 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.renderPanels()
             }
         }
-        if liveBenchmark?.hardware != false { startHardwareMonitoring() }
     }
 
     func startHardwareMonitoring() {
@@ -668,10 +617,8 @@ final class Host: NSObject, NSApplicationDelegate {
     func turnKnob(_ i: Int, delta: Int, span: Int) {
         if self.controls.turn(i, delta: delta, span: span) { return }
         if i == 0, self.session != nil, self.generation > 0 {
-            self.residual += Double(delta) * 127 / Double(span)
-            let steps = Int(self.residual)
+            let steps = live.residual.turn(delta, span: span)
             if steps != 0 {
-                self.residual -= Double(steps)
                 self.sendVolume("parameter.nudge", steps: steps)
             }
         }
@@ -683,7 +630,11 @@ final class Host: NSObject, NSApplicationDelegate {
             self.velocityChoice.selectItem(at: mode.rawValue)
             self.changeVelocity()
         }
-        if self.controls.button(button, down: down) { return }
+        guard !controls.button(button, down: down) else { return }
+        handleGlobalButton(button, down: down)
+    }
+
+    private func handleGlobalButton(_ button: MK3Button, down: Bool) {
         if button == .settings {
             // Recall the faceplate even when Live has opened a floating plug-in editor.
             if down {
@@ -713,7 +664,7 @@ final class Host: NSObject, NSApplicationDelegate {
         self.mk3Connected = connected
         self.updateIndicators()
         if connected { self.updateLEDs() } else {
-            if self.controls.page?.mode != "Drum", self.session != nil { self.controls.select("Drum") }
+            if self.controls.page?.pageMode != .drum, self.session != nil { self.controls.select(.drum) }
             self.endTouch()
             self.releaseNotes()
         }
@@ -747,7 +698,7 @@ final class Host: NSObject, NSApplicationDelegate {
         updateDesktopControls()
         ledQueue.sync { hid.push(frame: .off) }
         input.stop()
-        if mk3Connected, controls.page?.mode != "Drum", session != nil { controls.select("Drum") }
+        if mk3Connected, controls.page?.pageMode != .drum, session != nil { controls.select(.drum) }
         releaseNotes()
         releasePanels()
         mk3Connected = false
@@ -761,14 +712,14 @@ final class Host: NSObject, NSApplicationDelegate {
         let next = state.generation ?? 0
         if generation != next {
             gesture = nil
-            residual = 0
+            live.residual = StepAccumulator()
             generation = next
         }
-        timing = state.timing ?? ""
+        live.timing = state.timing ?? ""
         showVersions(script: state.scriptVersion ?? "0.1")
-        selectedTrack = name
-        selectedColor = state.selectedColor ?? selectedColor
-        tempo = bpm
+        live.selectedTrack = name
+        live.selectedColor = state.selectedColor ?? live.selectedColor
+        live.tempo = bpm
         noteRepeater.setTempo(bpm)
         if let clock = state.clock {
             noteRepeater.setClock(hostNs: controls.clockOffset.map { Double(clock.ns) + $0 },
@@ -778,8 +729,8 @@ final class Host: NSObject, NSApplicationDelegate {
         volume = state.volume ?? ""
         volumeValue.stringValue = volume
         if let tracks = state.tracks { self.tracks = tracks }
-        if let pm = state.padMode { self.activePadMode = pm }
-        syncRepeatMode(page: state.page?.mode)
+        if changed.contains(.padMode) { activePadMode = state.padMode ?? "Drum" }
+        syncRepeatMode(page: state.page?.pageMode)
         if let m = state.metronome { self.metronome = m }
         if let a = state.autoArm { self.autoArm = a }
         if let r = state.sessionRecord { self.sessionRecordOn = r }
@@ -796,10 +747,10 @@ final class Host: NSObject, NSApplicationDelegate {
         if var l = state.looper {
             if let beat = l.playheadBeat, let ns = l.playheadNs, let bpm = l.tempo {
                 let loopWrap = (looping && (l.loopLength ?? 0) > 0) ? l.loopLength : nil
-                l.playheadBeat = loopSmoother.beat(beat, anchorNs: ns, tempo: bpm, playing: l.playing == true,
+                l.playheadBeat = live.loopSmoother.beat(beat, anchorNs: ns, tempo: bpm, playing: l.playing == true,
                                                    wrap: loopWrap, loopStart: loopWrap != nil ? l.loopStart : nil)
             } else {
-                loopSmoother.reset()
+                live.loopSmoother.reset()
             }
             self.looper = l
         }
@@ -808,10 +759,10 @@ final class Host: NSObject, NSApplicationDelegate {
             var hasher = Hasher()
             hasher.combine(c.name); hasher.combine(c.loopStart); hasher.combine(c.loopEnd); hasher.combine(c.audio)
             let wrap = c.looping == false ? nil : (c.loopEnd - c.loopStart)
-            clip?.beat = clipSmoother.beat(c.beat, anchorNs: c.anchorNs, tempo: c.tempo, playing: c.playing,
+            clip?.beat = live.clipSmoother.beat(c.beat, anchorNs: c.anchorNs, tempo: c.tempo, playing: c.playing,
                                            wrap: wrap, key: hasher.finalize())
         } else {
-            clipSmoother.reset()
+            live.clipSmoother.reset()
         }
         self.clipView = clip
         controls.selectClipWaveformFile(state.clipView?.audio == true ? state.clipView?.filePath : nil)
@@ -820,7 +771,7 @@ final class Host: NSObject, NSApplicationDelegate {
            let next = state.take, ["recording", "overdub"].contains(next.state) {
             if previous.arranger == false {
                 // A Session take: the Arrangement position would name an unrelated place.
-                recordCuePosition = "REC"
+                live.recordCuePosition = "REC"
             } else {
                 let bar = max(0.01, previous.bar)
                 let numerator = max(1, previous.numerator ?? 4)
@@ -828,16 +779,16 @@ final class Host: NSObject, NSApplicationDelegate {
                 let position = max(0, previous.pos) + 1e-4
                 let inBar = position.truncatingRemainder(dividingBy: bar)
                 let unit = bar / Double(numerator)
-                recordCuePosition = "\(Int(position / bar) + 1).\(Int(inBar / unit) + 1).\(Int(inBar.truncatingRemainder(dividingBy: unit) * 4) + 1)"
+                live.recordCuePosition = "\(Int(position / bar) + 1).\(Int(inBar / unit) + 1).\(Int(inBar.truncatingRemainder(dividingBy: unit) * 4) + 1)"
             }
-            recordCueUntil = ProcessInfo.processInfo.systemUptime + min(0.8, 60 / max(1, tempo))
+            live.recordCueUntil = ProcessInfo.processInfo.systemUptime + min(0.8, 60 / max(1, live.tempo))
         } else if state.take == nil || state.take?.state == "count-in" {
-            recordCueUntil = 0
+            live.recordCueUntil = 0
         }
         self.take = state.take
         self.sound = state.sound
-        if let notice = state.loadNotice, notice.id != lastLoadNoticeID {
-            lastLoadNoticeID = notice.id
+        if let notice = state.loadNotice, notice.id != live.lastLoadNoticeID {
+            live.lastLoadNoticeID = notice.id
             if controls.pigmentsBrowserActive { pigments.status = notice.text }
             pigmentsEditor.loadNotice(notice.text)
             nativeEditor.loadNotice(notice.text)
@@ -851,25 +802,25 @@ final class Host: NSObject, NSApplicationDelegate {
                                  matrix: state.synthMatrix, read: state.synthRead, load: state.synthLoad)
         }
         controls.receiveSound(state.sound)
-        decoupledPadNotes = state.padNotes
-        decoupledPadChords = state.padChords
-        decoupledPadLabels = state.padLabels
-        nextLayout = state.drums
+        live.decoupledPadNotes = state.padNotes
+        live.decoupledPadChords = state.padChords
+        live.decoupledPadLabels = state.padLabels
+        live.nextLayout = state.drums
         var page = state.page
         if let a = page?.arrange {
             let loopWrap = (a.loopOn && a.loopLength > 0) ? a.loopLength : nil
-            page?.arrange?.beat = arrangeSmoother.beat(a.beat, anchorNs: a.anchorNs, tempo: a.tempo, playing: a.playing,
+            page?.arrange?.beat = live.arrangeSmoother.beat(a.beat, anchorNs: a.anchorNs, tempo: a.tempo, playing: a.playing,
                                                        wrap: loopWrap, loopStart: loopWrap != nil ? a.loopStart : nil)
         } else {
-            arrangeSmoother.reset()
+            live.arrangeSmoother.reset()
         }
         if let k = page?.playheadClock {
             var hasher = Hasher()
             hasher.combine(page?.workspace); hasher.combine(page?.subtitle); hasher.combine(k.length)
-            page?.playheadClock?.beat = eventsSmoother.beat(k.beat, anchorNs: k.anchorNs, tempo: k.tempo, playing: k.playing,
+            page?.playheadClock?.beat = live.eventsSmoother.beat(k.beat, anchorNs: k.anchorNs, tempo: k.tempo, playing: k.playing,
                                                             wrap: k.length, key: hasher.finalize())
         } else {
-            eventsSmoother.reset()
+            live.eventsSmoother.reset()
         }
         if let page, controls.page != page || controls.waitingForMode { controls.receive(page) }
         pigmentsEditor.receive(page: controls.page)
@@ -883,88 +834,88 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func recordHardwarePadFocus(_ pad: Int, nowNS: UInt64 = DispatchTime.now().uptimeNanoseconds) {
-        lastPad = pad
+        live.lastPad = pad
         focusDrumPad(pad)
         pruneHardwareEchoes(nowNS: nowNS)
         let notes = bank.notes
         if notes.indices.contains(pad), notes[pad] < 128 {
-            pendingHardwareEchoes.append((note: notes[pad], timeNS: nowNS))
-            if pendingHardwareEchoes.count > 32 {
-                pendingHardwareEchoes.removeFirst(pendingHardwareEchoes.count - 32)
+            live.pendingHardwareEchoes.append((note: notes[pad], timeNS: nowNS))
+            if live.pendingHardwareEchoes.count > 32 {
+                live.pendingHardwareEchoes.removeFirst(live.pendingHardwareEchoes.count - 32)
             }
         }
     }
 
     private func pruneHardwareEchoes(nowNS: UInt64) {
-        pendingHardwareEchoes.removeAll { nowNS >= $0.timeNS && nowNS - $0.timeNS > Self.hardwareEchoWindowNS }
+        live.pendingHardwareEchoes.removeAll { nowNS >= $0.timeNS && nowNS - $0.timeNS > Self.hardwareEchoWindowNS }
     }
 
     private func applyLayout(currentBank: PadBank? = nil) {
         let activeBank = currentBank ?? bank
         let notes: [UInt8]
         var chords: [[UInt8]]? = nil
-        if controls.page?.mode == "Chords", let pageChords = controls.page?.chords, pageChords.count == 16 {
+        if controls.page?.pageMode == .chords, let pageChords = controls.page?.chords, pageChords.count == 16 {
             chords = pageChords.map { $0.compactMap { (0...127).contains($0) ? UInt8($0) : nil } }
             notes = chords!.map { $0.first ?? 128 }
-        } else if activePadMode == "Chords", let decChords = decoupledPadChords, decChords.count == 16 {
+        } else if activePadMode == "Chords", let decChords = live.decoupledPadChords, decChords.count == 16 {
             chords = decChords.map { $0.compactMap { (0...127).contains($0) ? UInt8($0) : nil } }
             notes = chords!.map { $0.first ?? 128 }
-        } else if controls.page?.mode == "Keys", let keys = controls.page?.notes, keys.count == 16 {
+        } else if controls.page?.pageMode == .keys, let keys = controls.page?.notes, keys.count == 16 {
             notes = keys.map { (0...127).contains($0) ? UInt8($0) : 128 }
-        } else if activePadMode == "Keys", let keys = decoupledPadNotes, keys.count == 16 {
+        } else if activePadMode == "Keys", let keys = live.decoupledPadNotes, keys.count == 16 {
             notes = keys.map { (0...127).contains($0) ? UInt8($0) : 128 }
         } else {
-            notes = nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note)
+            notes = live.nextLayout?.notesInHIDOrder() ?? (0..<16).map(PadBank.note)
         }
-        let rebind = notes != activeBank.notes || chords != activeBank.chords || nextLayout?.target != layout?.target
+        let rebind = notes != activeBank.notes || chords != activeBank.chords || live.nextLayout?.target != layout?.target
         guard performance.bind(notes, chords: chords, deferWhileHeld: rebind) else { return }
         if rebind {
-            lastPad = nil
-            pendingHardwareEchoes.removeAll()
+            live.lastPad = nil
+            live.pendingHardwareEchoes.removeAll()
         } else {
-            let nextSelected = nextLayout?.pads.first(where: \.selected)?.note
+            let nextSelected = live.nextLayout?.pads.first(where: \.selected)?.note
             let prevSelected = layout?.pads.first(where: \.selected)?.note
             if nextSelected != prevSelected {
                 pruneHardwareEchoes(nowNS: DispatchTime.now().uptimeNanoseconds)
                 if let nextSelected,
-                   let match = pendingHardwareEchoes.firstIndex(where: { $0.note == nextSelected }) {
+                   let match = live.pendingHardwareEchoes.firstIndex(where: { $0.note == nextSelected }) {
                     // Consume this delayed Auto-Select echo from an earlier hardware hit.
-                    pendingHardwareEchoes.removeFirst(match + 1)
-                    let lastNote = lastPad.flatMap { activeBank.notes.indices.contains($0) ? activeBank.notes[$0] : nil }
-                    if pendingHardwareEchoes.isEmpty && nextSelected == lastNote {
-                        lastPad = nil
+                    live.pendingHardwareEchoes.removeFirst(match + 1)
+                    let lastNote = live.lastPad.flatMap { activeBank.notes.indices.contains($0) ? activeBank.notes[$0] : nil }
+                    if live.pendingHardwareEchoes.isEmpty && nextSelected == lastNote {
+                        live.lastPad = nil
                     }
                 } else {
                     // Selection changed outside recent hardware strikes (e.g. mouse click in Live).
-                    pendingHardwareEchoes.removeAll()
-                    lastPad = nil
+                    live.pendingHardwareEchoes.removeAll()
+                    live.lastPad = nil
                 }
             }
         }
-        layout = nextLayout
+        layout = live.nextLayout
     }
 
     func statusContext() -> StatusContext {
         StatusContext(
-            trackName: selectedTrack,
-            trackColor: selectedColor,
+            trackName: live.selectedTrack,
+            trackColor: live.selectedColor,
             padMode: activePadMode,
             playing: livePlaying,
             recording: sessionRecordOn || layout?.record == "finish",
-            tempo: tempo,
+            tempo: live.tempo,
             metronome: metronome,
             autoArm: autoArm,
             deviceLocked: deviceLocked,
             masterMode: controls.masterMode.rawValue,
             stripMode: controls.stripMode.rawValue,
-            noteRepeat: noteRepeater.status,
+            noteRepeat: nativeEditor.launcherOpen ? nil : noteRepeater.status,
             touchedKnobs: controls.touched,
             toast: toast,
             canMakePlayable: canMakePlayable,
             buttonMenu: controls.buttonMenu(looper: looper, arranger: arranger, looping: looping),
             legend: controls.legend,
             recordLabel: take?.label,
-            knobScope: controls.page?.mode == "Drum" ? sound.flatMap { $0.scope == "Kit" ? "Kit" : ["Track", "Instrument"].contains($0.scope) ? nil : "Pad" } : nil,
+            knobScope: controls.page?.pageMode == .drum ? sound.flatMap { $0.scope == "Kit" ? "Kit" : ["Track", "Instrument"].contains($0.scope) ? nil : "Pad" } : nil,
             drumClipAvailable: clipView != nil,
             arranger: arranger,
             layering: looper.overdub,
@@ -977,16 +928,17 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     /// Keys and Chords arpeggiate held notes; drum pads repeat together.
-    func syncRepeatMode(page: String? = nil) {
-        let melodic = ["Keys", "Chords"]
-        noteRepeater.setArpMode(melodic.contains(activePadMode) || melodic.contains(page ?? controls.page?.mode ?? ""))
+    func syncRepeatMode(page: PageMode? = nil) {
+        let melodic: [PageMode] = [.keys, .chords]
+        let pad = PageMode(rawValue: activePadMode) ?? .drum
+        noteRepeater.setArpMode(melodic.contains(pad) || melodic.contains(page ?? controls.page?.pageMode ?? .drum))
     }
 
     func updateLiveFaces(continuous: Bool = false) {
-        guard session != nil, !selectedTrack.isEmpty else { return }
+        guard session != nil, !live.selectedTrack.isEmpty else { return }
         var notes = [String]()
         let status = statusContext()
-        let mode = controls.page?.mode ?? "Drum"
+        let mode = controls.page?.pageMode ?? .drum
         let drumLabels = [
             "Undo", "Redo", "Capture MIDI", "Quantize",
             status.knobScope.map { "Knobs: \($0)" } ?? "", status.drumClipAvailable ? "Clip" : "", "",
@@ -994,94 +946,50 @@ final class Host: NSObject, NSApplicationDelegate {
         ]
         let now = DispatchTime.now().uptimeNanoseconds
         if !continuous {
-            let soft = mode == "Drum" ? drumLabels
+            let soft = mode == .drum ? drumLabels
                 : activeEditor.map { $0.buttonLabels() } ?? controls.page?.softLabels ?? []
             let labels: [String]
             if let pads = controls.page?.pads, pads.count == 16 {
                 labels = pads
-            } else if ["Keys", "Chords"].contains(activePadMode), let dec = decoupledPadLabels, dec.count == 16 {
+            } else if ["Keys", "Chords"].contains(activePadMode), let dec = live.decoupledPadLabels, dec.count == 16 {
                 labels = dec
             } else if activePadMode == "Drum", let layout, layout.hasRack {
                 labels = (0..<16).map { layout.pads[PadBank.printedIndex($0)].name }
             } else {
                 labels = []
             }
-            if lastDevicePadLabels != labels {
-                lastDevicePadLabels = labels
+            if live.lastDevicePadLabels != labels {
+                live.lastDevicePadLabels = labels
                 device.setPadLabels(labels)
             }
             let tipKey = (page: guidePage, soft: soft, arranger: arranger)
-            if lastTooltipKey.map({ $0.page != tipKey.page || $0.soft != tipKey.soft || $0.arranger != tipKey.arranger }) ?? true {
-                lastTooltipKey = tipKey
+            if live.lastTooltipKey.map({ $0.page != tipKey.page || $0.soft != tipKey.soft || $0.arranger != tipKey.arranger }) ?? true {
+                live.lastTooltipKey = tipKey
                 device.updateTooltips(page: tipKey.page, softLabels: tipKey.soft, arranger: tipKey.arranger)
             }
         }
-        if let layout, !layout.target.isEmpty || layout.hasRack {
-            let selectedIndex = layout.hasRack
-                ? (lastPad.map(PadBank.printedIndex) ?? layout.pads.firstIndex(where: \.selected))
-                : nil
-            let pad = layout.hasRack ? (selectedIndex.map { layout.pads[$0] } ?? layout.pads[0]) : nil
-            let left = layout.hasRack
-                ? PanelFace.drums(layout, selectedIndex: selectedIndex, status: status)
-                : .track(name: selectedTrack, tempo: tempo, status: status)
-            let scene = layout.scene.flatMap { $0 > 0 ? $0 : nil }
-            // The track is already named above it; the only thing worth adding is the scene a Session take lands in.
-            let destination: String
-            if layout.target.isEmpty {
-                destination = layout.status
-            } else if !arranger, let scene, layout.record == "finish" {
-                destination = "Recording into scene \(scene)"
-            } else {
-                destination = ""
-            }
-            liveFaces = [left, .drumDetail(pad: pad, editTrack: layout.target.isEmpty ? selectedTrack : layout.target,
-                                          tempo: tempo, playing: livePlaying, volume: volume,
-                                          recordTarget: destination, status: status)]
+        liveFaces = displayFaces(status: status, mode: mode, drumLabels: drumLabels, now: now)
+        if let page = controls.page, let notice = page.routingNotice {
+            if !notice.isEmpty { notes.append(notice) }
         } else {
-            liveFaces = [.track(name: selectedTrack, tempo: tempo, status: status),
-                         .transport(playing: livePlaying, volume: volume, status: status)]
+            if let target = live.nextLayout?.target, !target.isEmpty && target != live.selectedTrack { notes.append("Pads play " + target) }
+            if let status = live.nextLayout?.status, !status.isEmpty { notes.append(status) }
         }
-        if let page = controls.page, page.mode != "Drum" {
-            if page.mode == "Browser" {
-                if controls.pigmentsBrowserActive {
-                    let card = pigments.browserCard(trackName: selectedTrack)
-                    liveFaces = [.pigmentsBrowser(card, detail: false, waveform: nil, status: status),
-                                 .pigmentsBrowser(card, detail: true, waveform: controls.waveform, status: status)]
-                } else {
-                    liveFaces = [.browser(page, detail: false, waveform: nil, status: status),
-                                 .browser(page, detail: true, waveform: controls.waveform, status: status)]
-                }
-            } else {
-                var page = pigmentsLabels(page)
-                if page.workspace == "Slices" { page.samplePeaks = controls.waveform?.peaks }
-                page.arrangementColumn = page.arrange?.column(at: now, offset: controls.clockOffset)
-                page.arrangePlayheadLabel = controls.showsArrangeHud ? page.arrange?.playheadBarBeat(at: now, offset: controls.clockOffset) : nil
-                page.eventsColumn = eventsColumn(page, at: now)
-                if page.mode == "Step" { page.stepPlayhead = controls.playhead }
-                liveFaces = [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)]
-                if page.mode == "Device", let editor = activeEditor {
-                    let view = editor.view(rows: page.rows ?? [], touched: controls.touched, shift: shiftHeld)
-                    liveFaces = [.pigmentsEditor(view, panel: 0, status: status), .pigmentsEditor(view, panel: 1, status: status)]
-                }
-            }
+        if live.nextLayout != layout { notes.append("Release the pads to switch bank") }
+        liveStatus.stringValue = notes.joined(separator: "  ·  ")
+        setVisible(liveStatus, !notes.isEmpty)
+        refreshPanels(continuous: continuous)
+    }
+
+    private func displayFaces(status: StatusContext, mode: PageMode, drumLabels: [String], now: UInt64) -> [PanelFace] {
+        if let editor = activeEditor, nativeEditor.launcherOpen || !(controls.patternHeld && arranger) {
+            let view = editor.view(rows: nativeEditor.launcherOpen ? [] : controls.page?.rows ?? [], touched: controls.touched, shift: shiftHeld)
+            return [.pigmentsEditor(view, panel: 0, status: status), .pigmentsEditor(view, panel: 1, status: status)]
         }
-        if nativeEditor.launcherOpen {
-            let view = nativeEditor.view(rows: [], touched: controls.touched, shift: shiftHeld)
-            liveFaces = [.pigmentsEditor(view, panel: 0, status: status), .pigmentsEditor(view, panel: 1, status: status)]
+        if !(controls.patternHeld && arranger), controls.showsSoundKnobs, let sound = sound.map(pigmentsLabels) {
+            return [.controls(sound, panel: 0, status: status), .controls(sound, panel: 1, status: status)]
         }
-        let showClip = mode == "Drum" ? showClipOnDrum && status.drumClipAvailable :
-            controls.page?.preview == "clip" || ["Keys", "Chords"].contains(mode) || mode == "Arrange" && controls.page?.arrange?.wide == false
-        if showClip {
-            let labels = mode == "Drum" ? drumLabels : controls.page?.softLabels ?? []
-            let active = mode == "Drum" ? (sound?.scope == "Kit" ? [4, 5] : [5]) : controls.page?.softActive ?? []
-            var displayClip = clipView
-            displayClip?.waveform = controls.clipWaveform
-            let beat = displayClip?.playheadBeat(at: now, clockOffset: controls.clockOffset)
-            let recording = displayClip?.recording == true || displayClip?.overdub == true
-            liveFaces[1] = .clipView(displayClip, playhead: beat, heldPitches: recording ? bank.activePitches : [],
-                                     softLabels: Array(labels.dropFirst(4)),
-                                     softActive: Set(active.filter { $0 >= 4 }.map { $0 - 4 }), status: status)
-        }
+        var faces = pageFaces(status: status, now: now)
         if controls.patternHeld && arranger {
             let pos = patternPlayhead(at: now)
             let hud = PanelFace.PatternHUD(
@@ -1099,23 +1007,74 @@ final class Host: NSObject, NSApplicationDelegate {
                 punchOut: punchOut || (looper.punchOut == true),
                 cues: lastArrangeCues
             )
-            if mode != "Arrange" || controls.page?.arrange == nil {
-                liveFaces[0] = .patternHUD(hud, panel: 0, status: status)
+            if mode != .arrange || controls.page?.arrange == nil {
+                faces[0] = .patternHUD(hud, panel: 0, status: status)
             }
-            liveFaces[1] = .patternHUD(hud, panel: 1, status: status)
-        } else if controls.showsSoundKnobs, let sound = sound.map(pigmentsLabels) {
-            liveFaces = [.controls(sound, panel: 0, status: status), .controls(sound, panel: 1, status: status)]
+            faces[1] = .patternHUD(hud, panel: 1, status: status)
+            return faces
         }
-        if let page = controls.page, let notice = page.routingNotice {
-            if !notice.isEmpty { notes.append(notice) }
+        let showClip = mode == .drum ? showClipOnDrum && status.drumClipAvailable :
+            controls.page?.preview == "clip" || [.keys, .chords].contains(mode) || mode == .arrange && controls.page?.arrange?.wide == false
+        if showClip {
+            let labels = mode == .drum ? drumLabels : controls.page?.softLabels ?? []
+            let active = mode == .drum ? (sound?.scope == "Kit" ? [4, 5] : [5]) : controls.page?.softActive ?? []
+            var displayClip = clipView
+            displayClip?.waveform = controls.clipWaveform
+            let beat = displayClip?.playheadBeat(at: now, clockOffset: controls.clockOffset)
+            let recording = displayClip?.recording == true || displayClip?.overdub == true
+            faces[1] = .clipView(displayClip, playhead: beat, heldPitches: recording ? bank.activePitches : [],
+                                     softLabels: Array(labels.dropFirst(4)),
+                                     softActive: Set(active.filter { $0 >= 4 }.map { $0 - 4 }), status: status)
+        }
+        return faces
+    }
+
+    private func pageFaces(status: StatusContext, now: UInt64) -> [PanelFace] {
+        if let page = controls.page, page.pageMode != .drum {
+            if page.pageMode == .browser {
+                if controls.pigmentsBrowserActive {
+                    let card = pigments.browserCard(trackName: live.selectedTrack)
+                    return [.pigmentsBrowser(card, detail: false, waveform: nil, status: status),
+                                 .pigmentsBrowser(card, detail: true, waveform: controls.waveform, status: status)]
+                } else {
+                    return [.browser(page, detail: false, waveform: nil, status: status),
+                                 .browser(page, detail: true, waveform: controls.waveform, status: status)]
+                }
+            } else {
+                var page = pigmentsLabels(page)
+                if page.workspace == "Slices" { page.samplePeaks = controls.waveform?.peaks }
+                page.arrangementColumn = page.arrange?.column(at: now, offset: controls.clockOffset)
+                page.arrangePlayheadLabel = controls.showsArrangeHud ? page.arrange?.playheadBarBeat(at: now, offset: controls.clockOffset) : nil
+                page.eventsColumn = eventsColumn(page, at: now)
+                if page.pageMode == .step { page.stepPlayhead = controls.playhead }
+                return [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)]
+            }
+        }
+        if let layout, !layout.target.isEmpty || layout.hasRack {
+            let selectedIndex = layout.hasRack
+                ? (live.lastPad.map(PadBank.printedIndex) ?? layout.pads.firstIndex(where: \.selected))
+                : nil
+            let pad = layout.hasRack ? (selectedIndex.map { layout.pads[$0] } ?? layout.pads[0]) : nil
+            let left = layout.hasRack
+                ? PanelFace.drums(layout, selectedIndex: selectedIndex, status: status)
+                : .track(name: live.selectedTrack, tempo: live.tempo, status: status)
+            let scene = layout.scene.flatMap { $0 > 0 ? $0 : nil }
+            // The track is already named above it; the only thing worth adding is the scene a Session take lands in.
+            let destination: String
+            if layout.target.isEmpty {
+                destination = layout.status
+            } else if !arranger, let scene, layout.record == "finish" {
+                destination = "Recording into scene \(scene)"
+            } else {
+                destination = ""
+            }
+            return [left, .drumDetail(pad: pad, editTrack: layout.target.isEmpty ? live.selectedTrack : layout.target,
+                                          tempo: live.tempo, playing: livePlaying, volume: volume,
+                                          recordTarget: destination, status: status)]
         } else {
-            if let target = nextLayout?.target, !target.isEmpty && target != selectedTrack { notes.append("Pads play " + target) }
-            if let status = nextLayout?.status, !status.isEmpty { notes.append(status) }
+            return [.track(name: live.selectedTrack, tempo: live.tempo, status: status),
+                         .transport(playing: livePlaying, volume: volume, status: status)]
         }
-        if nextLayout != layout { notes.append("Release the pads to switch bank") }
-        liveStatus.stringValue = notes.joined(separator: "  ·  ")
-        setVisible(liveStatus, !notes.isEmpty)
-        refreshPanels(continuous: continuous)
     }
 
     private func advanceTimeline() {
@@ -1127,7 +1086,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 let beat = view.playheadBeat(at: now, clockOffset: controls.clockOffset)
                 guard view.column(at: old) != view.column(at: beat) else { continue }
                 liveFaces[i] = .clipView(view, playhead: beat, heldPitches: held, softLabels: labels, softActive: active, status: status)
-            case let .controls(current, panel, status) where current.mode == "Arrange":
+            case let .controls(current, panel, status) where current.pageMode == .arrange:
                 var page = current
                 let column = page.arrange?.column(at: now, offset: controls.clockOffset)
                 let label = status?.arrangeHudActive == true ? page.arrange?.playheadBarBeat(at: now, offset: controls.clockOffset) : nil
@@ -1159,7 +1118,7 @@ final class Host: NSObject, NSApplicationDelegate {
     func updateStepPlayhead(_ step: Int?) {
         guard !liveFaces.isEmpty,
               case let .controls(current, 0, status) = liveFaces[0],
-              current.mode == "Step",
+              current.pageMode == .step,
               current.stepPlayhead != step else { return }
         var page = current
         page.stepPlayhead = step
@@ -1244,7 +1203,7 @@ final class Host: NSObject, NSApplicationDelegate {
     private func flushPadFeedback(urgent: Bool) {
         let state = performance.uiState
         applyLayout(currentBank: state.bank)
-        updateDesktopControls(currentBank: state.bank, isBusy: state.busy)
+        updateDesktopControls(isBusy: state.busy)
         updateLiveFaces(continuous: !urgent)
         updateLEDs(currentBank: state.bank, peaking: state.peaking)
     }
@@ -1264,7 +1223,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     @objc private func willSleep() {
-        if controls.page?.mode != "Drum", session != nil { controls.select("Drum") }
+        if controls.page?.pageMode != .drum, session != nil { controls.select(.drum) }
         controls.cancelTouches()
         shiftHeld = false
         endTouch()
@@ -1283,12 +1242,9 @@ final class Host: NSObject, NSApplicationDelegate {
         updateLEDs()
     }
 
-    func updateDesktopControls(currentBank: PadBank? = nil, isBusy: Bool? = nil) {
-        let activeBank = currentBank ?? bank
+    func updateDesktopControls(isBusy: Bool? = nil) {
         let busy = isBusy ?? performance.busy
-        hitButton.toolTip = "Send MIDI note \(activeBank.notes[12]) for 100 ms."
-        hitButton.isEnabled = !inputStarted && midi != nil && desktopRelease == nil
-        let bound = session != nil && layout == nextLayout
+        let bound = session != nil && layout == live.nextLayout
         previousBank.isEnabled = bound && layout?.hasRack == true && !busy
         nextBank.isEnabled = previousBank.isEnabled
         setVisible(reference, bound && layout?.canReference == true)
@@ -1314,7 +1270,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     @objc func hitPad() {
-        guard hitButton.isEnabled else { return }
+        guard canHitPad else { return }
         // HID index 12 is the bottom-left printed pad.
         samplePad(12, pressure: padResponse.pressure(forVelocity: 100, pad: 12))
         let release = Timer(timeInterval: 0.1, repeats: false) { [weak self] _ in self?.finishDesktopHit() }
@@ -1353,7 +1309,7 @@ final class Host: NSObject, NSApplicationDelegate {
     /// the knobs' target while one is touched, so fast rolls don't make Live re-select on every hit.
     private func focusDrumPad(_ pad: Int) {
         drumFocus?.cancel()
-        guard controls.page?.mode == "Drum", sound?.scope != "Kit", bank.notes.indices.contains(pad),
+        guard controls.page?.pageMode == .drum, sound?.scope != "Kit", bank.notes.indices.contains(pad),
               bank.notes[pad] < 128 else { return }
         let note = Int(bank.notes[pad])
         let work = DispatchWorkItem { [weak self] in
@@ -1371,7 +1327,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     var abletonUserLibraryURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Ableton/User Library")
+        MK3Paths.userLibrary
     }
 
     var pigmentsTemplateURL: URL? {
@@ -1385,8 +1341,8 @@ final class Host: NSObject, NSApplicationDelegate {
 
     /// The page name the button guide uses: "Pigments" while the editor replaces the Device page.
     var guidePage: String {
-        let mode = controls.page?.mode ?? "Drum"
-        return activeEditor.map { mode == "Device" ? ($0 === pigmentsEditor ? "Pigments" : "Synth") : mode } ?? mode
+        let mode = controls.page?.pageMode ?? .drum
+        return mode == .device ? activeEditor?.guideName ?? mode.rawValue : mode.rawValue
     }
 
     /// On a Pigments device, show the preset's macro names (from its state, by id) instead of "Macro 1–4".
@@ -1429,7 +1385,7 @@ final class Host: NSObject, NSApplicationDelegate {
         guard let preset = pigments.currentPreset else { return }
         pigmentsLoadToken += 1
         let loadToken = pigmentsLoadToken
-        let targetTrack = selectedTrack
+        let targetTrack = live.selectedTrack
         let expectedSession = session
         pigments.stopPreview()
         guard let archive = try? pigments.archive(for: preset) else {
@@ -1441,7 +1397,7 @@ final class Host: NSObject, NSApplicationDelegate {
         updateLiveFaces()
         pigments.writeScratch(archive: archive, libraryRoot: abletonUserLibraryURL, boost: []) { [weak self] result in
             guard let self, self.pigmentsLoadToken == loadToken, self.session == expectedSession else { return }
-            guard targetTrack.isEmpty || self.selectedTrack == targetTrack else {
+            guard targetTrack.isEmpty || self.live.selectedTrack == targetTrack else {
                 self.pigments.status = "Track changed · load cancelled"
                 self.updateLiveFaces()
                 return
@@ -1481,7 +1437,7 @@ final class Host: NSObject, NSApplicationDelegate {
     func endTouch() {
         if gesture != nil { sendVolume("gesture.end") }
         gesture = nil
-        residual = 0
+        live.residual = StepAccumulator()
     }
 
     func releaseNotes() {
@@ -1545,10 +1501,15 @@ final class Host: NSObject, NSApplicationDelegate {
 
     func ledFrame(currentBank: PadBank? = nil, peaking: Set<Int>? = nil) -> MK3LEDFrame {
         var lights = MK3LEDFrame()
+        setPadLights(&lights, bank: currentBank ?? bank, peaking: peaking ?? peakingPads)
+        setButtonLights(&lights)
+        return lights
+    }
+
+    private func setPadLights(_ lights: inout MK3LEDFrame, bank activeBank: PadBank, peaking: Set<Int>) {
         let colors: [String: MK3ColorGroup] = ["empty": .white, "key": .blue, "root": .cyan, "clip": .blue,
                                                       "playing": .green, "record": .red, "queued": .warmYellow]
-        let activeBank = currentBank ?? bank
-        let held = activeBank.held.union(peaking ?? peakingPads).union(controls.controlPads)
+        let held = activeBank.held.union(peaking).union(controls.controlPads)
         let modEditor = activeEditor.flatMap { $0.modAssignActive ? $0 : nil }
         for i in 0..<16 {
             if let modEditor {
@@ -1568,16 +1529,19 @@ final class Host: NSObject, NSApplicationDelegate {
                               brightness: !pad.occupied || pad.muted ? .dimFlash : .bright)
             } else { lights.setPad(i, color: .blue, brightness: .dimFlash) }
         }
-        let mode = controls.page?.mode ?? "Drum"
+    }
+
+    private func setButtonLights(_ lights: inout MK3LEDFrame) {
+        let mode = controls.page?.pageMode ?? .drum
         for (button, page) in PageControls.modeButtons {
             let isScreen = page == mode
-            let isPad = page == activePadMode && ["Drum", "Keys", "Chords", "Step", "Session"].contains(page)
+            let isPad = page.rawValue == activePadMode && page.controlsPads
             lights.setWhiteButton(button, brightness: isScreen ? 63 : isPad ? 38 : 12)
         }
         lights.setWhiteButton(.fixedVel, brightness: velocityMode == .fixed ? 63 : 12)
         lights.setWhiteButton(.shift, brightness: shiftHeld ? 63 : 12)
-        lights.setWhiteButton(.select, brightness: controls.selectHeld ? 63 : (mode == "Step" ? 16 : 10))
-        lights.setWhiteButton(.erase, brightness: controls.eraseHeld ? 63 : (["Step", "Session", "Drum"].contains(mode) ? 16 : 10))
+        lights.setWhiteButton(.select, brightness: controls.selectHeld ? 63 : (mode == .step ? 16 : 10))
+        lights.setWhiteButton(.erase, brightness: controls.eraseHeld ? 63 : ([.step, .session, .drum].contains(mode) ? 16 : 10))
         lights.setWhiteButton(.mute, brightness: controls.muteHeld ? 63 : 12)
         lights.setWhiteButton(.solo, brightness: controls.soloHeld ? 63 : 12)
         lights.setWhiteButton(.volume, brightness: controls.masterMode == .volume ? 63 : 12)
@@ -1596,7 +1560,7 @@ final class Host: NSObject, NSApplicationDelegate {
             lights.setWhiteButton(.lock, brightness: deviceLocked ? 63 : 12)
             lights.setWhiteButton(.follow, brightness: follow ? 63 : 12)
             lights.setWhiteButton(.restart, brightness: looping ? 42 : 12)
-            lights.setWhiteButton(.arranger, brightness: mode == "Arrange" || controls.page?.workspace == "Sections" ? 63 : arranger ? 36 : 12)
+            lights.setWhiteButton(.arranger, brightness: mode == .arrange || controls.page?.workspace == "Sections" ? 63 : arranger ? 36 : 12)
             lights.setWhiteButton(.duplicate, brightness: controls.duplicateHeld ? 63 : 14)
             lights.setWhiteButton(.macroSet, brightness: 14)
             lights.setWhiteButton(.variation, brightness: 14)
@@ -1621,75 +1585,82 @@ final class Host: NSObject, NSApplicationDelegate {
             // While a take records, REC pulses on the beat. Waiting for launch holds it half lit.
             let pulse: UInt8? = take.map { $0.state == "waiting" ? 40 : (Int($0.pos) % 2 == 0 ? 63 : 18) }
             lights.setWhiteButton(.rec, brightness: pulse ?? (controls.recordHeld || recording ? 63 :
-                                  mode == "Session" || layout?.record == "start" ? 20 : 14))
+                                  mode == .session || layout?.record == "start" ? 20 : 14))
             lights.setWhiteButton(.pattern, brightness: controls.patternHeld ? 63 : 14)
             lights.setWhiteButton(.events, brightness: controls.eventsHeld ? 63 : 14)
-            let showBank = mode != "Drum" || layout?.hasRack == true
+            let showBank = mode != .drum || layout?.hasRack == true
             for button in [MK3Button.arrowLeft, .arrowRight] {
                 lights.setWhiteButton(button, brightness: showBank ? 20 : 0)
             }
-            let soft: [MK3Button] = [.d1, .d2, .d3, .d4, .d5, .d6, .d7, .d8]
-            let menu = controls.buttonMenu(looper: looper, arranger: arranger, looping: looping)
-            for (i, button) in soft.enumerated() {
-                if let menu {
-                    let enabled = i < menu.labels.count && !menu.labels[i].isEmpty
-                    let active = menu.active.contains(i)
-                    lights.setWhiteButton(button, brightness: active ? 63 : enabled ? 28 : 0)
-                    continue
-                }
-                if let r = noteRepeater.status, mode != "Browser" {
-                    let active: Bool
-                    let enabled: Bool
-                    switch i {
-                    case 0...3: active = i == r.division; enabled = true
-                    case 4: active = r.triplet; enabled = true
-                    case 5...7 where r.arp != nil:
-                        active = NoteRepeatStatus.arpStyles.firstIndex(of: r.arp!) == i - 5; enabled = true
-                    case 7: active = r.latched; enabled = true
-                    default: active = false; enabled = false
-                    }
-                    lights.setWhiteButton(button, brightness: active ? 63 : enabled ? 18 : 0)
-                    continue
-                }
-                if mode == "Browser" && controls.pigmentsBrowserActive {
-                    let active = (i == 5 && pigments.autoPreview) || (i == 7 && pigments.currentPreset != nil)
-                    lights.setWhiteButton(button, brightness: active ? 63 : 24)
-                    continue
-                }
-                let page = controls.page
-                let enabled: Bool
-                let highlighted: Bool
-                switch mode {
-                case "Mixer", "Channel", "Arrange":
-                    enabled = page?.softLabels?.indices.contains(i) == true && page?.softLabels?[i].isEmpty == false
-                    highlighted = page?.softActive?.contains(i) == true
-                case "Device" where activeEditor != nil:
-                    let editor = activeEditor!
-                    let soft = editor.softLights()
-                    enabled = soft.enabled.contains(i)
-                    highlighted = i == 7 ? editor.d8Highlighted : soft.active == i
-                case "Device":
-                    enabled = page?.softKeys?.contains(i) == true
-                    highlighted = (page?.activeBank ?? -1) % 8 == i && enabled
-                case "Session":
-                    enabled = page?.softKeys?.contains(i) == true || i < (page?.scenes?.count ?? 0) || (i >= 4 && i - 4 < (page?.columns?.count ?? 0))
-                    highlighted = page?.softActive?.contains(i) == true
-                case "Keys", "Chords", "Step":
-                    enabled = page?.softKeys?.contains(i) == true
-                    highlighted = page?.softActive?.contains(i) == true
-                case "Browser":
-                    enabled = page?.softKeys?.contains(i) == true || (i == 1 && pigments.isAvailable)
-                    highlighted = false
-                default: // Drum: D1–D4 Undo/Redo/Capture/Quantize, D5 Knobs Pad/Kit, D6 Clip, D8 Make playable
-                    // Without a Drum Rack the knobs edit the instrument: there is no kit or pad to switch between.
-                    let hasScope = sound.map { !["Track", "Instrument"].contains($0.scope) } ?? false
-                    enabled = i < 4 || (i == 4 && hasScope) || (i == 5 && clipView != nil) || (i == 7 && canMakePlayable)
-                    highlighted = (i == 5 && showClipOnDrum && clipView != nil) || (i == 4 && sound?.scope == "Kit")
-                }
-                lights.setWhiteButton(button, brightness: highlighted ? 63 : enabled ? 28 : 0)
-            }
+            setScreenButtonLights(&lights, mode: mode)
         }
-        return lights
+    }
+
+    private func setScreenButtonLights(_ lights: inout MK3LEDFrame, mode: PageMode) {
+        let soft: [MK3Button] = [.d1, .d2, .d3, .d4, .d5, .d6, .d7, .d8]
+        let menu = controls.buttonMenu(looper: looper, arranger: arranger, looping: looping)
+        for (i, button) in soft.enumerated() {
+            if nativeEditor.launcherOpen {
+                lights.setWhiteButton(button, brightness: i == 7 ? 63 : 0)
+                continue
+            }
+            if let menu {
+                let enabled = i < menu.labels.count && !menu.labels[i].isEmpty
+                let active = menu.active.contains(i)
+                lights.setWhiteButton(button, brightness: active ? 63 : enabled ? 28 : 0)
+                continue
+            }
+            if let r = noteRepeater.status, mode != .browser {
+                let active: Bool
+                let enabled: Bool
+                switch i {
+                case 0...3: active = i == r.division; enabled = true
+                case 4: active = r.triplet; enabled = true
+                case 5...7 where r.arp != nil:
+                    active = NoteRepeatStatus.arpStyles.firstIndex(of: r.arp!) == i - 5; enabled = true
+                case 7: active = r.latched; enabled = true
+                default: active = false; enabled = false
+                }
+                lights.setWhiteButton(button, brightness: active ? 63 : enabled ? 18 : 0)
+                continue
+            }
+            if mode == .browser && controls.pigmentsBrowserActive {
+                let active = (i == 5 && pigments.autoPreview) || (i == 7 && pigments.currentPreset != nil)
+                lights.setWhiteButton(button, brightness: active ? 63 : 24)
+                continue
+            }
+            let page = controls.page
+            let enabled: Bool
+            let highlighted: Bool
+            switch mode {
+            case .mixer, .channel, .arrange:
+                enabled = page?.softLabels?.indices.contains(i) == true && page?.softLabels?[i].isEmpty == false
+                highlighted = page?.softActive?.contains(i) == true
+            case .device where activeEditor != nil:
+                let editor = activeEditor!
+                let soft = editor.softLights()
+                enabled = soft.enabled.contains(i)
+                highlighted = i == 7 ? editor.d8Highlighted : soft.active == i
+            case .device:
+                enabled = page?.softKeys?.contains(i) == true
+                highlighted = (page?.activeBank ?? -1) % 8 == i && enabled
+            case .session:
+                enabled = page?.softKeys?.contains(i) == true || i < (page?.scenes?.count ?? 0) || (i >= 4 && i - 4 < (page?.columns?.count ?? 0))
+                highlighted = page?.softActive?.contains(i) == true
+            case .keys, .chords, .step:
+                enabled = page?.softKeys?.contains(i) == true
+                highlighted = page?.softActive?.contains(i) == true
+            case .browser:
+                enabled = page?.softKeys?.contains(i) == true || (i == 1 && pigments.isAvailable)
+                highlighted = false
+            case .drum: // Drum: D1–D4 Undo/Redo/Capture/Quantize, D5 Knobs Pad/Kit, D6 Clip, D8 Make playable
+                // Without a Drum Rack the knobs edit the instrument: there is no kit or pad to switch between.
+                let hasScope = sound.map { !["Track", "Instrument"].contains($0.scope) } ?? false
+                enabled = i < 4 || (i == 4 && hasScope) || (i == 5 && clipView != nil) || (i == 7 && canMakePlayable)
+                highlighted = (i == 5 && showClipOnDrum && clipView != nil) || (i == 4 && sound?.scope == "Kit")
+            }
+            lights.setWhiteButton(button, brightness: highlighted ? 63 : enabled ? 28 : 0)
+        }
     }
 
     @objc func claim() {
@@ -1766,18 +1737,18 @@ final class Host: NSObject, NSApplicationDelegate {
         if let take, take.state == "count-in", let anchor = take.anchorNs {
             let elapsed = max(0, Double(DispatchTime.now().uptimeNanoseconds) - (Double(anchor) + (controls.clockOffset ?? 0))) / 1e9
             let numerator = max(1, take.numerator ?? 4)
-            let rate = max(1, tempo) / 60 * Double(numerator) / max(0.01, take.bar)   // beats per second
+            let rate = max(1, live.tempo) / 60 * Double(numerator) / max(0.01, take.bar)   // beats per second
             let ticks = Int(elapsed * rate)
             let beat = ticks % numerator + 1
             wantedFaces[1] = .takeCue(title: "Count-in · Bar \(ticks / numerator + 1)", value: "\(beat) / \(numerator)",
                                      recording: false, accentBeat: beat == numerator)
             // Redraw right on the next beat instead of polling.
             next = Double(ticks + 1) / rate - elapsed + 0.002
-        } else if recordCueUntil > ProcessInfo.processInfo.systemUptime {
-            wantedFaces[1] = .takeCue(title: "● Recording", value: recordCuePosition, recording: true, accentBeat: false)
-            next = recordCueUntil - ProcessInfo.processInfo.systemUptime + 0.002
+        } else if live.recordCueUntil > ProcessInfo.processInfo.systemUptime {
+            wantedFaces[1] = .takeCue(title: "● Recording", value: live.recordCuePosition, recording: true, accentBeat: false)
+            next = live.recordCueUntil - ProcessInfo.processInfo.systemUptime + 0.002
         } else {
-            recordCueUntil = 0
+            live.recordCueUntil = 0
         }
         if let next {
             let tick = DispatchWorkItem { [weak self] in
@@ -1798,7 +1769,7 @@ final class Host: NSObject, NSApplicationDelegate {
             switch face {
             case let .clipView(view, _, _, _, _, _): return view?.playing == true
             case let .controls(page, _, _):
-                return (page.mode == "Arrange" && page.arrange?.playing == true)
+                return (page.pageMode == .arrange && page.arrange?.playing == true)
                     || (page.playheadClock?.playing == true && (
                         (page.workspace == "Events" && page.picture != nil) ||
                         (page.workspace == "Automation" && (page.picture?.count ?? 0) > 3)
@@ -1807,6 +1778,12 @@ final class Host: NSObject, NSApplicationDelegate {
             default: return false
             }
         }
+        updateWaitingAnimation(visible: visible)
+        guard visible else { return }
+        submitPanels(continuous: continuous, preview: preview)
+    }
+
+    private func updateWaitingAnimation(visible: Bool) {
         let animating = visible && wantedFaces.contains(where: {
             if case .waiting(_, .some) = $0 { return true }
             return false
@@ -1835,7 +1812,9 @@ final class Host: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + sample.remaining, execute: tick)
             }
         }
-        guard visible else { return }
+    }
+
+    private func submitPanels(continuous: Bool, preview: Bool) {
         let changed = wantedFaces.indices.filter { !wantedFaces[$0].rendersSame(as: submittedFaces[$0]) }
         guard !changed.isEmpty else { return }
         let playheadOnly = changed.allSatisfy { wantedFaces[$0].movesOnlyPlayhead(after: submittedFaces[$0]) }
@@ -1918,7 +1897,6 @@ final class Host: NSObject, NSApplicationDelegate {
                 if self.previewVisible {
                     for (panel, image) in completed {
                         let frame = NSImage(cgImage: image, size: NSSize(width: 480, height: 272))
-                        self.previews[panel].image = frame
                         self.device.mirror(panel, frame)
                     }
                 }

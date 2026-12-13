@@ -1,5 +1,17 @@
 {
  "liveVersion": "12.4.5",
+ "order": [
+  "InstrumentVector",
+  "Drift",
+  "InstrumentMeld",
+  "Operator",
+  "UltraAnalog",
+  "Collision",
+  "StringStudio",
+  "LoungeLizard",
+  "OriginalSimpler",
+  "DrumCell"
+ ],
  "devices": {
   "InstrumentVector": {
    "title": "Wavetable",

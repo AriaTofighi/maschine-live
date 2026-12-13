@@ -1,7 +1,8 @@
 """The Session grid uses HID order (top left first). Keys and Chords use printed pad order."""
 
 
-NOTE_NAMES = ("C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B")
+from . import arrangement
+from .notes import NOTE_NAMES
 
 
 def note_label(n):
@@ -215,8 +216,7 @@ class Launcher:
         if action == "page.soft":
             if i < len(scenes):
                 if cmd.get("fine") is True:
-                    from . import arrangement
-                    ok, pages.notice = arrangement.stamp_scene(song, scene_index=self.y + i, bars=pages.looper_bars)
+                    ok, pages.notice = arrangement.stamp_scene(song, scene_index=self.y + i, bars=pages.looper.bars)
                     return ok
                 scenes[i].fire()
                 return True

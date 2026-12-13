@@ -27,6 +27,19 @@ class VolumeTests(unittest.TestCase):
         self.session.commands.put((time.monotonic_ns(), dict(command, action=action)))
         self.tick()
 
+    def test_duplicate_command_replays_its_message_without_running_again(self):
+        self.session.replies.get_nowait()
+        self.command("page.nudge", punch=True)
+        first = self.session.replies.get_nowait()
+        self.assertIn("Start recording", first["message"])
+        with patch.object(self.control, "execute", side_effect=AssertionError("command was repeated")):
+            self.command("page.nudge", cid=1, punch=True)
+        reply = self.session.replies.get_nowait()
+        while reply["kind"] != "result":
+            reply = self.session.replies.get_nowait()
+        self.assertEqual(reply["message"], first["message"])
+        self.assertFalse(reply["ok"])
+
     def test_listener_refresh_rebind_and_idle_work(self):
         calls = []
         def observable(obj, key):
@@ -156,8 +169,9 @@ class VolumeTests(unittest.TestCase):
         new = self.song.view.selected_track.mixer_device.volume
         self.assertEqual(new.value, 0.5)
         self.command("gesture.begin")
-        self.control.touch_deadline = 0
-        self.tick()
+        with patch("MK3Live.parameters.time") as clock:
+            clock.monotonic.return_value = time.monotonic() + 1
+            self.tick()
         self.assertFalse(new.touched)
         self.command("gesture.begin")
         self.session.closed.set()
@@ -244,13 +258,17 @@ class VolumeTests(unittest.TestCase):
         def boom(cmd, song):
             raise RuntimeError("boom")
 
-        tr.apply = boom
+        tr.last_result.message = "Old message"
+        tr.last_result.retry = True
+        tr.execute = boom
         sess.commands.put((time.monotonic_ns(), dict(id=1, action="page.soft", index=7)))
         sess.commands.put((time.monotonic_ns(), dict(id=2, action="page.soft", index=7)))
         tr.tick(sess, self.song)
         self.assertEqual(len(logs), 1)
         self.assertIn("page.soft", logs[0])
         self.assertIn("RuntimeError: boom", logs[0])
+        self.assertIsNone(tr.message)
+        self.assertFalse(tr.retry)
 
 
 class FeedbackTests(unittest.TestCase):

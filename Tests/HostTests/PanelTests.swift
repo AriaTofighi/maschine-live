@@ -38,6 +38,9 @@ final class PanelTests: XCTestCase {
         let canvas = before.render()
         page.applyMeters([0, 8], generation: 1)
         let after = PanelFace.controls(page, panel: 0)
+        let legend = StatusContext(legend: [LegendLine("SHIFT", "Help")])
+        guard case let .controls(oldPage, _, _) = before else { return XCTFail() }
+        assertRetainedFrames([.controls(oldPage, panel: 0, status: legend), .controls(page, panel: 0, status: legend)])
         _ = after.render(into: canvas, replacing: before)
         XCTAssertTrue(MK3DisplayProtocol.rgb565(from: canvas) == MK3DisplayProtocol.rgb565(from: after.render()))
     }
@@ -66,7 +69,7 @@ final class PanelTests: XCTestCase {
     }
 
     func testPigmentsDirtyRegionsMatchFullFrames() {
-        var before = PigmentsEditorView()
+        var before = SoundEditorView()
         before.tiles[2] = .init(state: .live, label: "Resonance", value: "25%", norm: 0.25)
         var after = before
         after.tiles[2].norm = 0.9
@@ -241,6 +244,10 @@ final class PanelTests: XCTestCase {
         let kick = try makePad(note: 36, name: "gyp Kick 808", occupied: true, selected: true, color: 0xFF4400)
         let snare = try makePad(note: 38, name: "Snare Rim", occupied: true, selected: false, color: 0x00AAFF)
         let empty = try makePad(note: 40, name: "", occupied: false, selected: false, color: 0)
+        let legend = StatusContext(legend: [LegendLine("SHIFT", "Help")])
+        assertRetainedFrames([kick, snare].map {
+            .drumDetail(pad: $0, editTrack: "Drums", tempo: 120, playing: true, volume: "0", recordTarget: "", status: legend)
+        })
         let first = PanelFace.drumDetail(pad: kick, editTrack: "Drums", tempo: 124.5, playing: true, volume: "-2.0 dB", recordTarget: "Session Record · Drums · Scene 1")
         let second = PanelFace.drumDetail(pad: snare, editTrack: "Drums", tempo: 124.5, playing: true, volume: "-2.0 dB", recordTarget: "Session Record · Drums · Scene 1")
         let third = PanelFace.drumDetail(pad: empty, editTrack: "Drums", tempo: 124.5, playing: true, volume: "-2.0 dB", recordTarget: "Session Record · Drums · Scene 1")
@@ -298,6 +305,8 @@ final class PanelTests: XCTestCase {
             return try JSONDecoder().decode(DrumLayout.self, from: JSONSerialization.data(withJSONObject: json))
         }
         let layout0 = try makeLayout(liveSelected: 0)
+        let legend = StatusContext(legend: [LegendLine("SHIFT", "Help")])
+        assertRetainedFrames([0, 15].map { .drums(layout0, selectedIndex: $0, status: legend) })
         let first = PanelFace.drums(layout0, selectedIndex: 0)
         let second = PanelFace.drums(layout0, selectedIndex: 15) // jump from occupied bottom-left to empty top-right
         let third = PanelFace.drums(layout0, selectedIndex: 5)

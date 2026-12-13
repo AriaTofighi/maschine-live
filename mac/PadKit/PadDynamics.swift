@@ -99,6 +99,13 @@ public struct PadCalibration: Equatable {
     }
 }
 
+extension PadCalibration {
+    func threshold(_ key: KeyPath<PadCalibration, [Int]>, pad: Int) -> Int? {
+        let values = self[keyPath: key]
+        return values.indices.contains(pad) ? values[pad] : nil
+    }
+}
+
 public struct PadResponse: Equatable {
     public var sensitivity: PadSensitivity
     public var curve: VelocityCurve
@@ -118,18 +125,15 @@ public struct PadResponse: Equatable {
     }
 
     public func pressThreshold(for pad: Int) -> Int {
-        if let calibration, calibration.press.indices.contains(pad) { return calibration.press[pad] }
-        return sensitivity.press
+        calibration?.threshold(\.press, pad: pad) ?? sensitivity.press
     }
 
     public func releaseThreshold(for pad: Int) -> Int {
-        if let calibration, calibration.release.indices.contains(pad) { return calibration.release[pad] }
-        return sensitivity.release
+        calibration?.threshold(\.release, pad: pad) ?? sensitivity.release
     }
 
     public func ceiling(for pad: Int) -> Int {
-        if let calibration, calibration.ceiling.indices.contains(pad) { return calibration.ceiling[pad] }
-        return sensitivity.ceiling
+        calibration?.threshold(\.ceiling, pad: pad) ?? sensitivity.ceiling
     }
 
     /// Computes a simulated 12-bit pressure that maps to `velocity` under the current response.

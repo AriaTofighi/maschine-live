@@ -9,71 +9,11 @@ import subprocess
 # Written into Ableton Live 12's native Plug-In Default Configuration (Default.appc) so EVERY
 # Pigments VST3 instance — whether dropped from Ableton's Plug-Ins browser, browsed manually inside
 # Pigments' GUI, or loaded via MK3Live's Pigments Browser — exposes all 61 parameters bi-directionally.
-PIGMENTS_NKS_PARAMS = [
-    ("Macro 1", 1),
-    ("Macro 2", 2),
-    ("Macro 3", 3),
-    ("Macro 4", 4),
-    ("F1 Cutoff", 165),
-    ("F1 Resonance", 166),
-    ("Env VCA Attack", 5),
-    ("Env VCA Release", 8),
-    ("Voice Send Level", 203),
-    ("Master Volume", 0),
-    ("Filter Routing", 200),
-    ("Voice Pan", 202),
-    ("F1 Volume", 180),
-    ("F1 Pan", 181),
-    ("F2 Cutoff", 183),
-    ("F2 Resonance", 184),
-    ("F2 Volume", 198),
-    ("F2 Pan", 199),
-    ("Engine 1 Volume", 160),
-    ("Engine1 Filter Mix", 161),
-    ("Fine", 1181),
-    ("Engine 2 Volume", 162),
-    ("Engine2 Filter Mix", 163),
-    ("Fine", 1233),
-    ("Env VCA Decay", 6),
-    ("Env VCA Sustain", 7),
-    ("Env 2 Attack", 13),
-    ("Env 2 Decay", 14),
-    ("Env 2 Sustain", 15),
-    ("Env 2 Release", 16),
-    ("FX A1 Dry/Wet", 205),
-    ("FX A2 Dry/Wet", 283),
-    ("FX A3 Dry/Wet", 361),
-    ("Bus A Volume", 906),
-    ("FX B1 Dry/Wet", 439),
-    ("FX B2 Dry/Wet", 517),
-    ("FX B3 Dry/Wet", 595),
-    ("Bus B Volume", 907),
-    ("FX AUX1 Dry/Wet", 673),
-    ("FX AUX2 Dry/Wet", 751),
-    ("FX AUX3 Dry/Wet", 829),
-    ("Glide", 914),
-    ("Bend Up", 916),
-    ("Bend Down", 917),
-    ("Master Tune", 918),
-    # Bank 7: Filter 1 Special Modes (LPG, FM, Drive, Comb, Formant)
-    ("F1 Level", 1074),
-    ("F1 FM Amount", 179),
-    ("F1 Vactrol Time", 1076),
-    ("F1 Drive", 168),
-    ("F1 Comb Freq", 171),
-    ("F1 Comb Gain", 172),
-    ("F1 Frequency Shift", 175),
-    ("F1 Morph", 176),
-    # Bank 8: F1 Phaser/Surgeon + Filter 2 Special Modes
-    ("F1 Feedback", 174),
-    ("F1 Spread", 169),
-    ("F2 Level", 1077),
-    ("F2 FM Amount", 197),
-    ("F2 Comb Freq", 189),
-    ("F2 Comb Gain", 190),
-    ("F2 Frequency Shift", 193),
-    ("F2 Morph", 194),
-]
+root = Path(__file__).resolve().parent
+catalog = root / "Remote Scripts/MK3Live/instruments.json"
+if not catalog.is_file():
+    catalog = root.parent / "live/MK3Live/instruments.json"
+PIGMENTS_NKS_PARAMS = [(name, pid) for name, pid, _ in json.loads(catalog.read_text())["pigments"]]
 
 PIGMENTS_VST3_DEVICE_ID = "device:vst3:instr:41727475-4156-4953-4b61-743150726f63?n=Pigments"
 

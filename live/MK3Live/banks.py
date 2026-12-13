@@ -1,5 +1,8 @@
 """Curated device parameter banks backed by Ableton Live 12's Push/v3 definitions + Pigments NKS profile."""
 
+from .param_io import norm_of as param_norm
+from .instruments import PIGMENTS_NKS_SLOT_INDEX
+
 PIGMENTS_BANKS = [
     ("Main", (
         "Macro 1", "Macro 2", "Macro 3", "Macro 4",
@@ -96,73 +99,6 @@ PIGMENTS_ALIASES = {
     "f2 comb gain": ("f2 comb gain", "filter 2 comb gain"),
     "f2 frequency shift": ("f2 frequency shift", "f2 freq shift", "filter 2 frequency shift"),
     "f2 morph": ("f2 morph", "filter 2 morph", "f2 vowel"),
-}
-
-# Deterministic 1-based indices in device.parameters (after [0] = Device On) when configured with our
-# 45-parameter MK3Live NKS Pigments layout (in export-pigments-racks.py / Save as Default Configuration).
-# Guarantees Macros 1-4 ALWAYS map even when Pigments renames them per-preset (Timbre/Time/Unstable/FX),
-# and distinguishes Eng1 Fine (21) vs Eng2 Fine (24) which both report display name "Fine".
-PIGMENTS_NKS_SLOT_INDEX = {
-    "macro 1": 1,
-    "macro 2": 2,
-    "macro 3": 3,
-    "macro 4": 4,
-    "f1 cutoff": 5,
-    "f1 resonance": 6,
-    "env amp attack": 7,
-    "env amp release": 8,
-    "fx send": 9,
-    "main volume": 10,
-    "filter routing": 11,
-    "f1 volume": 13,
-    "f1 pan": 14,
-    "f2 cutoff": 15,
-    "f2 resonance": 16,
-    "f2 volume": 17,
-    "f2 pan": 18,
-    "eng1 volume": 19,
-    "eng1 filter mix": 20,
-    "eng1 fine": 21,
-    "eng2 volume": 22,
-    "eng2 filter mix": 23,
-    "eng2 fine": 24,
-    "env amp decay": 25,
-    "env amp sustain": 26,
-    "env 2 attack": 27,
-    "env 2 decay": 28,
-    "env 2 sustain": 29,
-    "env 2 release": 30,
-    "fx a1 dry/wet": 31,
-    "fx a2 dry/wet": 32,
-    "fx a3 dry/wet": 33,
-    "fx bus a vol": 34,
-    "fx b1 dry/wet": 35,
-    "fx b2 dry/wet": 36,
-    "fx b3 dry/wet": 37,
-    "fx bus b vol": 38,
-    "aux 1 dry/wet": 39,
-    "aux 2 dry/wet": 40,
-    "aux 3 dry/wet": 41,
-    "glide": 42,
-    "bend up": 43,
-    "bend down": 44,
-    "master tune": 45,
-    "f1 level": 46,
-    "f1 fm amount": 47,
-    "f1 vactrol time": 48,
-    "f1 drive": 49,
-    "f1 comb freq": 50,
-    "f1 comb gain": 51,
-    "f1 frequency shift": 52,
-    "f1 morph": 53,
-    "f1 feedback": 54,
-    "f1 spread": 55,
-    "f2 level": 56,
-    "f2 fm amount": 57,
-    "f2 comb freq": 58,
-    "f2 comb gain": 59,
-    "f2 frequency shift": 60,
-    "f2 morph": 61,
 }
 
 # Compact fallback definitions used when running outside Live (e.g. unit tests) or if Live moves internal modules.
@@ -493,17 +429,6 @@ def device_banks(device):
         if sum(p is not None for p in params) >= 4 and not any(params == old for _, old in banks):
             shortcuts.append((title, params))
     return shortcuts + banks
-
-
-def param_norm(param):
-    if param is None:
-        return 0.0
-    lo = float(getattr(param, "min", 0.0))
-    hi = float(getattr(param, "max", 1.0))
-    val = float(getattr(param, "value", lo))
-    if hi <= lo:
-        return 0.0
-    return max(0.0, min(1.0, (val - lo) / (hi - lo)))
 
 
 def param_bipolar(param):

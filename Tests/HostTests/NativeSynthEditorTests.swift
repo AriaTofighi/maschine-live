@@ -21,13 +21,13 @@ final class NativeRig {
     var matrix: SynthMatrix?
 
     static let layouts: NativeLayoutFile = {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let root = repositoryRoot
         return try! NativeLayoutFile.load(root.appendingPathComponent("mac/NativeSynthKit/Resources/layouts.json"))
     }()
 
     static func liveNames(_ cls: String) -> [String] {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let data = try! Data(contentsOf: root.appendingPathComponent("mac/NativeSynthKit/Resources/live-params.json"))
+        let root = repositoryRoot
+        let data = try! Data(contentsOf: root.appendingPathComponent("Tests/NativeSynthKitTests/live-params.json"))
         let json = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
         let devices = json["devices"] as! [String: [String: Any]]
         return ["Device On"] + (devices[cls]!["names"] as! [String])
@@ -37,7 +37,7 @@ final class NativeRig {
         temp = FileManager.default.temporaryDirectory.appendingPathComponent("native-\(UUID().uuidString)")
         editor = NativeSynthEditor(layouts: Self.layouts)
         names = Self.liveNames(cls)
-        device = NativeSynthDevice(id: id, cls: cls, kind: NativeSynthEditor.kinds[cls] ?? cls, name: NativeSynthEditor.kinds[cls] ?? cls,
+        device = NativeSynthDevice(id: id, cls: cls, kind: Self.layouts.devices[cls]?.title ?? cls, name: Self.layouts.devices[cls]?.title ?? cls,
                                    track: track, position: 0, count: names.count, layout: "L-\(cls)", names: names)
         for i in names.indices { values[i] = (0.5, Double(i), false) }
         editor.store = NativePatchStore(root: temp)
@@ -105,6 +105,72 @@ final class NativeRig {
 }
 
 final class NativeSynthEditorTests: XCTestCase {
+    func testDroppedChunkUnblocksQueuedReadAndIgnoresLateReply() throws {
+        let rig = NativeRig(cls: "Operator")
+        rig.settleReads()
+        // Extend the fixture past the chunk boundary.
+        rig.names.append("Extra")
+        rig.values[rig.names.count - 1] = (0.5, 1, false)
+        rig.device.count = rig.names.count
+        rig.push()
+        var completed = [Bool]()
+        rig.editor.readAll { completed.append($0 != nil) }
+        rig.editor.readAll { completed.append($0?.norms.count == rig.names.count - 1) }
+        XCTAssertEqual(rig.pendingReads.count, 1)
+        rig.advance(3)
+        rig.push(read: rig.pendingReads.removeFirst())
+        let late = try XCTUnwrap(rig.pendingReads.first)
+        rig.pendingReads.removeAll()
+        rig.advance(2)
+        XCTAssertTrue(completed.isEmpty, "The second chunk gets its own deadline")
+        rig.advance(2.1)
+        XCTAssertEqual(completed, [false])
+        rig.push(read: late)
+        XCTAssertEqual(completed, [false])
+        rig.settleReads()
+        rig.advance(5)
+        XCTAssertEqual(completed, [false, true])
+    }
+
+    func testDeviceSwitchCancelsOutstandingAndQueuedReads() {
+        let rig = NativeRig()
+        rig.settleReads()
+        rig.editor.readAll { _ in XCTFail("Read from previous device") }
+        rig.editor.readAll { _ in XCTFail("Queued read from previous device") }
+        rig.device.id += 1
+        rig.push()
+        rig.settleReads()
+        rig.advance(5)
+    }
+
+    func testReturningToDeviceRestoresSnapshotsButChangingDeviceDiscardsThem() {
+        let rig = NativeRig()
+        rig.settleReads()
+        rig.editor.storeSnapshot()
+        rig.editor.storeSnapshot()
+        rig.settleReads()
+        rig.editor.receive(device: nil)
+        rig.push()
+        rig.editor.recallSnapshot()
+        XCTAssertNotNil(rig.editor.view(rows: []).blend)
+        rig.device.id += 1
+        rig.push()
+        rig.sent.removeAll()
+        rig.editor.recallSnapshot()
+        XCTAssertNil(rig.editor.view(rows: []).blend)
+        XCTAssertTrue(rig.all("synth.set").isEmpty)
+    }
+
+    func testLauncherPatchNamedInitIsSelectable() throws {
+        let rig = NativeRig()
+        let cls = rig.device.cls
+        try rig.editor.store.save(NativePatch(cls: cls, name: "Init", values: [:]))
+        let launcher = SynthLauncher(order: [cls], kinds: [:], store: rig.editor.store)
+        XCTAssertNil(launcher.choose())
+        launcher.move(1)
+        guard case .patch("Init")? = launcher.choose()?.action else { return XCTFail("Expected a saved patch") }
+    }
+
     func testBindsTheMainBankOnceNamesArriveAndThenOmitsThem() throws {
         let rig = NativeRig()
         XCTAssertTrue(rig.editor.isActive)
@@ -175,6 +241,43 @@ final class NativeSynthEditorTests: XCTestCase {
         XCTAssertEqual(rig.pairs(rig.last("synth.set")), [[Double(table), 1.0 / 3]])
         view = rig.editor.view(rows: [])
         XCTAssertEqual(view.menuTitle, "Osc 1 · Structure")
+        rig.editor.menuPush()
+        rig.editor.menuMove(1)
+        rig.editor.menuBack()
+        rig.sent.removeAll()
+        rig.advance(0.2)
+        XCTAssertTrue(rig.all("synth.set").isEmpty, "A pending audition must not overwrite the restored choice")
+    }
+
+    func testLeavingBeforeReturnAuditionRestoresLastSentChoice() {
+        for close in [true, false] {
+            let rig = NativeRig()
+            rig.editor.stepSection(1)
+            let table = rig.index("Osc 1 Table")
+            rig.options["p\(table)"] = ["Basic", "Glass"]
+            rig.watch("Osc 1 Table", norm: 0, text: "Basic")
+            rig.push()
+            rig.editor.d8(shift: false)
+            rig.editor.menuMove(1)
+            rig.editor.menuPush()
+            rig.editor.menuMove(1)
+            rig.advance(0.2)
+            XCTAssertEqual(rig.pairs(rig.last("synth.set")), [[Double(table), 1]])
+            rig.editor.menuMove(-1)
+            if close { rig.editor.closeMenu() } else { rig.editor.menuBack() }
+            XCTAssertEqual(rig.pairs(rig.last("synth.set")), [[Double(table), 0]])
+            rig.advance(0.2)
+            XCTAssertEqual(rig.all("synth.set").count, 2)
+        }
+    }
+
+    func testLauncherUsesInjectedCatalog() {
+        var layouts = NativeRig.layouts
+        layouts.order = ["Drift"]
+        layouts.devices["Drift"]?.title = "Custom Drift"
+        let editor = NativeSynthEditor(layouts: layouts)
+        editor.openLauncher()
+        XCTAssertEqual(editor.view(rows: []).menuRows.map(\.title), ["Custom Drift"])
     }
 
     func testPropertiesComeFromTheMenuToo() throws {
@@ -222,7 +325,7 @@ final class NativeSynthEditorTests: XCTestCase {
         XCTAssertTrue(view.chips[3].routed)
         XCTAssertEqual(view.modPages, 1)
 
-        rig.editor.modPad(printed: 3, erase: true, page: 0)
+        _ = rig.editor.modPad(printed: 3, erase: true, page: 0)
         XCTAssertEqual(rig.last("synth.matrix")?["amount"] as? Double, 0)
     }
 
@@ -243,7 +346,7 @@ final class NativeSynthEditorTests: XCTestCase {
         rig.editor.setModAssign(true)
         XCTAssertEqual(rig.editor.knobTouched(5, erase: false), .handled)
         XCTAssertEqual(rig.editor.sources(), ["Env 1", "Env 2", "LFO", "Key", "Velocity"])
-        rig.editor.modPad(printed: 2, erase: false, page: 0)    // LFO
+        _ = rig.editor.modPad(printed: 2, erase: false, page: 0)    // LFO
         let pairs = rig.pairs(rig.last("synth.set"))
         XCTAssertEqual(pairs[0], [Double(rig.index("LP Mod Src 1")), 3.0 / 5])
         XCTAssertEqual(pairs[1], [Double(rig.index("LP Mod Amt 1")), 0.75])
@@ -253,7 +356,7 @@ final class NativeSynthEditorTests: XCTestCase {
         rig.watch("LP Mod Src 2", norm: 0.2, text: "Env 1")
         rig.push()
         rig.sent.removeAll()
-        rig.editor.modPad(printed: 3, erase: false, page: 0)
+        _ = rig.editor.modPad(printed: 3, erase: false, page: 0)
         XCTAssertTrue(rig.all("synth.set").isEmpty)
         XCTAssertTrue(rig.editor.view(rows: []).footer.contains("in use"))
     }

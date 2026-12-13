@@ -33,7 +33,7 @@ class TrackDeleteTests(unittest.TestCase):
 
     def test_deletes_the_group_buttons_track_in_one_undo_step(self):
         song = FakeSong(["1-Pigments", "2-MIDI", "3-Audio", "4-Audio"])
-        self.assertTrue(self.control._delete_track_index(song, 2))
+        self.assertTrue(self.control.apply(dict(action="track.delete", index=2), song))
         self.assertEqual([t.name for t in song.tracks], ["1-Pigments", "2-MIDI", "4-Audio"])
         self.assertEqual(song.events, ["begin", ("delete", 2), "end"])
         self.assertIn("Deleted 3-Audio", self.control.message)
@@ -41,8 +41,8 @@ class TrackDeleteTests(unittest.TestCase):
     def test_follows_the_track_bank_and_ignores_empty_buttons(self):
         song = FakeSong(["T%d" % i for i in range(10)])
         self.control.track_offset = 8
-        self.assertFalse(self.control._delete_track_index(song, 4))
-        self.assertTrue(self.control._delete_track_index(song, 1))
+        self.assertFalse(self.control.apply(dict(action="track.delete", index=4), song))
+        self.assertTrue(self.control.apply(dict(action="track.delete", index=1), song))
         self.assertNotIn("T9", [t.name for t in song.tracks])
 
     def test_shift_erase_deletes_the_selected_track(self):
@@ -60,7 +60,7 @@ class TrackDeleteTests(unittest.TestCase):
 
     def test_keeps_the_last_track(self):
         song = FakeSong(["Only"])
-        self.assertFalse(self.control._delete_track_index(song, 0))
+        self.assertFalse(self.control.apply(dict(action="track.delete", index=0), song))
         self.assertEqual(len(song.tracks), 1)
 
 

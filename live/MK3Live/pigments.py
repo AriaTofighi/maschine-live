@@ -5,23 +5,16 @@ values, and drives the parameter indices the host asks for. All Live object refe
 control-surface thread, and any of them can be invalidated between two calls (see c2bbcd9), so every
 comparison and attribute read here tolerates a stale object.
 """
-import hashlib
-import json
 import re
-import time
 
-from .banks import is_pigments_device, param_norm
-from .devices import LIVE_ERRORS
-from .param_io import grouped, name_of, same, write
+from .banks import is_pigments_device
+from .interop import LIVE_ERRORS, name_of, same
+from .editor_control import EditorControl, ParameterBank, SCOPES, MAX_BANK, MAX_CHUNK, layout_hash
 
 from .sound import PAD_PAGES, editor_focus
 
-SCOPES = ("device", "sound")
 MAX_NAMES = 128        # Live shows at most 128 configured parameters per plug-in.
 MAX_NAME_CHARS = 32
-MAX_BANK = 8
-MAX_CHUNK = 128
-IN_FLIGHT_SECONDS = 20.0
 # `Pigments · 3fa2c19e0b4d`: the host's PigmentsID.parse matches the trailing 12 hex digits.
 ID_PATTERN = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{12})\s*$")
 
@@ -67,6 +60,10 @@ def position_of(loc):
 class Located:
     """The inner Pigments of a focused device, with the chain and Rack that carry it."""
     __slots__ = ("pigments", "chain", "rack", "track", "top", "nested")
+
+    @property
+    def device(self):
+        return self.pigments
 
     def __init__(self, pigments, chain=None, rack=None, track=None, top=None, nested=False):
         self.pigments, self.chain, self.rack, self.track, self.top, self.nested = pigments, chain, rack, track, top, nested
@@ -162,34 +159,29 @@ def pick_replacement(track, replace_id=None, prefer=None):
     return found[0][0] if len(found) == 1 else None
 
 
-class Bank:
+class Bank(ParameterBank):
     """Knobs of one scope drive these parameter indices of one Pigments."""
 
+    @property
+    def device(self):
+        return self.pigments
+
     def __init__(self, scope, indices, title, pigments):
-        self.scope, self.title, self.pigments = scope, title, pigments
-        self.known_layout = None
-        self.indices = (list(indices) + [None] * MAX_BANK)[:MAX_BANK]
-        self.cache = None
-
-    def banks(self):
-        count = len(self.pigments.parameters)
-        if self.cache is not None and self.cache[0] == count:
-            return self.cache[1]    # Rebuilt when the parameter list changes (PigmentsControl.invalidate).
-        params = list(self.pigments.parameters)
-        row = [params[i] if i is not None and 1 <= i < len(params) else None for i in self.indices]
-        banks = [(self.title, row)]
-        self.cache = (count, banks)
-        return banks
+        super().__init__(scope, indices, title)
+        self.pigments = pigments
 
 
-class PigmentsControl:
+class PigmentsControl(EditorControl):
+    locate = staticmethod(locate)
+    label = "Pigments"
+    missing = "No Pigments here"
+    max_set = MAX_CHUNK
+    supports_raw = False
+
     def __init__(self):
+        super().__init__()
         self.bank = None
-        self.read_state = None
         self.rebuild_state = None
-        self.inflight = None
-        self.cache = None
-        self.miss = None    # The last focused device that held no Pigments, so plug-in scans aren't repeated.
 
     # -- state ---------------------------------------------------------------------------------
 
@@ -207,27 +199,16 @@ class PigmentsControl:
 
     def snapshot(self, song, pages, reference=None, refresh=False):
         """The `pigments` state field, or None when no Pigments is in focus."""
-        scope, device = editor_focus(song, pages, reference)
-        if device is None:
-            return None
-        if not refresh and self.miss is not None and same(self.miss, device):
-            return None
-        loc = locate(device, song)
+        scope, loc = self._focus(song, pages, reference, refresh)
         if loc is None:
-            self.miss = device
             return None
-        self.miss = None
         count = len(loc.pigments.parameters)
         key = (loc.pigments, count)
-        try:
-            fresh = self.cache is not None and self.cache[0] == key and not refresh
-        except LIVE_ERRORS:
-            fresh = False
-        if not fresh:
+        if not self._fresh(key, refresh):
             params = list(loc.pigments.parameters)
             names = [name_of(p, MAX_NAME_CHARS) for p in params[1:1 + MAX_NAMES]]
             automated = any(int(getattr(p, "automation_state", 0) or 0) != 0 for p in params)
-            layout = hashlib.sha256(json.dumps(names, ensure_ascii=True).encode("ascii")).hexdigest()[:24]
+            layout = layout_hash(names)
             self.cache = (key, names, automated, layout)
         _, names, automated, layout = self.cache
         known = (loc.id and self.bank is not None and same(self.bank.pigments, loc.pigments)
@@ -239,20 +220,11 @@ class PigmentsControl:
 
     # -- banks ---------------------------------------------------------------------------------
 
-    def banks_for(self, device, scope):
-        """`[(title, params)]` while a bank is bound to this scope's Pigments, else None (normal banks)."""
-        bank = self.bank
-        if bank is None or bank.scope != scope or device is None:
-            return None
-        loc = locate(device)
-        if loc is None or not same(loc.pigments, bank.pigments):
-            self.bank = None    # The device changed under the bank: its indices mean nothing now.
-            return None
-        try:
-            return bank.banks()
-        except LIVE_ERRORS:
-            self.bank = None
-            return None
+    def _bank_for(self, scope):
+        return self.bank if self.bank and self.bank.scope == scope else None
+
+    def _drop_bank(self, scope):
+        self.bank = None
 
     # -- commands ------------------------------------------------------------------------------
 
@@ -292,7 +264,7 @@ class PigmentsControl:
         pages.device_bank = pages.sound.bank = 0
         return True, ""
 
-    def _target(self, song, pages, reference, cmd=None):
+    def _target(self, cmd, song, pages, reference):
         """The Pigments a read or write goes to: the one in focus. A bank bound to another Pigments (the focus moved to a
         new device before the host re-sent its bank) is dropped, so values never cross devices. When the host names the
         device (`deviceId`), a Pigments with another id is refused."""
@@ -319,53 +291,10 @@ class PigmentsControl:
             return None
         return loc.pigments
 
-    def _read(self, cmd, song, pages, reference):
-        token, start, count = cmd.get("token"), cmd.get("start"), cmd.get("count")
-        if any(type(v) is not int for v in (token, start, count)) or start < 0 or count < 0:
-            return False, "Bad Pigments read"
-        pigments = self._target(song, pages, reference, cmd)
-        if pigments is None:
-            return False, "No Pigments here"
-        params = list(pigments.parameters)[start:start + min(count, MAX_CHUNK)]
-        self.read_state = dict(token=token, start=start, values=[round(param_norm(p), 6) for p in params])
-        return True, ""
-
-    def _set(self, cmd, song, pages, reference):
-        values = cmd.get("values")
-        if not isinstance(values, list) or len(values) > MAX_CHUNK:
-            return False, "Bad Pigments write"
-        pigments = self._target(song, pages, reference, cmd)
-        if pigments is None:
-            return False, "No Pigments here"
-        params = list(pigments.parameters)
-        # A snapshot recall or VARIATION writes many parameters at once: one Undo step for the lot.
-        applied = grouped(song, lambda: write(params, values), enabled=len(values) > 1)
-        return applied > 0 or not values, ""
-
-    def _rename(self, cmd, song, pages, reference):
-        name = cmd.get("name")
-        if not isinstance(name, str) or not name.strip():
-            return False, "Bad name"
+    def _rename_target(self, cmd, song, pages, reference):
         _, device = editor_focus(song, pages, reference, "sound" if pages.mode in PAD_PAGES else "device")
         loc = locate(device, song)
-        target = loc.top if loc is not None and loc.top is not None else loc.rack if loc is not None else None
-        if target is None:
-            return False, "No Pigments here"
-        try:
-            target.name = name.strip()[:64]
-        except LIVE_ERRORS:
-            return False, "Live won't rename this device"
-        return True, ""
-
-    # -- rebuild -------------------------------------------------------------------------------
-
-    def busy(self, pages):
-        if self.inflight is None:
-            return False
-        if pages.places.pending_load is None and time.monotonic() - self.inflight["started"] > IN_FLIGHT_SECONDS:
-            self.inflight = None    # The load never reported back; don't lock rebuilds out forever.
-            return False
-        return True
+        return loc.top if loc is not None and loc.top is not None else loc.rack if loc is not None else None
 
     def _candidates(self, song):
         found = []
@@ -427,25 +356,10 @@ class PigmentsControl:
             return False, places.status or "Couldn't find the rebuilt preset"
         selected = getattr(song.view, "selected_track", None)
         temporary = not same(selected, loc.track)
-        spec = dict(device=loc.top, rack_name=rack_name.strip()[:64], verb="Rebuilt", on_done=self._done(token),
+        spec = dict(device=loc.top, rack_name=rack_name.strip()[:64], verb="Rebuilt",
                     restore_track=selected if temporary else None,
                     restore_slot=getattr(song.view, "highlighted_clip_slot", None) if temporary else None)
-        self.inflight = dict(token=token, started=time.monotonic())
-        self.rebuild_state = dict(token=token, status="pending", message="")
-        places.stop()
-        try:
-            ok = places.begin_replacement(song, item, loc.track, spec)
-        except Exception:
-            places.complete(spec, False, "Couldn't rebuild the Pigments")
-            return False, "Couldn't rebuild the Pigments"
-        if not ok:
-            places.complete(spec, False, places.status or "Couldn't rebuild the Pigments")
-            return False, places.status or "Couldn't rebuild the Pigments"
-        return True, places.status or "Rebuilding…"
+        return self._replace(token, places, song, item, loc.track, spec, "Couldn't rebuild the Pigments", "Rebuilding…")
 
-    def _done(self, token):
-        def done(ok, message, new=None):
-            if self.inflight is not None and self.inflight.get("token") == token:
-                self.inflight = None
-            self.rebuild_state = dict(token=token, status="done" if ok else "failed", message=str(message or "")[:96])
-        return done
+    def _status(self, token, status, message, new):
+        self.rebuild_state = dict(token=token, status=status, message=message)

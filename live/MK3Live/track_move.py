@@ -1,5 +1,5 @@
 """Validate a single native Arrangement header move and verify the resulting object order."""
-from .param_io import same
+from .interop import same
 
 
 def prepare(song, index, delta):

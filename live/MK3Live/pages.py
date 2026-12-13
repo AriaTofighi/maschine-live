@@ -1,4 +1,5 @@
 """Live-thread controller pages. Bind every relative edit to its published target."""
+from .looping import Looper
 from .drums import group_slot
 from .banks import EFFECT_CONTROLS, device_banks, is_unconfigured_pigments, param_bipolar, param_norm
 from .arrange_page import ArrangePage
@@ -6,7 +7,8 @@ from .step import Steps
 from .studio import Studio
 from .song_pads import SongPads
 from .browser import Places
-from .pigments import PigmentsControl, same
+from .pigments import PigmentsControl
+from .interop import same
 from .native_synths import SynthControl
 from .session_pages import Chords, KeyState, Keys, Launcher
 from .sound import Sound
@@ -23,11 +25,9 @@ class Pages(ParameterGestures):
         self.places = Places(browser, library_config, application, log=log, defer_loads=defer_loads)
         self.arrange = ArrangePage()
         self.performance_mode = "Drum"
-        self.looper_bars = 2
+        self.looper = Looper()
         self.steps = Steps()
         self.studio = Studio()
-        from .looping import Looper
-        self.quantize_event_clip = Looper().quantize
         self.launcher = Launcher()
         self.song_pads = SongPads()
         self.key = KeyState()   # One key for Keys, Chords and transpose.
@@ -101,6 +101,22 @@ class Pages(ParameterGestures):
             self.end(index)
         self.set_ring(None)
         self.binding = None
+
+    def disconnect(self):
+        self.close()
+        self.places.reset_loads()
+        self.song_pads = SongPads()
+        self.notice = None
+        self.arrange = ArrangePage()
+        self.sound.reset()
+        self.studio = Studio()
+        self.steps = Steps()
+        self.pigments.reset()
+        self.synth.reset()
+        self.last_param = self.locked_device = self.route_track = None
+        self.mode = self.pad_mode = self.performance_mode = "Drum"
+        self.rack_stack.clear()
+        self.looper.pending = None
 
     def bind(self, key):
         try:

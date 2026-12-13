@@ -1,9 +1,9 @@
 """Clip editing by Live note ID and Session automation by parameter."""
 
 import random
-from .step import undo_step, make_note
+from .notes import make_note
+from .interop import same, undo_step
 from .clip_ops import bounds
-from .param_io import same
 
 
 def clamp(x, lo, hi):
@@ -288,7 +288,7 @@ class Events:
                     action = "Scale"
             else:
                 if i == 0:
-                    return pages.quantize_event_clip(clip)[1]
+                    return pages.looper.quantize(clip)[1]
                 if i == 4:
                     self.lane = not self.lane
                     return

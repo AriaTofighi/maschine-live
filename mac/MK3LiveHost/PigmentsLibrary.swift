@@ -1,3 +1,4 @@
+import MK3Paths
 import AVFoundation
 import Foundation
 import PanelKit
@@ -25,8 +26,7 @@ public struct PigmentsPreset: Codable, Equatable {
 /// Fast local index, tag filter, native Ogg Vorbis audio previewer, and Live .adg generator for Arturia Pigments.
 final class PigmentsLibrary {
     static let defaultNKSDir = URL(fileURLWithPath: "/Library/Arturia/Pigments/Third Party/Native Instruments/presets")
-    static let cacheURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("MK3Live/pigments-index.json")
+    static let cacheURL = MK3Paths.support.appendingPathComponent("pigments-index.json")
 
     static let marksURL = cacheURL.deletingLastPathComponent().appendingPathComponent("pigments-favorites.json")
 
@@ -52,7 +52,7 @@ final class PigmentsLibrary {
     let catalogOverride: URL?
     let versionPlists: [URL]
 
-    static let defaultLibraryRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Ableton/User Library")
+    static let defaultLibraryRoot = MK3Paths.userLibrary
     static let defaultVersionPlists = [URL(fileURLWithPath: "/Library/Audio/Plug-Ins/VST3/Pigments.vst3/Contents/Info.plist"),
                                        URL(fileURLWithPath: "/Library/Audio/Plug-Ins/Components/Pigments.component/Contents/Info.plist")]
 

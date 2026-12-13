@@ -8,7 +8,7 @@ pads play.
 import math
 from .looping import bar_length, clip_name
 
-LIVE_ERRORS = (AttributeError, IndexError, RuntimeError, TypeError, ValueError)
+from .interop import LIVE_ERRORS, undo_step
 
 
 def bar_of(song, beats):
@@ -57,15 +57,6 @@ def next_section(song, bars):
     if not song.is_playing:
         song.current_song_time = float(song.loop_start)
     return True, "Next section · " + span(song)
-
-
-def _undo_step(song):
-    begin_undo = getattr(song, "begin_undo_step", None)
-    end_undo = getattr(song, "end_undo_step", None)
-    if callable(begin_undo) and callable(end_undo):
-        begin_undo()
-        return end_undo
-    return None
 
 
 def _start_time_for_take(song):
@@ -166,9 +157,10 @@ EPSILON = 0.00001
 SNAP = 0.001   # Beats. Wider than one audio sample at any tempo Live allows.
 
 
-def selected_clip(song):
+def selected_clip(song, track=None):
     """The clip explicitly selected in Detail View, if it is on the selected track's Arrangement."""
-    track = song.view.selected_track
+    if track is None:
+        track = song.view.selected_track
     clip = getattr(song.view, "detail_clip", None)
     if clip is not None and clip in getattr(track, "arrangement_clips", ()):
         return clip
@@ -229,23 +221,23 @@ def move_clip(song, clip, bars):
         return min((c for c in track.arrangement_clips if abs(c.start_time - position) < SNAP),
                    key=lambda c: abs(c.start_time - position))
 
-    failed = False
-    song.begin_undo_step()
+    grouped = failed = False
     try:
-        if dest < end and dest + length > start:
-            # Stage clear of both ranges before removing the original.
-            staging = copy(clip, max(max(c.end_time for c in clips), dest + length) + bar_length(song))
-            track.delete_clip(clip)
-            moved = copy(staging, dest)
-            track.delete_clip(staging)
-        else:
-            moved = copy(clip, dest)
-            track.delete_clip(clip)
-    except (ValueError,) + LIVE_ERRORS:
+        with undo_step(song) as grouped:
+            if dest < end and dest + length > start:
+                # Stage clear of both ranges before removing the original.
+                staging = copy(clip, max(max(c.end_time for c in clips), dest + length) + bar_length(song))
+                track.delete_clip(clip)
+                moved = copy(staging, dest)
+                track.delete_clip(staging)
+            else:
+                moved = copy(clip, dest)
+                track.delete_clip(clip)
+    except LIVE_ERRORS:
         failed = True
-    finally:
-        song.end_undo_step()
     if failed:
+        if changed and not grouped:
+            return False, "Live couldn't move this clip · check the track and undo"
         if changed:
             try:
                 song.undo()
@@ -368,17 +360,14 @@ def _place(song, plan, start, length, label, *, advance=True):
         checked.append(track)
         if any(overlaps(c, start, start + length) for c in getattr(track, "arrangement_clips", ())):
             return False, "Destination occupied · " + str(getattr(track, "name", "track"))[:24]
-    finish = _undo_step(song)
     copied = 0
     try:
-        for track, clip, pos in plan:
-            track.duplicate_clip_to_arrangement(clip, pos)
-            copied += 1
+        with undo_step(song):
+            for track, clip, pos in plan:
+                track.duplicate_clip_to_arrangement(clip, pos)
+                copied += 1
     except LIVE_ERRORS:
         return False, ("Partial copy · Undo (%d clips)" % copied if copied else "Live refused placement")
-    finally:
-        if finish:
-            finish()
     song.loop_start = start + length if advance else start
     song.loop_length = length
     song.loop = True
@@ -418,18 +407,11 @@ def delete_clip(song, track, timeline=False):
     if owner is None or not hasattr(owner, "delete_clip"):
         return False, "Live can't delete " + clip_name(clip)
     title = clip_name(clip)
-    begin_undo = getattr(song, "begin_undo_step", None)
-    end_undo = getattr(song, "end_undo_step", None)
-    undo_started = callable(begin_undo) and callable(end_undo)
-    if undo_started:
-        begin_undo()
     try:
-        owner.delete_clip(clip)
+        with undo_step(song):
+            owner.delete_clip(clip)
     except LIVE_ERRORS:
         return False, "Live can't delete " + title
-    finally:
-        if undo_started:
-            end_undo()
     return True, "Deleted " + title
 
 
@@ -449,25 +431,27 @@ def create_clip(song, track, bars=2):
     else:
         start = max(0.0, (float(song.current_song_time) // bar) * bar)
         length = max(bar, (bars or 2) * bar)
+    return create_midi_range(song, track, start, length)
+
+
+def create_midi_range(song, track, start, length, *, occupied_message=None):
+    """Create and reveal a free range chosen by the caller (brace or Step grid)."""
+    bar = bar_length(song)
     clips = list(getattr(track, "arrangement_clips", ()) or ())
     if any(overlaps(c, start, start + length) for c in clips):
-        return False, "Clip already at " + _span_range(song, start, length)
-    end_undo = _undo_step(song)
-    created = None
+        return False, occupied_message or "Clip already at " + _span_range(song, start, length)
     try:
-        created = creator(start, length)
-        if created is None:
-            created = min(
-                (c for c in getattr(track, "arrangement_clips", ()) or ()
-                 if abs(float(getattr(c, "start_time", -999)) - start) < SNAP),
-                key=lambda c: abs(float(c.start_time) - start),
-                default=None,
-            )
+        with undo_step(song):
+            created = track.create_midi_clip(start, length)
+            if created is None:
+                created = min(
+                    (c for c in getattr(track, "arrangement_clips", ()) or ()
+                     if abs(float(getattr(c, "start_time", -999)) - start) < SNAP),
+                    key=lambda c: abs(float(c.start_time) - start),
+                    default=None,
+                )
     except LIVE_ERRORS:
         return False, "Live couldn't create the clip"
-    finally:
-        if end_undo is not None:
-            end_undo()
     if created is not None:
         try:
             song.view.detail_clip = created

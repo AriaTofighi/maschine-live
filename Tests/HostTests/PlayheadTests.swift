@@ -46,6 +46,25 @@ final class PlayheadTests: XCTestCase {
         XCTAssertEqual(smoother.beat(9, anchorNs: 3 * second, tempo: 120, playing: false), 9, "stopped readings are exact")
     }
 
+    private func rightStatusChange(_ status: StatusContext) -> StatusContext {
+        var changed = status
+        changed.tempo += 3
+        changed.recordLabel = "REC · bar 3"
+        changed.canCaptureMidi.toggle()
+        return changed
+    }
+
+    func testGenerationAndSoftKeySetDoNotInvalidateVisiblePanel() throws {
+        func face(_ generation: Int, _ active: [Int]?) throws -> PanelFace {
+            var payload: [String: Any] = ["mode": "Device", "generation": generation]
+            payload["softActive"] = active
+            return .controls(try JSONDecoder().decode(ControlPage.self, from: JSONSerialization.data(withJSONObject: payload)), panel: 0)
+        }
+        XCTAssertTrue(try face(2, [3, 1, 1, 4]).rendersSame(as: face(1, [1, 3])))
+        XCTAssertTrue(try face(2, [-1, 4]).rendersSame(as: face(1, nil)))
+        XCTAssertFalse(try face(2, [1]).rendersSame(as: face(1, nil)))
+    }
+
     func testPatternRulerAndPlayheadCardMovePartially() {
         let hud = PanelFace.PatternHUD(startBar: 1, endBar: 4, lengthBars: 4, loopStart: 0, loopLength: 16, bar: 4,
                                        playhead: 2, playheadLabel: "1.3", looping: true, overdub: false,
@@ -56,8 +75,14 @@ final class PlayheadTests: XCTestCase {
         var wrapped = hud
         wrapped.playhead = 15
         wrapped.playheadLabel = "4.4"
-        XCTAssertNotEqual(hud.playheadColumn, later.playheadColumn)
         let status = StatusContext(playing: true)
+        var untouched = status
+        untouched.touchedKnobs = []
+        var touched = untouched
+        touched.touchedKnobs = [0]
+        XCTAssertFalse(PanelFace.patternHUD(hud, panel: 1, status: touched)
+            .rendersSame(as: .patternHUD(hud, panel: 1, status: untouched)))
+        XCTAssertNotEqual(hud.playheadColumn, later.playheadColumn)
         XCTAssertTrue(PanelFace.patternHUD(later, panel: 0, status: status).movesOnlyPlayhead(after: .patternHUD(hud, panel: 0, status: status)))
         XCTAssertFalse(PanelFace.patternHUD(later, panel: 0, status: status).rendersSame(as: .patternHUD(hud, panel: 0, status: status)))
         assertRetained([
@@ -66,6 +91,10 @@ final class PlayheadTests: XCTestCase {
             .patternHUD(wrapped, panel: 0, status: status)
         ])
         // The right display names the bar and beat, so a new beat redraws only the Playhead card, while a move within one skips redraw.
+        XCTAssertTrue(PanelFace.patternHUD(later, panel: 0, status: rightStatusChange(status))
+            .movesOnlyPlayhead(after: .patternHUD(hud, panel: 0, status: status)))
+        XCTAssertFalse(PanelFace.patternHUD(later, panel: 1, status: rightStatusChange(status))
+            .movesOnlyPlayhead(after: .patternHUD(hud, panel: 1, status: status)))
         var sameBeat = hud
         sameBeat.playhead = 2.4
         XCTAssertTrue(PanelFace.patternHUD(sameBeat, panel: 1, status: status).rendersSame(as: .patternHUD(hud, panel: 1, status: status)))
@@ -89,6 +118,11 @@ final class PlayheadTests: XCTestCase {
         for panel in [0, 1] {
             var a = page; a.eventsColumn = panel == 0 ? 40 : 500
             var b = page; b.eventsColumn = panel == 0 ? 44 : 504
+            let old = PanelFace.controls(a, panel: panel, status: status)
+            XCTAssertEqual(PanelFace.controls(b, panel: panel, status: rightStatusChange(status)).movesOnlyPlayhead(after: old), panel == 0)
+            var recording = status
+            recording.recording = true
+            XCTAssertFalse(PanelFace.controls(b, panel: panel, status: recording).movesOnlyPlayhead(after: old))
             var c = page; c.eventsColumn = panel == 0 ? 420 : 880
             var off = page; off.eventsColumn = nil
             XCTAssertTrue(PanelFace.controls(b, panel: panel, status: status).movesOnlyPlayhead(after: .controls(a, panel: panel, status: status)))
@@ -131,9 +165,17 @@ final class PlayheadTests: XCTestCase {
         ]
         let base = try JSONDecoder().decode(ControlPage.self, from: JSONSerialization.data(withJSONObject: payload))
         let status = StatusContext(trackColor: 0xFF6622, playing: true)
+        var untouched = status
+        untouched.touchedKnobs = []
+        var touched = untouched
+        touched.touchedKnobs = [0]
+        XCTAssertFalse(PanelFace.controls(base, panel: 1, status: touched)
+            .rendersSame(as: .controls(base, panel: 1, status: untouched)))
         var s0 = base; s0.stepPlayhead = 12
         var s1 = base; s1.stepPlayhead = 0
         var sNil = base; sNil.stepPlayhead = nil
+        XCTAssertTrue(PanelFace.controls(s1, panel: 0, status: rightStatusChange(status))
+            .movesOnlyPlayhead(after: .controls(s0, panel: 0, status: status)))
         XCTAssertTrue(PanelFace.controls(s1, panel: 0, status: status).movesOnlyPlayhead(after: .controls(s0, panel: 0, status: status)))
         XCTAssertFalse(PanelFace.controls(s1, panel: 0, status: status).rendersSame(as: .controls(s0, panel: 0, status: status)))
         XCTAssertTrue(PanelFace.controls(s1, panel: 1, status: status).rendersSame(as: .controls(s0, panel: 1, status: status)))
@@ -145,12 +187,12 @@ final class PlayheadTests: XCTestCase {
     }
 
     func testArrangePlayheadIgnoresHiddenKnobsAndMovesAboveHud() throws {
-        func makeArrange(knobBeat: String, col: Int, label: String? = nil) throws -> ControlPage {
+        func makeArrange(knobBeat: String, col: Int, label: String? = nil, wide: Bool = false) throws -> ControlPage {
             let payload: [String: Any] = [
                 "mode": "Arrange", "generation": 1,
                 "arrange": [
                     "viewStart": 0, "viewBars": 8, "bar": 4, "trackOffset": 0, "totalTracks": 2,
-                    "dense": false, "wide": false, "loopOn": true, "loopStart": 4, "loopLength": 16,
+                    "dense": false, "wide": wide, "loopOn": true, "loopStart": 4, "loopLength": 16,
                     "playing": true, "recording": false, "beat": 9, "anchorNs": 1, "tempo": 120,
                     "cues": [[4, "Verse"], [16, "Chorus"]],
                     "knobs": [["Position", "Bar 2"], ["Start", "Bar 2"], ["End", "Bar 5"], ["Playhead", knobBeat]],
@@ -171,6 +213,18 @@ final class PlayheadTests: XCTestCase {
         assertRetained([.controls(a, panel: 0, status: noHud), .controls(b, panel: 0, status: noHud)])
 
         let withHud = StatusContext(playing: true, touchedKnobs: [3], arrangeHudActive: true)
+        var untouched = withHud
+        untouched.touchedKnobs = []
+        var touched = untouched
+        touched.touchedKnobs = [6]
+        XCTAssertFalse(PanelFace.controls(a, panel: 0, status: touched)
+            .rendersSame(as: .controls(a, panel: 0, status: untouched)))
+        let wideA = try makeArrange(knobBeat: "1", col: 580, label: "1", wide: true)
+        let wideB = try makeArrange(knobBeat: "1", col: 584, label: "2", wide: true)
+        XCTAssertTrue(PanelFace.controls(wideB, panel: 1, status: withHud)
+            .movesOnlyPlayhead(after: .controls(wideA, panel: 1, status: withHud)))
+        XCTAssertTrue(PanelFace.controls(b, panel: 0, status: rightStatusChange(noHud))
+            .movesOnlyPlayhead(after: .controls(a, panel: 0, status: noHud)))
         let h1 = try makeArrange(knobBeat: "3.1", col: 140, label: "3.2")
         let h2 = try makeArrange(knobBeat: "3.1", col: 180, label: "3.2")
         XCTAssertTrue(PanelFace.controls(h2, panel: 0, status: withHud).movesOnlyPlayhead(after: .controls(h1, panel: 0, status: withHud)),

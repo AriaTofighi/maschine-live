@@ -3,7 +3,8 @@ from itertools import islice
 import time
 
 from . import arrangement
-from .clip_ops import bounds, resolve_edit_clip
+from .interop import LIVE_ERRORS
+from .clip_ops import studio_target, scene_slot, bounds, resolve_edit_clip
 from .drums import visible_rack
 from .looping import bar_length, clip_name
 
@@ -58,20 +59,13 @@ def performance_slot(song, track):
     slots = getattr(track, "clip_slots", ())
     if 0 <= index < len(slots):
         return slots[index]
-    scenes = list(getattr(song, "scenes", ()))
-    scene = getattr(song.view, "selected_scene", None)
-    if scene in scenes:
-        index = scenes.index(scene)
-        if index < len(slots):
-            return slots[index]
-    return None
+    return scene_slot(song, track)
 
 
 def clip_view_target(song, pages):
     """Prefer the current performance take, then use the same context as the clip shortcuts."""
     if pages.mode == "Channel":
-        from .studio import target
-        return None, target(song,pages.arranger), song.view.selected_track
+        return None, studio_target(song, pages.arranger), song.view.selected_track
     track = pages.route_track or song.view.selected_track
     if getattr(track, "has_midi_input", False) and song.is_playing:
         if pages.arranger:
@@ -135,7 +129,7 @@ class ClipViewReader:
         slot, clip, track = clip_view_target(song, pages)
         self.slot = slot
         bar = bar_length(song)
-        size = (bars or pages.looper_bars or 2) * bar
+        size = (bars or pages.looper.bars or 2) * bar
         start, end, beat, notes = 0., size, 0., []
         playing = bool(song.is_playing)
         recording = overdub = False
@@ -184,7 +178,7 @@ class ClipViewReader:
             key = (clip, start, end)
             try:
                 cached = reuse_notes and not (recording or overdub) and self.note_cache and self.note_cache[0] == key
-            except arrangement.LIVE_ERRORS:
+            except LIVE_ERRORS:
                 cached = False
             if cached:
                 notes = self.note_cache[1]

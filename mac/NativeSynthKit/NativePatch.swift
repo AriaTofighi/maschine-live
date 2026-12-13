@@ -1,3 +1,4 @@
+import MK3Paths
 import Foundation
 
 /// A native synth sound saved by the MK3: Live's raw values by parameter name, the LOM properties, and Wavetable's
@@ -45,8 +46,7 @@ public struct NativePatchStore {
     }
 
     public static var defaultRoot: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MK3Live/Native", isDirectory: true)
+        MK3Paths.support.appendingPathComponent("Native", isDirectory: true)
     }
 
     public func folder(_ cls: String) -> URL { root.appendingPathComponent(cls, isDirectory: true) }

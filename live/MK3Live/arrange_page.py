@@ -1,10 +1,10 @@
 """Windowed Arrangement overview. Positions are quarter-note beats."""
 import json
-import time
 from itertools import islice
 from . import arrangement
+from .interop import LIVE_ERRORS
 from .clip_view import PlayheadAnchor, is_armed
-from .looping import bar_length, LENGTHS
+from .looping import bar_length
 
 
 class ArrangePage:
@@ -81,7 +81,7 @@ class ArrangePage:
             if dev is not None:
                 try:
                     banks = pages.device_bank_list(dev)
-                except arrangement.LIVE_ERRORS:
+                except LIVE_ERRORS:
                     banks = []
                 if banks and banks[0][1]:
                     param8 = next((p for p in banks[0][1] if p is not None and getattr(p, "is_enabled", True)), None)
@@ -100,7 +100,7 @@ class ArrangePage:
             if not getattr(param, "is_enabled", True):
                 return "Disabled"
             return str(pages.format_value(param))[:16]
-        except arrangement.LIVE_ERRORS:
+        except LIVE_ERRORS:
             return "—"
 
     def snapshot(self, pages, song):
@@ -201,41 +201,9 @@ class ArrangePage:
             return False
         if action in ("page.touch", "page.release", "page.held", "page.nudge") and type(index) is not int:
             return False
-        if action in ("page.touch", "page.release", "page.held") and index in (6, 7):
-            (vol_param, _), (param8, _) = self._extra_params(pages, song)
-            param = vol_param if index == 6 else param8
-            token = cmd.get("gesture")
-            touch = pages.gestures.get(index)
-            if action == "page.touch" and token:
-                pages.end(index)
-                pages.gestures[index] = (token, None, time.monotonic() + 0.75)
-                if param is not None:
-                    pages.last_param = (param, time.monotonic())
-                return True
-            if token and (not touch or touch[0] != token):
-                return False
-            if action == "page.release" and token:
-                pages.end(index)
-                return True
-            if action == "page.held" and token:
-                pages.gestures[index] = (token, touch[1], time.monotonic() + 0.75)
-                return True
-            return False
-        if action == "page.nudge" and index in (6, 7):
-            (vol_param, _), (param8, _) = self._extra_params(pages, song)
-            param = vol_param if index == 6 else param8
-            if param is None or not getattr(param, "is_enabled", True):
-                return False
-            from .pages import nudge
-            token = cmd.get("gesture")
-            touch = pages.gestures.get(index)
-            if token and (not touch or touch[0] != token):
-                return False
-            pages.last_param = (param, time.monotonic())
-            if touch and token and touch[1] is None:
-                param.begin_gesture()
-                pages.gestures[index] = (token, param, time.monotonic() + 0.75)
-            return nudge(param, delta, cmd.get("fine") is True)
+        if action in ("page.touch", "page.release", "page.held", "page.nudge") and index in (6, 7):
+            param, _ = self._extra_params(pages, song)[index - 6]
+            return pages.adjust(cmd, index, param, delta)
         if action == "page.soft" and type(index) is int and 0 <= index < 8:
             if index == 7 and cmd.get("fine") is True:
                 ok, pages.notice = arrangement.duplicate_section(song, at_playhead=True)
@@ -268,7 +236,7 @@ class ArrangePage:
                     song.back_to_arranger = False
                     pages.notice = "Back to Arrangement"
                     return True
-                ok, pages.notice = arrangement.at_playhead(song, pages.looper_bars)
+                ok, pages.notice = arrangement.at_playhead(song, pages.looper.bars)
                 if ok:
                     self.reveal_range(song, song.loop_start, song.loop_length)
                 return ok

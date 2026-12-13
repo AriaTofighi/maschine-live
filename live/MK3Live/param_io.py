@@ -5,24 +5,7 @@ so comparisons and reads tolerate a stale object instead of raising into the ses
 """
 import math
 
-from .devices import LIVE_ERRORS
-
-
-def same(a, b):
-    """Live wrappers compare by the object they stand for; a deleted one raises instead of answering."""
-    if a is None or b is None:
-        return a is b
-    try:
-        return a is b or bool(a == b)
-    except LIVE_ERRORS:
-        return False
-
-
-def name_of(obj, limit=64):
-    try:
-        return str(getattr(obj, "name", "") or "")[:limit]
-    except LIVE_ERRORS:
-        return ""
+from .interop import LIVE_ERRORS
 
 
 def is_number(value):
@@ -83,16 +66,3 @@ def write(params, values, raw=False, first=1):
         except LIVE_ERRORS:
             continue
     return applied
-
-
-def grouped(song, work, enabled=True):
-    """Run `work()` as one Live Undo step when `enabled` and the Song offers it."""
-    begin = getattr(song, "begin_undo_step", None) if enabled else None
-    end = getattr(song, "end_undo_step", None) if enabled else None
-    if not (callable(begin) and callable(end)):
-        return work()
-    begin()
-    try:
-        return work()
-    finally:
-        end()

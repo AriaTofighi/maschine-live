@@ -436,7 +436,7 @@ final class PigmentsDrawingsTests: XCTestCase {
             for dx in -1...1 { for dy in -1...1 where bitmap.matches(Int(x.rounded()) + dx, Int(y.rounded()) + dy, hex: pink, tolerance: 30) { return true } }
             return false
         }
-        func draw(_ rings: [PigmentsEditorView.Ring], norm: Double) -> Bitmap {
+        func draw(_ rings: [SoundEditorView.Ring], norm: Double) -> Bitmap {
             let bitmap = Bitmap()
             PanelFace.drawModRings(rings, center: center, norm: norm, into: bitmap.context)
             return bitmap
@@ -479,7 +479,7 @@ final class PigmentsDrawingsTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: path), "catalog.json missing")
     }
 
-    private func face(_ view: PigmentsEditorView, _ panel: Int = 0) -> [UInt8] {
+    private func face(_ view: SoundEditorView, _ panel: Int = 0) -> [UInt8] {
         MK3DisplayProtocol.rgb565(from: PanelFace.pigmentsEditor(view, panel: panel).render())
     }
 
@@ -608,19 +608,21 @@ final class PigmentsDrawingsTests: XCTestCase {
         rig.bind()
         rig.go(to: "envAmp")
         let page = try XCTUnwrap(rig.editor.currentSubpage)
-        func rows(_ labelOf: (CatalogParam) -> String, norm: Double) throws -> [ControlPage.Row] {
+        func makePage(_ labelOf: (CatalogParam) -> String, norm: Double) throws -> ControlPage {
             let json = "[" + page.slots.map { slot in
                 #"{"label":"\#(slot.map { labelOf($0.param) } ?? "")","value":"x","norm":\#(norm)}"#
             }.joined(separator: ",") + "]"
-            return try XCTUnwrap(decodePage(#"{"mode":"Device","generation":1,"rows":"# + json + "}").rows)
+            return try decodePage(#"{"mode":"Device","generation":1,"rows":"# + json + "}")
         }
-        let matching = try rows({ $0.name }, norm: 0.77)
-        guard case let .envelope(a) = rig.editor.view(rows: matching).visualization.drawing else { return XCTFail() }
+        let matching = try makePage({ $0.name }, norm: 0.77)
+        rig.editor.receive(page: matching)
+        guard case let .envelope(a) = rig.editor.view(rows: matching.rows ?? []).visualization.drawing else { return XCTFail() }
         XCTAssertEqual(a.attack, 0.77, accuracy: 1e-9)
         XCTAssertEqual(a.sustain, 0.77, accuracy: 1e-9)
         // Rows that still belong to the previous page (other labels) change nothing.
-        let stale = try rows({ _ in "LFO 1 Frequency" }, norm: 0.1)
-        guard case let .envelope(b) = rig.editor.view(rows: stale).visualization.drawing else { return XCTFail() }
+        let stale = try makePage({ _ in "LFO 1 Frequency" }, norm: 0.1)
+        rig.editor.receive(page: stale)
+        guard case let .envelope(b) = rig.editor.view(rows: stale.rows ?? []).visualization.drawing else { return XCTFail() }
         XCTAssertEqual(b.attack, 0.77, accuracy: 1e-9)
     }
 

@@ -10,7 +10,7 @@ public struct PlayheadClock: Decodable, Equatable {
     public var beat: Double
     public let tempo: Double
     public let playing: Bool
-    public let anchorNs: UInt64
+    public private(set) var anchorNs: UInt64
     public let length: Double?
 
     public init(beat: Double, tempo: Double, playing: Bool, anchorNs: UInt64, length: Double? = nil) {
@@ -86,7 +86,7 @@ public struct ClipViewData: Decodable, Equatable {
     public let isDrum, playing, recording, overdub: Bool
     public let tempo, bar, loopStart, loopEnd: Double
     public var beat: Double
-    public let anchorNs: UInt64
+    public private(set) var anchorNs: UInt64
     public let lanes: [Lane]
     public let notes: [[Double]]
     public let isAudio: Bool?
@@ -127,14 +127,10 @@ public struct ClipViewData: Decodable, Equatable {
 
     func rendersContent(as other: ClipViewData?) -> Bool {
         guard let other else { return false }
-        return name == other.name && color == other.color && minPitch == other.minPitch && maxPitch == other.maxPitch &&
-            isDrum == other.isDrum && audio == other.audio && playing == other.playing &&
-            showsRecording == other.showsRecording && bar == other.bar &&
-            loopEnd - loopStart == other.loopEnd - other.loopStart &&
-            filePath == other.filePath && gainText == other.gainText &&
-            pitchCoarse == other.pitchCoarse && warping == other.warping &&
-            looping == other.looping && muted == other.muted && waveform == other.waveform &&
-            lanes == other.lanes && notes == other.notes
+        var content = self
+        content.beat = other.beat
+        content.anchorNs = other.anchorNs
+        return content == other
     }
 }
 
@@ -189,14 +185,14 @@ public struct ArrangeData: Decodable, Equatable {
     public let dense, wide, loopOn, playing, recording: Bool
     /// Track rows on screen: 4, 6 or 8. Older scripts send only `dense` (6 rows).
     public let rows: Int?
-    public let anchorNs: UInt64
+    public private(set) var anchorNs: UInt64
     public let tracks: [Track]
     public let targetLabel: String?
     /// The target clip's range, sent even when it is scrolled out of view: clip.mute and clip.move name it.
     public let targetStart: Double?
     public let targetEnd: Double?
     public let cues: [Cue]?
-    public let knobs: [KnobInfo]?
+    public private(set) var knobs: [KnobInfo]?
 
     public var rowCount: Int { min(8, max(4, rows ?? (dense ? 6 : 4))) }
 
@@ -231,11 +227,10 @@ public struct ArrangeData: Decodable, Equatable {
 
     func rendersContent(as other: ArrangeData?, includeKnobs: Bool = false) -> Bool {
         guard let other else { return false }
-        return viewStart == other.viewStart && viewBars == other.viewBars && bar == other.bar &&
-            loopOn == other.loopOn && loopStart == other.loopStart && loopLength == other.loopLength &&
-            rowCount == other.rowCount && wide == other.wide && playing == other.playing &&
-            recording == other.recording && targetLabel == other.targetLabel &&
-            targetStart == other.targetStart && targetEnd == other.targetEnd &&
-            cues == other.cues && (!includeKnobs || knobs == other.knobs) && tracks == other.tracks
+        var content = self
+        content.beat = other.beat
+        content.anchorNs = other.anchorNs
+        if !includeKnobs { content.knobs = other.knobs }
+        return content == other
     }
 }

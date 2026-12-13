@@ -1,3 +1,4 @@
+import MK3Paths
 import Foundation
 import MK3Kit
 import PadKit
@@ -40,7 +41,7 @@ final class PigmentsEditor {
     var send: (String, [String: Any]) -> Void = { _, _ in }
     /// Something changed outside a state update (a timer, a read finishing): refresh faces and LEDs.
     var onChange: () -> Void = {}
-    var libraryRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Ableton/User Library")
+    var libraryRoot = MK3Paths.userLibrary
     var schedule: (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
@@ -68,13 +69,13 @@ final class PigmentsEditor {
     private(set) var binding: Binding? { didSet { routeCache = nil } }
     private var bindings = [String: Binding]()
     private var macroNamesByID = [String: [String]]()
-    private var lastRebuild: Int?
 
     /// How the knobs are laid out for one Pigments instance.
     struct Binding {
         enum Origin: Equatable {
             /// The id's state is known: the compiled window and its structure.
             case state
+            case indexing
             /// No usable state: the default layout mapped onto Live's parameter names. `reason` says why.
             case mapped(reason: String)
         }
@@ -96,18 +97,14 @@ final class PigmentsEditor {
 
     // MARK: - Editor state
 
-    private(set) var sectionID: String?
-    /// Section and subpages per Pigments instance, keyed by where it sits (track, chain, position) so a rebuild
-    /// (Apply), which changes the device's id and layout, keeps the player's place.
-    private var navigationByDevice = [String: (section: String?, subpages: [String: Int])]()
-    private var navigationKey = ""
-    private var subpages = [String: Int]()
+    private var navigation = SectionNavigator()
+    var sectionID: String? { navigation.place.section }
     private struct EditSession {
         var staged = PigmentsStagedEdits()
         var target: Target?
         var activeRoute: PigmentsRouteID?
         var hiddenWanted = Set<String>()
-        var amountRemainder = 0.0
+        var amountRemainder = StepAccumulator()
     }
     private var edits = EditSession()
     private var target: Target? {
@@ -118,7 +115,7 @@ final class PigmentsEditor {
         get { edits.staged }
         set { edits.staged = newValue; routeCache = nil }
     }
-    private var message: (text: String, until: Date, warning: Bool)?
+    private let message = FlashMessage()
     private enum ConfirmAction: Equatable { case makeEditable, rebuild(RebuildKind), save }
     private struct PendingConfirm {
         let action: ConfirmAction
@@ -129,11 +126,25 @@ final class PigmentsEditor {
     private func confirmed(_ action: ConfirmAction) -> Bool {
         pendingConfirm?.action == action && (pendingConfirm?.until ?? .distantPast) > now()
     }
-    private(set) var rebuildInFlight = false
+    private enum RebuildPhase {
+        case preparing
+        case submitted(key: String, fields: [String: Any], attempts: Int)
+    }
+    private var rebuildPhase: RebuildPhase?
     private var rebuildToken = 0
-    private var readToken = 0
-    private var pendingRebuild: [String: Any]?
-    private var rebuildAttempts = 0
+    var rebuildInFlight: Bool { rebuildPhase != nil }
+
+    /// A submitted replacement can itself change focus. Keep listening for its final status,
+    /// but abandon work that has not reached Live yet.
+    private func cancelPreparation() {
+        reads.cancel()
+        session.baselinePending = nil
+        session.blend.close()
+        if case .preparing = rebuildPhase {
+            rebuildPhase = nil
+            message.clear()
+        }
+    }
 
     struct Target: Equatable {
         let sectionID: String
@@ -148,28 +159,20 @@ final class PigmentsEditor {
         }
         var menu: Menu?
         var modAssignHeld = false
-        var blendOpen = false
-        var blendFraction = 0.0
-        var blendFlushPending = false
     }
     private var overlay = Overlay()
     var menuOpen: Bool { overlay.menu != nil }
-    private var blendToken = 0
 
     private struct DeviceSession {
         var baseline: [Int: Double]?
         var baselineKey: String?
         var baselinePending: String?
-        var snapshots: [[Int: Double]?] = [nil, nil]
-        var nextStore = 0
-        var lastRecalled: Int?
+        let blend = SnapshotBlend<[Int: Double]>()
         var valueCache = [Int: Double]()
         var valuesReadAt = Date.distantPast
         var keyIDs = [String: [String: Int]]()
     }
     private var session = DeviceSession()
-    private var sessionEpoch = 0
-    static let blendInterval: TimeInterval = 0.06
 
     // Bank sent to Live
     private struct BankRequest: Equatable {
@@ -182,8 +185,7 @@ final class PigmentsEditor {
     private var sentBankAt = Date.distantPast
 
     // Bulk read
-    private var pendingRead: (token: Int, count: Int, completion: ([Int: Double]?) -> Void)?
-    private var readQueue = [(([Int: Double]?) -> Void)]()
+    private let reads = ReadQueue<Int, [Int: Double]>()
 
     init(backend: PigmentsEditorBackend? = nil) { self.backend = backend }
 
@@ -196,23 +198,15 @@ final class PigmentsEditor {
         bindings.removeAll()
         macroNamesByID.removeAll()
         sampleCache = nil
-        lastRebuild = nil
         lastByTrack.removeAll()
-        sectionID = nil
-        navigationByDevice.removeAll()
-        navigationKey = ""
-        subpages.removeAll()
+        navigation = SectionNavigator()
         clearEdits()
         session = DeviceSession()
-        sessionEpoch += 1
         overlay = Overlay()
-        blendToken += 1
-        message = nil
-        rebuildInFlight = false
-        pendingRebuild = nil
+        message.clear()
+        rebuildPhase = nil
         sentBank = nil
-        pendingRead = nil
-        readQueue.removeAll()
+        reads.cancel()
     }
 
     private func clearEdits() {
@@ -250,7 +244,7 @@ final class PigmentsEditor {
 
     /// The factory preset index finished building: a Pigments that couldn't be resolved before gets its state now.
     func stateIndexBecameReady() {
-        guard let binding, case .mapped(let reason) = binding.origin, reason == "Reading Pigments presets…" else { return }
+        guard binding?.origin == .indexing else { return }
         rebind()
         syncBank()
         onChange()
@@ -272,22 +266,13 @@ final class PigmentsEditor {
             next?.names = prior.names
         }
         let key = Self.key(of: next)
+        if next == nil, device != nil { cancelPreparation() }
         device = next
         if let next {
             if !next.track.isEmpty { lastByTrack[next.track] = next }
             // The state is reported only on the Device and pad pages. Leaving them keeps the staged edits.
             if key != deviceKey {
-                let place = Self.navigationKey(of: next)
-                if place != navigationKey {
-                    if !navigationKey.isEmpty {
-                        if navigationByDevice.count >= 16, navigationByDevice[navigationKey] == nil { navigationByDevice.removeAll() }
-                        navigationByDevice[navigationKey] = (sectionID, subpages)
-                    }
-                    let saved = navigationByDevice[place]
-                    sectionID = saved?.section
-                    subpages = saved?.subpages ?? [:]
-                    navigationKey = place
-                }
+                navigation.focus(Self.navigationKey(of: next))
                 deviceKey = key
                 rebind()
             } else if next.scope == "device", session.baselineKey != deviceKey {
@@ -302,6 +287,7 @@ final class PigmentsEditor {
 
     /// The Device page as Live reports it. A bank Live dropped (the device changed under it) is sent again.
     func receive(page: ControlPage?) {
+        if page?.mode == "Device" { session.valueCache = values(in: page?.rows ?? []) }
         guard let page, page.mode == "Device", device?.scope == "device", let sent = sentBank, sent.scope == "device",
               let banks = page.banks, !rebuildInFlight, binding != nil else { return }
         if banks != [String(sent.title.prefix(14))], now().timeIntervalSince(sentBankAt) > 1 {
@@ -332,16 +318,10 @@ final class PigmentsEditor {
     }
 
     private func rebind() {
+        cancelPreparation()
         clearEdits()
         session = DeviceSession()
-        sessionEpoch += 1
         overlay = Overlay()
-        blendToken += 1
-        if pendingRead != nil {
-            pendingRead = nil
-            readQueue.removeAll()
-            if pendingRebuild == nil { rebuildInFlight = false }
-        }
         guard let device, let catalog else {
             binding = nil
             return
@@ -353,12 +333,12 @@ final class PigmentsEditor {
             let resolved = resolve(device: device, catalog: catalog)
             if bindings.count > 12 { bindings.removeAll() }
             // Not cached while the preset index is still building: `stateIndexBecameReady` resolves it again.
-            if case .mapped(let reason) = resolved.origin, reason == "Reading Pigments presets…" {} else { bindings[key] = resolved }
+            if resolved.origin != .indexing { bindings[key] = resolved }
             binding = resolved
         }
         if let id = binding?.id, let names = binding?.macroNames, binding?.origin == .state { macroNamesByID[id] = names }
-        if let sectionID, binding?.window.section(sectionID) == nil { self.sectionID = nil }
-        if self.sectionID == nil { self.sectionID = binding?.window.sections.first?.id }
+        if let sectionID, binding?.window.section(sectionID) == nil { navigation.place.section = nil }
+        if self.sectionID == nil { navigation.place.section = binding?.window.sections.first?.id }
         if device.scope == "device" { requestBaseline() }
     }
 
@@ -395,6 +375,7 @@ final class PigmentsEditor {
     }
 
     private func resolve(device: PigmentsDevice, catalog: PigmentsCatalog) -> Binding {
+        var indexing = false
         var reason = "No saved state for this Pigments"
         if let id = device.id {
             reason = "Pigments state \(id) not found"
@@ -427,12 +408,12 @@ final class PigmentsEditor {
                 reason = "Layout doesn't match this Pigments · default layout"
                 Self.recordMismatch(id: id, window: window, device: device)
             } else if backend?.stateIndexReady == false {
-                reason = "Reading Pigments presets…"
+                indexing = true
             }
         }
         let window = Self.remap(WindowCompiler.defaultWindow(catalog: catalog), names: device.names)
         let macros = device.names.count >= 4 ? Array(device.names.prefix(4)) : (1...4).map { "Macro \($0)" }
-        return Binding(id: nil, origin: .mapped(reason: reason), window: window, archive: nil, structure: nil, boost: [],
+        return Binding(id: nil, origin: indexing ? .indexing : .mapped(reason: reason), window: window, archive: nil, structure: nil, boost: [],
                        paramAtIndex: Self.paramsByIndex(window), macroNames: macros)
     }
 
@@ -514,7 +495,7 @@ final class PigmentsEditor {
 
     var subpageIndex: Int {
         guard let section = currentSection else { return 0 }
-        return min(subpages[section.id] ?? 0, max(0, section.subpages.count - 1))
+        return min(navigation.place.subpages[section.id] ?? 0, max(0, section.subpages.count - 1))
     }
 
     var currentSubpage: WindowSubpage? {
@@ -526,7 +507,7 @@ final class PigmentsEditor {
         overlay.menu = nil
         target = nil
         edits.activeRoute = nil
-        overlay.blendOpen = false
+        session.blend.close()
         syncBank()
         refreshValuesIfNeeded()
     }
@@ -535,8 +516,7 @@ final class PigmentsEditor {
     func stepSection(_ delta: Int) {
         let all = sections
         guard !all.isEmpty else { return }
-        let next = max(0, min(all.count - 1, sectionIndex + delta))
-        sectionID = all[next].id
+        navigation.step(delta, ids: all.map(\.id))
         navigated()
     }
 
@@ -545,17 +525,14 @@ final class PigmentsEditor {
         let all = sections
         guard let section = currentSection, !all.isEmpty else { return }
         let groups = Self.groupOrder.filter { group in all.contains { $0.group == group } }
-        guard let at = groups.firstIndex(of: section.group) else { return }
-        let to = at + delta
-        guard groups.indices.contains(to), let first = all.first(where: { $0.group == groups[to] }) else { return }
-        sectionID = first.id
+        guard navigation.group(delta, current: section.group, groups: groups, sections: all.map { ($0.id, $0.group) }) else { return }
         navigated()
     }
 
     /// D1-D7.
     func selectSubpage(_ index: Int) {
         guard let section = currentSection, section.subpages.indices.contains(index) else { return }
-        subpages[section.id] = index
+        navigation.select(index, section: section.id)
         navigated()
     }
 
@@ -601,33 +578,26 @@ final class PigmentsEditor {
 
     func readAll(_ completion: @escaping ([Int: Double]?) -> Void) {
         guard device != nil else { completion(nil); return }
-        if pendingRead != nil { readQueue.append(completion); return }
         let total = max(0, min(128, (device?.count ?? 1) - 1))
         guard total > 0 else { completion([:]); return }
-        readToken += 1
-        let token = readToken
-        pendingRead = (token, total, completion)
-        send("pigments.read", targeted(["token": token, "start": 1, "count": total]))
-        schedule(4) { [weak self] in
-            guard let self, self.pendingRead?.token == token else { return }
-            self.finishRead(nil)
-        }
+        reads.enqueue(total, completion: completion, start: requestRead)
+    }
+
+    private func requestRead() {
+        guard device != nil else { cancelPreparation(); return }
+        guard let count = reads.request else { return }
+        let token = reads.issue(count, schedule: schedule) { [weak self] in self?.finishRead(nil) }
+        send("pigments.read", targeted(["token": token, "start": 1, "count": count]))
     }
 
     private func finishRead(_ values: [Int: Double]?) {
-        guard let job = pendingRead else { return }
-        pendingRead = nil
         if let values { absorb(values, complete: true) }
-        job.completion(values)
-        if !readQueue.isEmpty {
-            let next = readQueue.removeFirst()
-            readAll(next)
-        }
+        reads.finish(values, start: requestRead)
     }
 
     private func receiveRead(_ read: PigmentsReadResult?) {
-        guard let read, let pendingRead, read.token == pendingRead.token, read.start == 1 else { return }
-        guard read.values.count == pendingRead.count else { finishRead(nil); return }
+        guard let read, let count = reads.request, read.token == reads.token else { return }
+        guard read.start == 1, read.values.count == count else { finishRead(nil); return }
         finishRead(Dictionary(uniqueKeysWithValues: read.values.enumerated().map { ($0 + 1, $1) }))
     }
 
@@ -651,17 +621,10 @@ final class PigmentsEditor {
         return page.slots[knob]
     }
 
-    enum KnobTouch: Equatable {
-        /// Start a normal gesture: Live's knob drives the bound parameter.
-        case gesture
-        /// The editor took the touch (empty or hidden slot, mod assign, reset).
-        case handled
-    }
-
     func knobTouched(_ knob: Int, erase: Bool) -> KnobTouch {
         guard isActive, let section = currentSection else { return .gesture }
-        if overlay.blendOpen && knob == 7 && !overlay.modAssignHeld {
-            scheduleBlendClose()
+        if session.blend.isOpen && knob == 7 && !overlay.modAssignHeld {
+            session.blend.renew(schedule: schedule, changed: onChange)
             return .handled
         }
         guard let slot = slot(at: knob) else {
@@ -669,7 +632,7 @@ final class PigmentsEditor {
             return .handled
         }
         target = Target(sectionID: section.id, param: slot.param, knob: knob)
-        edits.amountRemainder = 0
+        edits.amountRemainder = StepAccumulator()
         pickActiveRoute()
         switch slot {
         case .hidden:
@@ -702,7 +665,7 @@ final class PigmentsEditor {
     /// A knob turn the editor handles itself. False means Live's knob should move the parameter.
     func knobTurned(_ knob: Int, delta: Int, span: Int, fine: Bool) -> Bool {
         guard isActive else { return false }
-        if overlay.blendOpen && knob == 7 {
+        if session.blend.isOpen && knob == 7 {
             turnBlend(delta: delta, span: span)
             return true
         }
@@ -714,10 +677,8 @@ final class PigmentsEditor {
                 pickActiveRoute()
             }
             guard slot != nil else { return true }
-            edits.amountRemainder += Double(delta) * 127 / Double(max(1, span))
-            let steps = Int(edits.amountRemainder)
+            let steps = edits.amountRemainder.turn(delta, span: span)
             if steps != 0 {
-                edits.amountRemainder -= Double(steps)
                 nudgeAmount(steps: steps, fine: fine)
             }
             return true
@@ -739,7 +700,7 @@ final class PigmentsEditor {
     func setModAssign(_ down: Bool) {
         guard overlay.modAssignHeld != down else { return }
         overlay.modAssignHeld = down && isActive
-        edits.amountRemainder = 0
+        edits.amountRemainder = StepAccumulator()
         if overlay.modAssignHeld { closeMenu() }
         onChange()
     }
@@ -798,8 +759,7 @@ final class PigmentsEditor {
     }
 
     static func amountText(_ norm: Double) -> String {
-        let percent = Int(((norm - 0.5) * 200).rounded())
-        return String(format: "%+d%%", percent)
+        Modulation.text((norm - 0.5) * 2)
     }
 
     /// A pad tap (or ERASE + tap) while SAMPLING is held. `printed` is the pad's printed number minus one.
@@ -867,7 +827,7 @@ final class PigmentsEditor {
             flash("Tap a source pad first")
             return
         }
-        let depth = max(-1, min(1, (route.amount - 0.5) * 2 + Double(steps) * (fine ? 0.0025 : 0.01)))
+        let depth = max(-1, min(1, (route.amount - 0.5) * 2 + Modulation.delta(steps, fine: fine)))
         let norm = 0.5 + depth / 2
         if staged.routeAdds[id] != nil {
             staged.routeAdds[id] = norm
@@ -1379,18 +1339,19 @@ final class PigmentsEditor {
         var boost = binding.boost
         if kind == .boost || kind == .apply { boost.formUnion(edits.hiddenWanted) }
         let key = deviceKey
-        rebuildInFlight = true
+        rebuildToken += 1
+        rebuildPhase = .preparing
         flash("Reading values…", seconds: 10)
         readAll { [weak self] values in
             guard let self else { return }
             guard self.deviceKey == key else {
-                self.rebuildInFlight = false
+                self.rebuildPhase = nil
                 self.syncBank()
                 self.onChange()
                 return
             }
             guard let values else {
-                self.rebuildInFlight = false
+                self.rebuildPhase = nil
                 self.flash("Couldn't read the device · try again", warning: true)
                 self.onChange()
                 return
@@ -1419,13 +1380,13 @@ final class PigmentsEditor {
     private func compileAndSend(kind: RebuildKind, values: [Int: Double], boost: Set<String>, backend: PigmentsEditorBackend,
                                 binding: Binding, device: PigmentsDevice) {
         guard let (base, baseName) = baseArchive(kind: kind, backend: backend, binding: binding, device: device) else {
-            rebuildInFlight = false
+            rebuildPhase = nil
             flash("No preset or Init template to rebuild from", warning: true)
             onChange()
             return
         }
         guard let archive = updatedArchive(from: base, values: values, binding: binding, includeStaged: kind == .apply) else {
-            rebuildInFlight = false
+            rebuildPhase = nil
             flash("Couldn't apply the staged edits", warning: true)
             onChange()
             return
@@ -1435,30 +1396,23 @@ final class PigmentsEditor {
         // A bare Pigments has no Rack name: the new Rack is named after the preset it was rebuilt from.
         let rackName = !device.rack.isEmpty ? device.rack : baseName.isEmpty || baseName == "Init" ? "Pigments" : baseName
         flash("Applying… edits in Pigments’ window aren’t kept", seconds: 30)
-        let key = deviceKey
+        let token = rebuildToken
         backend.writeScratch(archive: data, libraryRoot: libraryRoot, boost: boost) { [weak self] result in
-            guard let self else { return }
-            // A reset, a disconnect or another Pigments in focus while the file was written: send nothing.
-            guard self.rebuildInFlight, self.deviceKey == key else {
-                if self.deviceKey != key { self.rebuildInFlight = false; self.syncBank(); self.onChange() }
-                return
-            }
+            guard let self, self.rebuildToken == token, case .preparing = self.rebuildPhase else { return }
             switch result {
             case .failure(let error):
-                self.rebuildInFlight = false
+                self.rebuildPhase = nil
                 self.flash("Couldn't build the preset: \(error)", warning: true)
                 self.onChange()
             case .success(let built):
-                self.rebuildToken += 1
-                let token = self.rebuildToken
                 let fields: [String: Any] = ["token": token, "parts": built.parts, "rackName": rackName,
                                              "replaceId": replaceID.map { $0 as Any } ?? NSNull()]
-                self.pendingRebuild = fields
-                self.rebuildAttempts = 0
+                self.rebuildPhase = .submitted(key: self.deviceKey, fields: fields, attempts: 0)
                 self.send("pigments.rebuild", fields)
                 self.schedule(40) { [weak self] in
                     guard let self, self.rebuildInFlight, self.rebuildToken == token else { return }
-                    self.rebuildInFlight = false
+                    self.rebuildPhase = nil
+                    self.syncBank()
                     self.flash("The rebuild didn't finish · check Live", warning: true)
                     self.onChange()
                 }
@@ -1470,22 +1424,29 @@ final class PigmentsEditor {
     func commandResult(_ result: CommandResult) {
         switch result.action {
         case "pigments.rebuild":
-            guard rebuildInFlight else { return }
-            if result.ok { return }
-            if result.retry, rebuildAttempts < 8, let fields = pendingRebuild {
-                rebuildAttempts += 1
+            guard case let .submitted(key, fields, attempts) = rebuildPhase,
+                  result.fields["token"] as? Int == rebuildToken, !result.ok else { return }
+            if result.retry, attempts < 8, device != nil, deviceKey == key {
+                rebuildPhase = .submitted(key: key, fields: fields, attempts: attempts + 1)
                 let token = rebuildToken
                 schedule(0.4) { [weak self] in
-                    guard let self, self.rebuildInFlight, self.rebuildToken == token else { return }
+                    guard let self, self.rebuildToken == token, case .submitted = self.rebuildPhase else { return }
+                    guard self.device != nil, self.deviceKey == key else {
+                        self.rebuildPhase = nil
+                        self.syncBank()
+                        self.onChange()
+                        return
+                    }
                     self.send("pigments.rebuild", fields)
                 }
                 return
             }
-            rebuildInFlight = false
+            rebuildPhase = nil
+            syncBank()
             flash(result.message.flatMap { $0.isEmpty ? nil : $0 } ?? "Couldn't rebuild the Pigments", warning: true)
             onChange()
         case "pigments.read":
-            if !result.ok, let pendingRead, result.fields["token"] as? Int == pendingRead.token { finishRead(nil) }
+            if !result.ok, reads.request != nil, result.fields["token"] as? Int == reads.token { finishRead(nil) }
         case "pigments.set", "pigments.bank":
             if !result.ok, let text = result.message, !text.isEmpty { flash(text, warning: true) }
         default:
@@ -1494,18 +1455,15 @@ final class PigmentsEditor {
     }
 
     private func receiveRebuild(_ status: PigmentsRebuildStatus?) {
-        guard let status, status.token != lastRebuild || status.status == "pending" else { return }
-        guard rebuildInFlight, status.token == rebuildToken else { return }
+        guard let status, case let .submitted(key, _, _) = rebuildPhase, status.token == rebuildToken else { return }
         switch status.status {
         case "done":
-            lastRebuild = status.token
-            rebuildInFlight = false
-            clearEdits()
+            rebuildPhase = nil
+            if key == deviceKey { clearEdits() }
             flash(status.message.isEmpty ? "Applied" : status.message, seconds: 3)
             sentBank = nil
         case "failed":
-            lastRebuild = status.token
-            rebuildInFlight = false
+            rebuildPhase = nil
             flash(status.message.isEmpty ? "Couldn't rebuild the Pigments" : status.message, seconds: 5, warning: true)
         default:
             break
@@ -1583,7 +1541,6 @@ final class PigmentsEditor {
 
     func storeSnapshot() {
         guard isActive else { return }
-        let slot = session.nextStore
         let key = deviceKey
         readAll { [weak self] values in
             guard let self, self.deviceKey == key else { return }
@@ -1592,9 +1549,8 @@ final class PigmentsEditor {
                 self.onChange()
                 return
             }
-            self.session.snapshots[slot] = values
-            self.session.nextStore = (slot + 1) % 2
-            self.flash("Stored snapshot \(slot == 0 ? "A" : "B")")
+            let slot = self.session.blend.store(values)
+            self.flash("Stored snapshot \(slot)")
             self.onChange()
         }
     }
@@ -1602,54 +1558,23 @@ final class PigmentsEditor {
     /// MACRO: apply snapshot A, then B on the next press. Knob 8 then blends A to B.
     func recallSnapshot() {
         guard isActive else { return }
-        let have = session.snapshots.indices.filter { session.snapshots[$0] != nil }
-        guard !have.isEmpty else {
-            flash("No snapshot yet · SHIFT + MACRO stores one")
-            return
+        let notice = session.blend.recall(schedule: schedule, changed: onChange) { snapshot in
+            sendValues(snapshot)
         }
-        let next: Int
-        if let last = session.lastRecalled, have.count > 1 { next = have.first { $0 != last } ?? have[0] } else { next = have[0] }
-        session.lastRecalled = next
-        if let values = session.snapshots[next] { sendValues(values) }
-        overlay.blendOpen = session.snapshots[0] != nil && session.snapshots[1] != nil
-        overlay.blendFraction = next == 0 ? 0 : 1
-        scheduleBlendClose()
-        flash("Snapshot \(next == 0 ? "A" : "B")" + (overlay.blendOpen ? " · knob 8 blends A to B" : ""))
-    }
-
-    private func scheduleBlendClose() {
-        blendToken += 1
-        let token = blendToken
-        schedule(4) { [weak self] in
-            guard let self, self.blendToken == token, self.overlay.blendOpen else { return }
-            self.overlay.blendOpen = false
-            self.onChange()
-        }
+        flash(notice)
+        onChange()
     }
 
     private func turnBlend(delta: Int, span: Int) {
-        guard session.snapshots[0] != nil, session.snapshots[1] != nil else { return }
-        overlay.blendFraction = max(0, min(1, overlay.blendFraction + Double(delta) / Double(max(1, span))))
-        scheduleBlendClose()
-        // Encoder ticks come far faster than Live takes writes: send the latest blend at most every `blendInterval`.
-        guard !overlay.blendFlushPending else { return }
-        overlay.blendFlushPending = true
-        let key = deviceKey
-        let epoch = sessionEpoch
-        schedule(Self.blendInterval) { [weak self] in
-            guard let self, self.deviceKey == key, self.sessionEpoch == epoch else { return }
-            self.overlay.blendFlushPending = false
-            self.sendBlend()
-        }
+        session.blend.turn(delta, span: span, schedule: schedule, changed: onChange) { [weak self] in self?.sendBlend() }
     }
 
-    /// Only the parameters that differ between A and B move.
     private func sendBlend() {
-        guard isActive, let a = session.snapshots[0], let b = session.snapshots[1] else { return }
+        guard isActive, let a = session.blend.slots[0], let b = session.blend.slots[1] else { return }
         var blended = [Int: Double]()
         for (index, from) in a {
             guard let to = b[index], abs(to - from) > 1e-6 else { continue }
-            blended[index] = from + (to - from) * overlay.blendFraction
+            blended[index] = from + (to - from) * session.blend.fraction
         }
         sendValues(blended)
         onChange()
@@ -1710,17 +1635,11 @@ final class PigmentsEditor {
     // MARK: - Footer
 
     func flash(_ text: String, seconds: TimeInterval = 2.5, warning: Bool = false) {
-        let until = now().addingTimeInterval(seconds)
-        message = (text, until, warning)
-        schedule(seconds + 0.05) { [weak self] in
-            guard let self, let current = self.message, current.until <= self.now() else { return }
-            self.message = nil
-            self.onChange()
-        }
+        message.show(text, warning: warning, seconds: seconds, now: now(), schedule: schedule, expired: onChange)
     }
 
     private func footer() -> (String, Bool) {
-        if let message, message.until > now() { return (message.text, message.warning) }
+        if let current = message.current(at: now()) { return current }
         if rebuildInFlight { return ("Applying… edits in Pigments’ window aren’t kept", false) }
         if let section = currentSection, edits.hiddenWanted.contains(section.id), staged.isEmpty {
             return (hiddenHint, true)
@@ -1730,6 +1649,7 @@ final class PigmentsEditor {
             return ("\(staged.count) change\(staged.count == 1 ? "" : "s") not applied", false)
         }
         if let binding {
+            if binding.origin == .indexing { return ("Reading Pigments presets…", false) }
             if case .mapped(let reason) = binding.origin { return (reason, false) }
             if device?.nested == true { return ("Inside your own Rack · parameters only", false) }
             if backend?.structuralEditsAllowed != true { return ("Structure editing is off for this Pigments version", false) }
@@ -1782,13 +1702,15 @@ final class PigmentsEditor {
         }
     }
 
-    private func absorbRows(_ rows: [ControlPage.Row]) {
-        guard device?.scope == "device", !rebuildInFlight, let page = currentSubpage else { return }
+    private func values(in rows: [ControlPage.Row]) -> [Int: Double] {
+        var values = session.valueCache
+        guard device?.scope == "device", !rebuildInFlight, let page = currentSubpage else { return values }
         for (knob, slot) in page.slots.enumerated() {
             guard case let .live(_, param)? = slot, rows.indices.contains(knob), let norm = rows[knob].norm,
                   Self.rowMatches(rows[knob].label, param) else { continue }
-            session.valueCache[param.id] = norm
+            if values[param.id] != norm { values[param.id] = norm }
         }
+        return values
     }
 
     private static let drawnSections = Set([
@@ -1799,7 +1721,7 @@ final class PigmentsEditor {
     /// A drawing reads parameters from every sub-page of its section, but only the visible one arrives with the knob rows.
     /// Read on section entry, then absorb the rows pushed by Live.
     private func refreshValuesIfNeeded() {
-        guard isActive, !rebuildInFlight, pendingRead == nil, let section = currentSection, section.subpages.count > 1,
+        guard isActive, !rebuildInFlight, reads.request == nil, let section = currentSection, section.subpages.count > 1,
               Self.drawnSections.contains(section.id), now().timeIntervalSince(session.valuesReadAt) > 4 else { return }
         readAll { _ in }
     }
@@ -1817,27 +1739,27 @@ final class PigmentsEditor {
         return map
     }
 
-    private func visualization() -> PigmentsEditorView.Visualization {
+    private func visualization(rows: [ControlPage.Row]) -> SoundEditorView.Visualization {
         guard let section = currentSection else { return .init() }
         return PigmentsDrawingBuilder(section: section, page: currentSubpage?.title ?? "", archive: binding?.archive,
-                                      structure: binding?.structure, staged: staged, keyIDs: keyMap(section), valueCache: session.valueCache,
+                                      structure: binding?.structure, staged: staged, keyIDs: keyMap(section), valueCache: values(in: rows),
                                       routes: effectiveRoutes(), catalog: catalog, currentWavetable: currentWavetable,
                                       currentWave: currentWave).visualization()
     }
 
     /// One arc per routed source, strongest first; the tile draws at most four.
-    private func ringColors(for param: CatalogParam) -> [PigmentsEditorView.Ring] {
+    private func ringColors(for param: CatalogParam) -> [SoundEditorView.Ring] {
         let list = routes(to: param)
         guard !list.isEmpty else { return [] }
         let rings = list.map { route in
-            PigmentsEditorView.Ring(color: catalog?.sourceByToken[route.id.source]?.color ?? "internal",
+            SoundEditorView.Ring(color: catalog?.sourceByToken[route.id.source]?.color ?? "internal",
                                     staged: route.staged, amount: route.amount)
         }
         return rings.sorted { abs($0.amount - 0.5) > abs($1.amount - 0.5) }
     }
 
-    private func tile(for slot: WindowSlot?, knob: Int, rows: [ControlPage.Row]) -> PigmentsEditorView.Tile {
-        guard let slot else { return PigmentsEditorView.Tile() }
+    private func tile(for slot: WindowSlot?, knob: Int, rows: [ControlPage.Row]) -> SoundEditorView.Tile {
+        guard let slot else { return SoundEditorView.Tile() }
         let isTarget = target?.knob == knob && target?.param == slot.param
         var label = slot.param.name
         if CatalogParam.isMacro(label), let n = Int(label.suffix(1)), let names = binding?.macroNames, names.indices.contains(n - 1) { label = names[n - 1] }
@@ -1846,7 +1768,7 @@ final class PigmentsEditor {
         }
         switch slot {
         case .hidden:
-            var tile = PigmentsEditorView.Tile(state: .hidden, label: label, target: isTarget, rings: ringColors(for: slot.param))
+            var tile = SoundEditorView.Tile(state: .hidden, label: label, target: isTarget, rings: ringColors(for: slot.param))
             if overlay.modAssignHeld, isTarget, let id = edits.activeRoute, let route = routes(to: slot.param).first(where: { $0.id == id }) {
                 tile.value = "\(sourceLabel(id.source)) \(Self.amountText(route.amount))"
             }
@@ -1858,7 +1780,7 @@ final class PigmentsEditor {
             if overlay.modAssignHeld, isTarget, let id = edits.activeRoute, let route = routes(to: slot.param).first(where: { $0.id == id }) {
                 value = "\(sourceLabel( id.source)) \(Self.amountText(route.amount))"
             }
-            return PigmentsEditorView.Tile(state: .live, label: label, value: value, norm: row?.norm ?? 0,
+            return SoundEditorView.Tile(state: .live, label: label, value: value, norm: row?.norm ?? 0,
                                            bipolar: row?.bipolar == true, target: isTarget, rings: ringColors(for: slot.param))
         }
     }
@@ -1873,12 +1795,12 @@ final class PigmentsEditor {
         return extra.isEmpty ? param.name : extra.joined(separator: " ")
     }
 
-    private func chips(page: Int) -> [PigmentsEditorView.Chip] {
+    private func chips(page: Int) -> [SoundEditorView.Chip] {
         let list = routes(to: target?.param ?? CatalogParam(id: -1, name: ""))
         return sources(page: page).map { source in
-            guard let source else { return PigmentsEditorView.Chip(label: "", color: "") }
+            guard let source else { return SoundEditorView.Chip(label: "", color: "") }
             let route = list.first { $0.id.source == source.token }
-            return PigmentsEditorView.Chip(label: source.label, color: source.color ?? "internal", routed: route != nil,
+            return SoundEditorView.Chip(label: source.label, color: source.color ?? "internal", routed: route != nil,
                                            active: route != nil && route?.id == edits.activeRoute,
                                            amount: route.map { Self.amountText($0.amount) } ?? "")
         }
@@ -1890,10 +1812,9 @@ final class PigmentsEditor {
         return (0..<7).map { pages.indices.contains($0) ? pages[$0].title : "" } + [d8Label()]
     }
 
-    func view(rows: [ControlPage.Row], touched: Set<Int> = [], shift: Bool = false) -> PigmentsEditorView {
-        absorbRows(rows)
+    func view(rows: [ControlPage.Row], touched: Set<Int> = [], shift: Bool = false) -> SoundEditorView {
         guard let section = currentSection else {
-            return PigmentsEditorView(footer: footer().0, footerWarning: footer().1)
+            return SoundEditorView(footer: footer().0, footerWarning: footer().1)
         }
         let all = sections
         let groups = Self.groupOrder.filter { group in all.contains { $0.group == group } }
@@ -1902,10 +1823,10 @@ final class PigmentsEditor {
         var sectionDetail = "\(sectionIndex + 1) of \(all.count)"
         if hidden > 0 { sectionDetail += " · \(hidden) hidden" }
         let (text, warning) = footer()
-        var view = PigmentsEditorView(
+        var view = SoundEditorView(
             groups: groups, activeGroup: groups.firstIndex(of: section.group) ?? 0, sectionTitle: section.title,
             sectionDetail: sectionDetail, buttonLabels: labels, activeButton: section.subpages.isEmpty ? nil : subpageIndex,
-            visualization: visualization(),
+            visualization: visualization(rows: rows),
             tiles: (0..<8).map { tile(for: slot(at: $0), knob: $0, rows: rows) }, footer: text, footerWarning: warning)
         if overlay.modAssignHeld {
             view.modTarget = target.map { "\($0.param.name)" }
@@ -1922,13 +1843,13 @@ final class PigmentsEditor {
             view.menuRows = items.indices.map { i in
                 let info = detail(for: items[i])
                 let picked = overlay.menu?.picker
-                return PigmentsEditorView.MenuRow(title: items[i].title, detail: info.text, selected: picked == nil && i == (overlay.menu?.index ?? 0),
+                return SoundEditorView.MenuRow(title: items[i].title, detail: info.text, selected: picked == nil && i == (overlay.menu?.index ?? 0),
                                                   staged: info.staged)
             }
             if let picked = overlay.menu?.picker {
                 view.menuTitle = "\(picked.item.title) · turn to choose, push to stage"
                 view.menuRows = picked.options.indices.map {
-                    PigmentsEditorView.MenuRow(title: picked.options[$0], selected: $0 == picked.index)
+                    SoundEditorView.MenuRow(title: picked.options[$0], selected: $0 == picked.index)
                 }
                 view.menuHint = "Push or tilt right stages · tilt left or D8 goes back"
             } else {
@@ -1936,9 +1857,9 @@ final class PigmentsEditor {
             }
         }
         view.d8Highlighted = d8Highlighted
-        if overlay.blendOpen, session.snapshots[0] != nil, session.snapshots[1] != nil {
-            view.blend = PigmentsEditorView.Blend(fraction: overlay.blendFraction,
-                                                  label: "A ◀ \(Int((overlay.blendFraction * 100).rounded()))% ▶ B")
+        if session.blend.isOpen, session.blend.slots[0] != nil, session.blend.slots[1] != nil {
+            view.blend = SoundEditorView.Blend(fraction: session.blend.fraction,
+                                                  label: "A ◀ \(Int((session.blend.fraction * 100).rounded()))% ▶ B")
         }
         return view
     }

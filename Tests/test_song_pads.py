@@ -33,6 +33,12 @@ class SongPadTests(unittest.TestCase):
             dict(action="page." + action, generation=self.pages.generation, index=index, **kwargs), self.song
         )
 
+    def test_shift_session_scene_button_stamps_the_visible_scene(self):
+        self.pages.launcher.bind(self.pages, self.song)
+        command = dict(action="page.soft", index=0, fine=True, generation=self.pages.generation)
+        self.assertTrue(self.pages.launcher.apply(self.pages, self.song, command))
+        self.assertEqual(self.copies, [("Drums", i) for i in (0, 8, 16, 24)] + [("Bass", 0)])
+
     def test_stamps_hidden_tracks_and_repeats_short_loops(self):
         self.assertTrue(arrangement.stamp_scene(self.song, 0)[0])
         self.assertEqual(self.copies, [("Drums", i) for i in (0, 8, 16, 24)] + [("Bass", 0)])

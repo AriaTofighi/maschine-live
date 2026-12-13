@@ -141,8 +141,9 @@ public struct ControlPage: Decodable, Equatable {
         public let automation: Int?
     }
     public let mode: String
+    public var pageMode: PageMode? { PageMode(rawValue: mode) }
     public let workspace: String?
-    public let generation: Int
+    public private(set) var generation: Int
     public let title: String?
     /// Right-aligned detail beside the title, such as "Octave 3".
     public let subtitle: String?
@@ -155,16 +156,16 @@ public struct ControlPage: Decodable, Equatable {
     public let notes: [Int]?
     public let chords: [[Int]]?
     public let routingNotice: String?
-    public let lights: [String]?
-    public let padColors: [Int]?
-    public let velocities: [Int]?
-    public let columns: [String]?
-    public let columnColors: [Int]?
+    public private(set) var lights: [String]?
+    public private(set) var padColors: [Int]?
+    public private(set) var velocities: [Int]?
+    public private(set) var columns: [String]?
+    public private(set) var columnColors: [Int]?
     public let scenes: [String]?
     public let softKeys: [Int]?
-    public let softLabels: [String]?
+    public private(set) var softLabels: [String]?
     /// Screen buttons whose label is currently switched on.
-    public let softActive: [Int]?
+    public private(set) var softActive: [Int]?
     public let banks: [String]?
     public let activeBank: Int?
     public let deviceChain: [String]?
@@ -172,8 +173,8 @@ public struct ControlPage: Decodable, Equatable {
     public let deviceLocked: Bool?
     public let inRack: Bool?
     public let canDrillIn: Bool?
-    public let pads: [String]?
-    public let clock: BeatAnchor?
+    public private(set) var pads: [String]?
+    public private(set) var clock: BeatAnchor?
     /// Step: the active HID pad index (0..<16) highlighted as the playhead on the left display.
     public var stepPlayhead: Int?
     /// Events / Automation: where the edited clip is playing, in beats from the start of the drawn window.
@@ -190,6 +191,49 @@ public struct ControlPage: Decodable, Equatable {
     public let scope: String?
     /// Track owning the sound knobs on a pad page, so per-track macro names follow the performance track.
     public let track: String?
+
+    /// Ignore only data drawn by the other panel or represented by a playhead column.
+    /// All other fields, including future additions, participate in synthesized equality.
+    func panelContent(_ panel: Int, hud: Bool) -> ControlPage {
+        var page = self
+        let start = panel * 4
+        page.softLabels = softLabels.map { Array($0.dropFirst(start).prefix(4)) }
+        page.generation = 0 // Command targeting only.
+        page.softActive = (start..<(start + 4)).filter { softActive?.contains($0) == true }
+        page.clock = nil
+        page.playheadClock = nil
+        page.eventsColumn = nil
+        page.arrangementColumn = nil
+        page.arrange = nil // Compared separately, ignoring anchor timestamps.
+        if !hud || panel == 1 { page.arrangePlayheadLabel = nil }
+        if workspace != nil { return page }
+        switch pageMode {
+        case .session:
+            func half<T>(_ values: [T]?) -> [T]? {
+                guard let values, values.count == 16 else { return values }
+                return values.indices.filter { $0 % 4 / 2 == panel }.map { values[$0] }
+            }
+            page.pads = half(pads)
+            page.lights = half(lights)
+            page.padColors = half(padColors)
+            page.columns = columns.map { Array($0.dropFirst(panel * 2).prefix(2)) }
+            page.columnColors = columnColors.map { Array($0.dropFirst(panel * 2).prefix(2)) }
+        case .step:
+            if panel == 0 { page.rows = nil }
+            else {
+                page.pads = nil
+                page.lights = nil
+                page.velocities = nil
+                page.stepPlayhead = nil
+            }
+        case .keys, .chords:
+            if panel == 1 { page.pads = nil; page.lights = nil }
+        case .device, .channel, .mixer:
+            if picture == nil { page.rows = rows.map { Array($0.dropFirst(start).prefix(4)) } }
+        default: break
+        }
+        return page
+    }
 
     /// Build an ephemeral Device-style knob overlay (e.g., for Arrangement loop brace editing while PATTERN is held).
     public static func knobOverlay(title: String, subtitle: String?, rows: [(label: String, value: String, norm: Double)],

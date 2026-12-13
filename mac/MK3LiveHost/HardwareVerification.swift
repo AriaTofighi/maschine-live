@@ -1,3 +1,4 @@
+import MK3Paths
 import Foundation
 import MK3Kit
 import PadKit
@@ -164,7 +165,7 @@ final class LiveVerificationLog {
     private var readError: Error?
     var onUpdate: ((Result<[LiveCheck], Error>) -> Void)?
 
-    init(file: URL = URL.applicationSupportDirectory.appendingPathComponent("MK3Live/verified-live.json")) {
+    init(file: URL = MK3Paths.support.appendingPathComponent("verified-live.json")) {
         self.file = file
         writer.async { [self] in
             do { saved = try JSONDecoder().decode([LiveCheck].self, from: Data(contentsOf: file)) }

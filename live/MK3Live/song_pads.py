@@ -1,7 +1,7 @@
 """Latched grids sharing the Session input path. Selection never launches material."""
 
 from . import arrangement as arr
-from .param_io import same
+from .interop import same
 
 NAMES = ("Intro", "Verse", "Groove", "Build", "Drop", "Break", "Chorus", "Bridge", "Outro")
 LENGTHS = (1, 2, 4, 8, 16, 32)

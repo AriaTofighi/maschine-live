@@ -14,14 +14,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "mac/NativeSynthKit/Resources/live-params.json"
+SOURCE = ROOT / "Tests/NativeSynthKitTests/live-params.json"
 TARGET = ROOT / "mac/NativeSynthKit/Resources/layouts.json"
 
-TITLES = {
-    "InstrumentVector": "Wavetable", "Drift": "Drift", "InstrumentMeld": "Meld", "Operator": "Operator",
-    "UltraAnalog": "Analog", "Collision": "Collision", "StringStudio": "Tension", "LoungeLizard": "Electric",
-    "OriginalSimpler": "Simpler", "DrumCell": "Drum Sampler",
-}
+TITLES = dict(json.loads((ROOT / "live/MK3Live/instruments.json").read_text())["synths"])
 
 # Names VARIATION never moves on any synth: levels, tuning, switches, voice settings.
 COMMON_KEEP = [r"^Volume$", r"Transp", r"\bOn\b", r"On/Off", r"^Transpose$", r"Oct\b", r"Octave", r"Semi", r"Voice",
@@ -256,7 +252,8 @@ def main_section(banks):
 def build():
     live = json.loads(SOURCE.read_text())
     devices = {}
-    for cls, info in live["devices"].items():
+    for cls in TITLES:
+        info = live["devices"][cls]
         banks = info["banks"]
         hand = {"InstrumentVector": WAVETABLE, "Drift": DRIFT, "InstrumentMeld": MELD}.get(cls)
         if hand is not None:
@@ -272,7 +269,7 @@ def build():
                       "keep": COMMON_KEEP + [r"Type$", r"Wave$", r"Mode$", r"Algorithm"],
                       "ignore": [n for n in info["names"] if n.endswith("(Legacy)")]}
         devices[cls] = layout
-    return {"liveVersion": live["liveVersion"], "devices": devices}
+    return {"liveVersion": live["liveVersion"], "order": list(TITLES), "devices": devices}
 
 
 def check(layouts):
@@ -295,6 +292,8 @@ def main():
     layouts = build()
     problems = check(layouts)
     if "--check" in sys.argv:
+        if not TARGET.is_file() or json.loads(TARGET.read_text()) != layouts:
+            problems.append("Generated layouts are stale. Run scripts/build-native-layouts.py.")
         print("\n".join(problems) or "All names are Live's.")
         sys.exit(1 if problems else 0)
     TARGET.write_text(json.dumps(layouts, indent=1, ensure_ascii=False) + "\n")

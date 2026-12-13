@@ -39,6 +39,12 @@ class StateListeners:
         self.notes_dirty = True
         self.drums_changed()
 
+    def disconnect(self):
+        self.clear()
+        self.selection_ns = self.count_in_ns = None
+        self.notes_watched = False
+        self.structure()
+
     def clear(self):
         self._remove(self.subscriptions)
         self._remove(self.routing)

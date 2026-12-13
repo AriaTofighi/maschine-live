@@ -57,6 +57,17 @@ final class NoteRepeater {
 
     func setOutput(_ sink: (([UInt8]) -> Void)?) { lock.withLock { output = sink } }
 
+    func resetSession() {
+        stopAll()
+        lock.withLock {
+            clock = nil
+            tempo = 120
+            arpMode = false
+            arpStep = 0
+            lastArpPitch = nil
+        }
+    }
+
     func setTempo(_ bpm: Double) {
         let clamped = max(20.0, min(999.0, bpm))
         lock.withLock { tempo = clamped }

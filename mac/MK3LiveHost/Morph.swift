@@ -64,6 +64,11 @@ final class Morph: NSObject {
         let link = view.displayLink(target: self, selector: #selector(step(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link
+        // An occluded window can stop receiving display ticks mid-transition.
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.1) { [weak self, weak link] in
+            guard let self, let link, self.link === link else { return }
+            self.stop(at: to)
+        }
     }
 
     /// Applies a state at once, cancelling any animation in flight.

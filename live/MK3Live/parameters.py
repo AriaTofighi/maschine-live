@@ -1,11 +1,12 @@
 """Shared parameter display and touch lifecycle for page and sound knobs."""
 import time
 
+from .interop import name_of, LIVE_ERRORS
 from .banks import param_bipolar, param_norm
 
 
 def name(obj):
-    return str(getattr(obj, "name", "") or "")[:48]
+    return name_of(obj, 48)
 
 
 def nudge(param, steps, fine=False):
@@ -40,7 +41,7 @@ class ParameterGestures:
         if touch and touch[1] is not None:
             try:
                 touch[1].end_gesture()
-            except (AttributeError, RuntimeError, TypeError, ValueError):
+            except LIVE_ERRORS:
                 pass   # Live can delete the device while the encoder is touched.
 
     def expire(self):
@@ -51,13 +52,17 @@ class ParameterGestures:
             if now >= deadline:
                 self.end(index)
 
-    def adjust(self, cmd, index, param, step):
+    def adjust(self, cmd, index, param, step, *, immediate=False):
         action = cmd["action"].partition(".")[2]
         token = cmd.get("gesture")
         touch = self.gestures.get(index)
+        if immediate:
+            action = {"begin": "touch", "end": "release"}.get(action, action)
         if action == "touch" and token:
             self.end(index)
-            self.gestures[index] = (token, None, time.monotonic() + 0.75)
+            if immediate and param is not None:
+                param.begin_gesture()
+            self.gestures[index] = (token, param if immediate else None, time.monotonic() + 0.75)
             if param is not None:
                 self.last_param = (param, time.monotonic())
             return True
@@ -70,9 +75,12 @@ class ParameterGestures:
             self.gestures[index] = (token, touch[1], time.monotonic() + 0.75)
             return True
         if action == "nudge" and param is not None and getattr(param, "is_enabled", True):
+            if type(step) is not int or abs(step) > 1024:
+                return False
             if touch and token and touch[1] is None:
                 param.begin_gesture()
-                self.gestures[index] = (token, param, time.monotonic() + 0.75)
+            if touch and token:
+                self.gestures[index] = (token, touch[1] if touch[1] is not None else param, time.monotonic() + 0.75)
             self.last_param = (param, time.monotonic())
             return nudge(param, step, cmd.get("fine") is True)
         return False

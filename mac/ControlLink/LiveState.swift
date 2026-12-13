@@ -470,56 +470,65 @@ public struct LiveState: Decodable {
 
     // Missing fields retain their previous value. Explicit null clears a nullable field.
     public enum Field: String, CodingKey, CaseIterable {
-        case padMode
-        case drums, page, padNotes, padChords, padLabels, take, sound, clipView
-        case pigments, pigmentsRead, pigmentsRebuild
-        case synth, synthValues, synthOptions, synthMatrix, synthRead, synthLoad
+        case selected, playing, tempo, generation, volume, timing
+        case scriptVersion, drums, page, padMode, tracks, selectedColor
+        case metronome, autoArm, sessionRecord, looping, deviceLocked, follow
+        case arranger, backToArranger, punchIn, punchOut, canCaptureMidi, reEnableAuto
+        case canMakePlayable, looper, clipView, sound, take, padNotes
+        case padChords, padLabels, clock, loadNotice, pigments, pigmentsRead
+        case pigmentsRebuild, synth, synthValues, synthOptions, synthMatrix, synthRead
+        case synthLoad
     }
+    private typealias CodingKeys = Field
 
     mutating func apply(_ patch: Self, changed: Set<Field>) {
-        if let value = patch.selected { selected = value }
-        if let value = patch.playing { playing = value }
-        if let value = patch.tempo { tempo = value }
-        if let value = patch.generation { generation = value }
-        if let value = patch.volume { volume = value }
-        if let value = patch.timing { timing = value }
-        if let value = patch.scriptVersion { scriptVersion = value }
-        if changed.contains(.drums) { drums = patch.drums }
-        if changed.contains(.page) { page = patch.page }
-        if let value = patch.padMode { padMode = value }
-        if let value = patch.tracks { tracks = value }
-        if let value = patch.selectedColor { selectedColor = value }
-        if let value = patch.metronome { metronome = value }
-        if let value = patch.autoArm { autoArm = value }
-        if let value = patch.sessionRecord { sessionRecord = value }
-        if let value = patch.looping { looping = value }
-        if let value = patch.deviceLocked { deviceLocked = value }
-        if let value = patch.follow { follow = value }
-        if let value = patch.arranger { arranger = value }
-        if let value = patch.backToArranger { backToArranger = value }
-        if let value = patch.punchIn { punchIn = value }
-        if let value = patch.punchOut { punchOut = value }
-        if let value = patch.canCaptureMidi { canCaptureMidi = value }
-        if let value = patch.reEnableAuto { reEnableAuto = value }
-        if let value = patch.canMakePlayable { canMakePlayable = value }
-        if let value = patch.looper { looper = value }
-        if changed.contains(.take) { take = patch.take }
-        if changed.contains(.clipView) { clipView = patch.clipView }
-        if changed.contains(.sound) { sound = patch.sound }
-        if let value = patch.clock { clock = value }
-        if let value = patch.loadNotice { loadNotice = value }
-        if changed.contains(.pigments) { pigments = patch.pigments }
-        if changed.contains(.pigmentsRead) { pigmentsRead = patch.pigmentsRead }
-        if changed.contains(.pigmentsRebuild) { pigmentsRebuild = patch.pigmentsRebuild }
-        if changed.contains(.synth) { synth = patch.synth }
-        if changed.contains(.synthValues) { synthValues = patch.synthValues }
-        if changed.contains(.synthOptions) { synthOptions = patch.synthOptions }
-        if changed.contains(.synthMatrix) { synthMatrix = patch.synthMatrix }
-        if changed.contains(.synthRead) { synthRead = patch.synthRead }
-        if changed.contains(.synthLoad) { synthLoad = patch.synthLoad }
-        if changed.contains(.padNotes) { padNotes = patch.padNotes }
-        if changed.contains(.padChords) { padChords = patch.padChords }
-        if changed.contains(.padLabels) { padLabels = patch.padLabels }
+        for field in changed {
+            switch field {
+            case .selected: selected = patch.selected
+            case .playing: playing = patch.playing
+            case .tempo: tempo = patch.tempo
+            case .generation: generation = patch.generation
+            case .volume: volume = patch.volume
+            case .timing: timing = patch.timing
+            case .scriptVersion: scriptVersion = patch.scriptVersion
+            case .drums: drums = patch.drums
+            case .page: page = patch.page
+            case .padMode: padMode = patch.padMode
+            case .tracks: tracks = patch.tracks
+            case .selectedColor: selectedColor = patch.selectedColor
+            case .metronome: metronome = patch.metronome
+            case .autoArm: autoArm = patch.autoArm
+            case .sessionRecord: sessionRecord = patch.sessionRecord
+            case .looping: looping = patch.looping
+            case .deviceLocked: deviceLocked = patch.deviceLocked
+            case .follow: follow = patch.follow
+            case .arranger: arranger = patch.arranger
+            case .backToArranger: backToArranger = patch.backToArranger
+            case .punchIn: punchIn = patch.punchIn
+            case .punchOut: punchOut = patch.punchOut
+            case .canCaptureMidi: canCaptureMidi = patch.canCaptureMidi
+            case .reEnableAuto: reEnableAuto = patch.reEnableAuto
+            case .canMakePlayable: canMakePlayable = patch.canMakePlayable
+            case .looper: looper = patch.looper
+            case .clipView: clipView = patch.clipView
+            case .sound: sound = patch.sound
+            case .take: take = patch.take
+            case .padNotes: padNotes = patch.padNotes
+            case .padChords: padChords = patch.padChords
+            case .padLabels: padLabels = patch.padLabels
+            case .clock: clock = patch.clock
+            case .loadNotice: loadNotice = patch.loadNotice
+            case .pigments: pigments = patch.pigments
+            case .pigmentsRead: pigmentsRead = patch.pigmentsRead
+            case .pigmentsRebuild: pigmentsRebuild = patch.pigmentsRebuild
+            case .synth: synth = patch.synth
+            case .synthValues: synthValues = patch.synthValues
+            case .synthOptions: synthOptions = patch.synthOptions
+            case .synthMatrix: synthMatrix = patch.synthMatrix
+            case .synthRead: synthRead = patch.synthRead
+            case .synthLoad: synthLoad = patch.synthLoad
+            }
+        }
     }
 }
 

@@ -1,10 +1,36 @@
 """Shared edit target and MIDI clipboard for the printed SHIFT shortcuts."""
 from . import arrangement
 from .looping import clip_name
-from .step import NOTE_NAMES, make_note, undo_step
+from .notes import NOTE_NAMES, make_note
+from .interop import LIVE_ERRORS, same, undo_step
 
 
-def resolve_edit_clip(song, arranger, route_track, mode=None):
+def studio_target(song, arranger):
+    if arranger:
+        return arrangement.timeline_target(song)
+    slot = song.view.highlighted_clip_slot
+    return (
+        slot.clip
+        if slot and slot.has_clip and slot in getattr(song.view.selected_track, "clip_slots", ())
+        else None
+    )
+
+
+def scene_slot(song, track):
+    try:
+        selected = getattr(song.view, "selected_scene", None)
+        if selected is None:
+            return None
+        slots = getattr(track, "clip_slots", ())
+        for index, scene in enumerate(getattr(song, "scenes", ())):
+            if same(scene, selected):
+                return slots[index] if index < len(slots) else None
+    except LIVE_ERRORS:
+        pass
+    return None
+
+
+def resolve_edit_clip(song, arranger, route_track, mode=None, *, allow_detail=True):
     if arranger:
         if mode == "Arrange":
             return None, arrangement.timeline_target(song)
@@ -12,17 +38,13 @@ def resolve_edit_clip(song, arranger, route_track, mode=None):
     slot = getattr(song.view, "highlighted_clip_slot", None)
     if getattr(slot, "has_clip", False):
         return slot, slot.clip
-    scenes = list(getattr(song, "scenes", ()))
-    selected = getattr(song.view, "selected_scene", None)
-    slots = getattr(route_track, "clip_slots", ())
-    if selected in scenes:
-        index = scenes.index(selected)
-        if index < len(slots):
-            target = slots[index]
-            if getattr(target, "has_clip", False):
-                return target, target.clip
-            if slot is None:
-                slot = target
+    target = scene_slot(song, route_track)
+    if getattr(target, "has_clip", False):
+        return target, target.clip
+    if not allow_detail:
+        return None, None
+    if slot is None:
+        slot = target
     detail = getattr(song.view, "detail_clip", None)
     if detail is not None:
         parent = getattr(detail, "canonical_parent", None)

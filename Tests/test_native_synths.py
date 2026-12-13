@@ -9,7 +9,7 @@ from virtual_live import FakeApplication, FakeBrowser, FakeChain, FakeDevice, Fa
 from MK3Live.browser import Places
 from MK3Live.connection import Session
 from MK3Live.controller import Transport
-from MK3Live.native_synths import SUPPORTED, WAVETABLE_SOURCES, locate, wrapped
+from MK3Live.native_synths import SUPPORTED, SynthControl, WAVETABLE_SOURCES, locate, wrapped
 
 _POINTERS = iter(range(1000, 100000))
 
@@ -137,6 +137,16 @@ def load_native(browser):
 
 
 class IdentityTests(unittest.TestCase):
+    def test_cache_evicts_oldest_without_losing_a_recently_revisited_device(self):
+        control = SynthControl()
+        devices = [FakeSynth() for _ in range(65)]
+        ids = [control.instance_id(device) for device in devices[:64]]
+        self.assertEqual(control.instance_id(devices[0]), ids[0])
+        control.instance_id(devices[64])
+        self.assertEqual(len(control.ids), 64)
+        self.assertIs(control.by_id(ids[0]), devices[0])
+        self.assertIsNone(control.by_id(ids[1]))
+
     def test_state_field_for_a_wavetable(self):
         rig = Rig()
         state = rig.tick()

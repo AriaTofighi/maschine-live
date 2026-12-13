@@ -37,9 +37,9 @@ final class DesktopBenchTests: XCTestCase {
         host.updateDesktopControls()
         XCTAssertTrue(host.liveButtons.allSatisfy { !$0.isEnabled })
         for _ in 0..<10 {
-            XCTAssertTrue(host.hitButton.isEnabled)
-            host.hitButton.performClick(nil)
-            XCTAssertFalse(host.hitButton.isEnabled)
+            XCTAssertTrue(host.canHitPad)
+            host.hitPad()
+            XCTAssertFalse(host.canHitPad)
             RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         }
         wait(for: [received], timeout: 2)
@@ -52,7 +52,7 @@ final class DesktopBenchTests: XCTestCase {
         XCTAssertTrue(host.liveButtons.allSatisfy(\.isEnabled))
         host.inputStarted = true
         host.updateDesktopControls()
-        XCTAssertFalse(host.hitButton.isEnabled)
+        XCTAssertFalse(host.canHitPad)
         XCTAssertTrue(host.liveButtons.allSatisfy { !$0.isEnabled })
     }
 }

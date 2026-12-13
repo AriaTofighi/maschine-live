@@ -37,22 +37,22 @@ final class BridgeTests: XCTestCase {
                 playReply.fulfill()
             } else { XCTAssertNil(LiveCheck.acknowledged(trace)) }
         }
-        bridge.onDecodedSnapshot = { _, _, page in
-            XCTAssertEqual(page?.mode, "Drum")
+        bridge.onUpdate = { _, state, _ in
+            XCTAssertEqual(state.page?.mode, "Drum")
             decodedCount += 1
         }
-        bridge.onSnapshot = { msg in
-            guard let playing = msg["playing"] as? Bool, let name = msg["selected"] as? String else { return }
+        bridge.onState = { session, msg in
+            guard let playing = msg.playing, let name = msg.selected else { return }
             states.append(playing)
             if name == "Stopped from MK3" { stopped.fulfill() }
             else {
-                host.session = msg["session"] as? String
-                host.generation = msg["generation"] as? Int ?? 0
+                host.session = session
+                host.generation = msg.generation ?? 0
                 host.updateDesktopControls()
                 let index = volumes.count
                 guard index < actions.count else { return XCTFail("Unexpected snapshot") }
                 guard let button = host.liveButtons.first(where: { $0.title == actions[index] }) else { return XCTFail("Missing desktop control") }
-                volumes.append(msg["volume"] as? String ?? "")
+                volumes.append(msg.volume ?? "")
                 XCTAssertTrue(button.isEnabled)
                 if actions[index] == "Play" {
                     LiveBridge.$hardwareOrigin.withValue(["control": "button.play", "page": "Drum"]) { button.performClick(nil) }
@@ -63,7 +63,7 @@ final class BridgeTests: XCTestCase {
         defer { bridge.stop() }
         wait(for: [ready], timeout: 3)
         let proc = Process()
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let root = repositoryRoot
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         proc.arguments = ["-B", root.appendingPathComponent("Tests/virtual_live.py").path, key.path, String(port), "--slow-command"]
         try proc.run()

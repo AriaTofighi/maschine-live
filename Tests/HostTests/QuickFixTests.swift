@@ -68,6 +68,57 @@ final class QuickFixTests: XCTestCase {
         XCTAssertEqual(state.canMakePlayable, true)
     }
 
+    func testNewSessionClearsTrackStateAndGesture() {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "old"
+        host.activePadMode = "Keys"
+        host.volume = "0 dB"
+        host.volumeValue.stringValue = host.volume
+        host.generation = 42
+        host.gesture = "volume"
+        host.noteRepeater.setArpMode(true)
+        host.noteRepeater.setClock(hostNs: 42, beat: 7, tempo: 230, running: true)
+        host.beginSession("new")
+        XCTAssertFalse(host.noteRepeater.isArp)
+        XCTAssertEqual(host.session, "new")
+        XCTAssertEqual(host.activePadMode, "Drum")
+        XCTAssertEqual(host.volume, "")
+        XCTAssertEqual(host.volumeValue.stringValue, "")
+        XCTAssertEqual(host.generation, 0)
+        XCTAssertNil(host.gesture)
+    }
+
+    func testFractionalKnobTurnsPreserveSignedRemainder() {
+        var steps = StepAccumulator()
+        XCTAssertEqual(steps.turn(1, span: 254), 0)
+        XCTAssertEqual(steps.turn(2, span: 254), 1)
+        XCTAssertEqual(steps.turn(-2, span: 254), 0)
+        XCTAssertEqual(steps.turn(-1, span: 254), -1)
+        XCTAssertEqual(steps.turn(1, span: 0), 0)
+    }
+
+    func testPadModeDeltaDistinguishesOmissionFromNull() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "pads"
+        var state = try XCTUnwrap(decode(WireMessage.self, [
+            "v": 1, "kind": "snapshot", "revision": 1, "padMode": "Keys",
+            "selected": "Synth", "tempo": 120, "playing": false
+        ]).fields)
+        host.receiveSnapshot("pads", state: state)
+        for changes: [String: Any] in [["tempo": 121], ["padMode": NSNull()]] {
+            let delta = try decode(WireMessage.self, [
+                "v": 1, "kind": "delta", "base": 1, "revision": 2, "changes": changes
+            ])
+            state.apply(try XCTUnwrap(delta.fields), changed: delta.changed)
+            host.receiveSnapshot("pads", state: state, changed: delta.changed)
+            let cleared = changes["padMode"] != nil
+            XCTAssertEqual(state.padMode, cleared ? nil : "Keys")
+            XCTAssertEqual(host.activePadMode, cleared ? "Drum" : "Keys")
+        }
+    }
+
     func testClipViewDeltaRetainsOmittedClipAndClearsExplicitNull() throws {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()
@@ -387,6 +438,31 @@ final class QuickFixTests: XCTestCase {
                                         retry: false, fields: ["attempt": 2]))
         XCTAssertEqual(host.toast, "Loaded Pad → Track B")
         XCTAssertEqual(host.pigments.status, "Loaded Pad → Track B")
+    }
+
+    func testLauncherAndArrangementMenuCannotCompeteForInput() {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "launcher"
+        host.arranger = true
+        let controls = host.controls
+        var actions = [String]()
+        controls.onCommand = { action, _ in actions.append(action) }
+        controls.button(.pattern, down: true)
+        host.shiftHeld = true
+        controls.button(.plugin, down: true)
+        XCTAssertTrue(host.nativeEditor.launcherOpen)
+        XCTAssertFalse(controls.patternHeld)
+        controls.button(.pattern, down: false)
+        controls.button(.pattern, down: true)
+        controls.button(.d1, down: true)
+        XCTAssertNil(host.statusContext().buttonMenu)
+        controls.axis(1)
+        controls.button(.navPush, down: true)
+        XCTAssertTrue(host.nativeEditor.view(rows: []).menuTitle?.contains("Drift") == true)
+        XCTAssertTrue(actions.isEmpty)
+        controls.button(.d8, down: true)
+        XCTAssertFalse(host.nativeEditor.launcherOpen)
     }
 
     func testArrangementChordsAndSplitPatternHUD() throws {

@@ -1,5 +1,22 @@
 import Foundation
 
+public enum PageMode: String, CaseIterable {
+    case drum = "Drum"
+    case arrange = "Arrange"
+    case mixer = "Mixer"
+    case device = "Device"
+    case channel = "Channel"
+    case session = "Session"
+    case keys = "Keys"
+    case chords = "Chords"
+    case step = "Step"
+    case browser = "Browser"
+
+    public var isSoundPage: Bool { self == .drum || self == .keys || self == .chords }
+    public var isGrid: Bool { self == .session || self == .step }
+    public var controlsPads: Bool { isSoundPage || isGrid }
+}
+
 public struct ShortcutProfile: Codable {
     public struct Binding: Codable, Equatable {
         public let control: String
@@ -14,7 +31,7 @@ public struct ShortcutProfile: Codable {
     // These inputs are interpreted by the performance and page engines, including release handling.
     private static let protected = (1...16).map { "shift.pad" + String($0) } + ["none.tap", "swing.encoder", "none.noteRepeat"]
     private static let controls = Set((1...8).map { "g" + String($0) } + ["notes", "restart", "fileSave"])
-    public static let modes = ["Drum", "Arrange", "Mixer", "Device", "Channel", "Session", "Keys", "Chords", "Step", "Browser"]
+    public static let modes = PageMode.allCases.map(\.rawValue)
     /// Group A–H select tracks 1–8 by default; add bindings to override them.
     public static let factory = ShortcutProfile(version: 1, bindings: [])
 

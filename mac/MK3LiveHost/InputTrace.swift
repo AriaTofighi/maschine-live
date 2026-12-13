@@ -1,8 +1,9 @@
+import MK3Paths
 import Foundation
 import os
 
 final class InputTrace {
-    static let captureDirectory = URL.applicationSupportDirectory.appendingPathComponent("MK3Live/Captures")
+    static let captureDirectory = MK3Paths.support.appendingPathComponent("Captures")
     enum Kind: String {
         case pad, knob, button, encoder, strip, midiSent, frameQueued, frameWritten, padMidiSent, velocityMode
     }

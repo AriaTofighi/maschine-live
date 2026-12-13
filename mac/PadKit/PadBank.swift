@@ -30,8 +30,7 @@ public enum PadEvent: Equatable {
 public struct PadBank {
     public private(set) var press: Int
     public private(set) var release: Int
-    private var perPadPress: [Int]?
-    private var perPadRelease: [Int]?
+    private var calibration: PadCalibration?
     public private(set) var notes = (0..<16).map(PadBank.note)
     public private(set) var chords: [[UInt8]]?
     private var sounding = [Int: [UInt8]]()
@@ -48,18 +47,15 @@ public struct PadBank {
     public mutating func apply(_ response: PadResponse) {
         press = response.sensitivity.press
         release = response.sensitivity.release
-        perPadPress = response.calibration?.press
-        perPadRelease = response.calibration?.release
+        calibration = response.calibration
     }
 
     public func pressThreshold(for pad: Int) -> Int {
-        if let perPadPress, perPadPress.indices.contains(pad) { return perPadPress[pad] }
-        return press
+        calibration?.threshold(\.press, pad: pad) ?? press
     }
 
     public func releaseThreshold(for pad: Int) -> Int {
-        if let perPadRelease, perPadRelease.indices.contains(pad) { return perPadRelease[pad] }
-        return release
+        calibration?.threshold(\.release, pad: pad) ?? release
     }
 
     public static func areAdjacent(_ a: Int, _ b: Int) -> Bool {

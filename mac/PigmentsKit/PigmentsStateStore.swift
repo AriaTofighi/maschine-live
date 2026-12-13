@@ -1,10 +1,10 @@
+import MK3Paths
 import Foundation
 
 /// Saved Pigments state archives by id (`<directory>/<id>.state`). Ids of factory presets resolve through an NKS index.
 public final class PigmentsStateStore {
     public static var defaultDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MK3Live/Pigments", isDirectory: true)
+        MK3Paths.support.appendingPathComponent("Pigments", isDirectory: true)
     }
 
     public let directory: URL

@@ -28,8 +28,6 @@ public final class LiveBridge {
     @TaskLocal public static var hardwareReceivedNS: UInt64?
     @TaskLocal public static var hardwareOrigin: [String: String]?
     public var onSession: ((String?) -> Void)?
-    public var onSnapshot: ((Message) -> Void)?
-    public var onDecodedSnapshot: ((Message, DrumLayout?, ControlPage?) -> Void)?
     public var onMeter: ((String, Int, [Int]) -> Void)?
     public var onState: ((String, LiveState) -> Void)?
     public var onUpdate: ((String, LiveState, Set<LiveState.Field>) -> Void)?
@@ -55,7 +53,6 @@ public final class LiveBridge {
     private var nextID = 0
     private var outgoing = [Message]()
     private var inflight = [Int: Message]()
-    private var state: Message?
     private var levels: (generation: Int, meters: [Int])?
     private var awaitingSnapshot = false
     private let key: SymmetricKey
@@ -127,7 +124,6 @@ public final class LiveBridge {
         nextID = 0
         outgoing.removeAll()
         inflight.removeAll()
-        state = nil
         decoded = nil
         revision = nil
         levels = nil
@@ -147,7 +143,7 @@ public final class LiveBridge {
                     self.closePeer(); return
                 }
                 self.buffer.removeSubrange(...end)
-                guard self.handle(msg, line: line) else { self.closePeer(); return }
+                guard self.handle(msg) else { self.closePeer(); return }
             }
             if done || error != nil || self.buffer.count > 65536 { self.closePeer() }
             else { self.receive(connection) }
@@ -158,7 +154,7 @@ public final class LiveBridge {
         HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: key).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func handle(_ msg: WireMessage, line: Data) -> Bool {
+    private func handle(_ msg: WireMessage) -> Bool {
         guard msg.v == 1 else { return false }
         let kind = msg.kind
         if session == nil {
@@ -186,7 +182,7 @@ public final class LiveBridge {
                 decoded = msg.fields
                 revision = msg.revision
                 awaitingSnapshot = false
-                publish(msg, line: line)
+                publish(msg)
             case "delta":
                 guard !awaitingSnapshot else { break }
                 guard let base = msg.base, base == self.revision, base < Int.max,
@@ -198,14 +194,13 @@ public final class LiveBridge {
                 }
                 decoded?.apply(changes, changed: msg.changed)
                 self.revision = revision
-                publish(msg, line: line)
+                publish(msg)
             case "meter":
                 if let generation = msg.generation, let values = msg.levels, values.count <= 8 {
                     levels = (generation, values)
                     if let sid = session, decoded?.page?.applyMeters(values, generation: generation) == true {
                         DispatchQueue.main.async { self.onMeter?(sid, generation, values) }
                     }
-                    if onSnapshot != nil { publishRaw() }
                 }
             case "result":
                 if let id = msg.id, let command = inflight.removeValue(forKey: id) {
@@ -241,9 +236,9 @@ public final class LiveBridge {
         return true
     }
 
-    private func publish(_ msg: WireMessage, line: Data) {
+    private func publish(_ msg: WireMessage) {
         if msg.changed.contains(.page), let levels { decoded?.page?.applyMeters(levels.meters, generation: levels.generation) }
-        if let session, let decoded, onUpdate != nil || onState != nil {
+        if let session, let decoded, onUpdate != nil || onState != nil || onPublication != nil {
             let changed = msg.changed
             DispatchQueue.main.async { [onState, onUpdate, onPublication, ns = msg.ns, start = msg.start] in
                 if let ns { onPublication?(start, ns, decoded) }
@@ -251,31 +246,6 @@ public final class LiveBridge {
                 onState?(session, decoded)
             }
         }
-        // Legacy dictionary observers can still inspect arbitrary fields from older scripts.
-        guard onSnapshot != nil || onDecodedSnapshot != nil,
-              let raw = (try? JSONSerialization.jsonObject(with: line)) as? Message else { return }
-        if msg.kind == "snapshot" { state = raw }
-        else if let changes = raw["changes"] as? Message {
-            state?.merge(changes) { _, new in new }
-            state?["revision"] = msg.revision
-        }
-        if let receiver = onDecodedSnapshot, let state, let decoded {
-            DispatchQueue.main.async { receiver(state, decoded.drums, decoded.page) }
-        }
-        if onSnapshot != nil { publishRaw() }
-    }
-
-    private func publishRaw() {
-        guard var current = state else { return }
-        if let levels, var page = current["page"] as? Message, page["mode"] as? String == "Mixer",
-           page["generation"] as? Int == levels.generation, var rows = page["rows"] as? [Message],
-           rows.count == levels.meters.count {
-            for index in rows.indices { rows[index]["meter"] = levels.meters[index] }
-            page["rows"] = rows
-            current["page"] = page
-        }
-        let snapshot = current
-        DispatchQueue.main.async { self.onSnapshot?(snapshot) }
     }
 
     private func write(_ msg: Message) {

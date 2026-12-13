@@ -277,6 +277,24 @@ final class VerificationTests: XCTestCase {
         withExtendedLifetime(host) {}
     }
 
+    func testSupersededResizeDeadlineCannotUndoAJump() {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let expanded = Morph.State(frame: window.frame, reveal: 1, inspector: 0)
+        let collapsed = Morph.State(frame: window.frame, reveal: 0, inspector: 0)
+        var reveals = [CGFloat]()
+        var completions = [String]()
+        let morph = Morph(window: window, duration: 0.02) { reveals.append($0.reveal) }
+        morph.run(from: expanded, to: collapsed) { completions.append("old") }
+        let wasAnimating = morph.isRunning
+        morph.jump(to: expanded) { completions.append("new") }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(completions, wasAnimating ? ["new"] : ["old", "new"])
+        XCTAssertEqual(reveals.last, 1)
+        XCTAssertFalse(morph.isRunning)
+    }
+
     func testCollapseAndCheckModeResizeTheWindow() {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()

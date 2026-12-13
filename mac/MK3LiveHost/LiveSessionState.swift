@@ -20,6 +20,7 @@ struct LiveSessionState {
     var metronome = false
     var autoArm = false
     var sessionRecordOn = false
+    var arrangementRecordOn = false
     var looping = false
     var deviceLocked = false
     var follow = false

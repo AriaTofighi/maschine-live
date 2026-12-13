@@ -41,16 +41,17 @@ final class ButtonGuideTests: XCTestCase {
 
     func testArrangementLegendTalksAboutTheLoopBrace() {
         let pattern = ButtonGuide.legend(page: "Drum", arranger: true).first { $0.button == "PATTERN" }
-        XCTAssertEqual(pattern?.action, "Tap: new clip · ⇧ or hold: D1–D8 loop length, punch, layer · Knobs 1–4 move the loop (⇧ by beats) · encoder slides it · ◀ ▶ section · push: fit clip")
+        XCTAssertEqual(pattern?.action, "New clip · ⇧ Pin loop controls · D1–D8 loop length, punch, layer · Knobs 1–4 move the loop (⇧ by beats) · encoder slides it · ◀ ▶ section · push: fit clip")
         let session = ButtonGuide.legend(page: "Drum").first { $0.button == "PATTERN" }
-        XCTAssertEqual(session?.action, "Tap: new clip · ⇧ or hold: record length")
+        XCTAssertEqual(session?.action, "New clip · ⇧ Pin record length")
     }
 
     func testTooltipsFollowThePage() {
         XCTAssertEqual(ButtonGuide.tooltip(for: .button(.arrowLeft), page: "Keys")?.hasPrefix("Octave"), true)
         XCTAssertEqual(ButtonGuide.tooltip(for: .button(.arrowLeft), page: "Mixer")?.hasPrefix("Previous or next 8"), true)
-        XCTAssertEqual(ButtonGuide.tooltip(for: .button(.pattern), page: "Drum", arranger: true)?.hasPrefix("Tap: new clip · ⇧ or hold: D1–D8 loop"), true)
-        XCTAssertEqual(ButtonGuide.tooltip(for: .button(.pattern), page: "Session", arranger: true)?.hasPrefix("Tap: new clip"), true)
+        XCTAssertEqual(ButtonGuide.tooltip(for: .button(.pattern), page: "Drum", arranger: true)?.hasPrefix("New clip · ⇧ Pin loop controls · D1–D8 loop"), true)
+        XCTAssertEqual(ButtonGuide.tooltip(for: .button(.pattern), page: "Session", arranger: true)?.hasPrefix("New clip"), true)
+        XCTAssertEqual(ButtonGuide.tooltip(for: .button(.events), page: "Drum", arranger: true), "Edit clip · ⇧ Pin grid and strength")
         XCTAssertNil(ButtonGuide.tooltip(for: .button(.d1), page: "Drum"))
         XCTAssertNil(ButtonGuide.tooltip(for: .button(.navPush), page: "Drum"))
     }

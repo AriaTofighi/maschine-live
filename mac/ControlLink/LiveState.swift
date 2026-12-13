@@ -434,6 +434,7 @@ public struct LiveState: Decodable {
     public var metronome: Bool?
     public var autoArm: Bool?
     public var sessionRecord: Bool?
+    public var arrangementRecord: Bool?
     public var looping: Bool?
     public var deviceLocked: Bool?
     public var follow: Bool?
@@ -472,7 +473,7 @@ public struct LiveState: Decodable {
     public enum Field: String, CodingKey, CaseIterable {
         case selected, playing, tempo, generation, volume, timing
         case scriptVersion, drums, page, padMode, tracks, selectedColor
-        case metronome, autoArm, sessionRecord, looping, deviceLocked, follow
+        case metronome, autoArm, sessionRecord, arrangementRecord, looping, deviceLocked, follow
         case arranger, backToArranger, punchIn, punchOut, canCaptureMidi, reEnableAuto
         case canMakePlayable, looper, clipView, sound, take, padNotes
         case padChords, padLabels, clock, loadNotice, pigments, pigmentsRead
@@ -499,6 +500,7 @@ public struct LiveState: Decodable {
             case .metronome: metronome = patch.metronome
             case .autoArm: autoArm = patch.autoArm
             case .sessionRecord: sessionRecord = patch.sessionRecord
+            case .arrangementRecord: arrangementRecord = patch.arrangementRecord
             case .looping: looping = patch.looping
             case .deviceLocked: deviceLocked = patch.deviceLocked
             case .follow: follow = patch.follow

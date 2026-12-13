@@ -107,11 +107,28 @@ Any parameter the layout doesn't place is on the **More** pages, so every knob o
 
 ## Record
 
-REC works the same on every page except Session. It records on the track the pads play, in the scene selected in Live. On an empty slot, REC records a 2-bar loop, then keeps looping and overdubs so you can layer more. Press REC again to stop overdubbing. While recording, the right display shows the bar, for example "REC · bar 2 / 2". SHIFT + REC captures MIDI you just played. If no MIDI track receives the MK3, REC records on the selected track.
+MK3Live follows the view already open in Live. **ARRANGER** opens the timeline on both screens and in Live. **SCENE** opens Session on both. Press either button again for Sections or Patterns respectively. The active button stays half-lit on shared pages like Keyboard, Mixer and Step. The right status bar shows **ARR** or **SES**. The recording label shows the recording destination separately, so you can see **ARR REC** while launching Session clips.
 
-Press **SHIFT + PATTERN** to open the record-length menu (PATTERN again closes it; holding PATTERN works too). Press button 1–4 to pick a 1, 2, 4 or 8-bar loop, button 5 to record until you press REC, or button 8 to turn overdub after a take on or off. Tap PATTERN for a new empty clip of that length. DUPLICATE doubles the clip.
+**SHIFT + ARRANGER** or **Tab** in Live switches workspace. Shared pages stay open. The timeline and Sections switch to the launcher, while the launcher and Patterns switch to the timeline. **SHIFT + SCENE** stamps a scene without changing workspace.
 
-Tap **EVENTS** to edit a clip. **SHIFT + EVENTS** opens the grid menu (EVENTS again closes it; holding EVENTS works too): press button 1–4 to pick the grid, 5 for triplets, 6 for strength, and 8 to quantize notes while recording.
+In Session, REC works the same on every page except the launcher. It records on the track the pads play, in the scene selected in Live. On an empty slot, REC records a 2-bar loop, then keeps looping and overdubs so you can layer more. Press REC again to stop overdubbing. While recording, the right display shows the bar, for example "REC · bar 2 / 2". SHIFT + REC captures MIDI you just played except in the launcher and Patterns, where it toggles Arrangement Record. If no MIDI track receives the MK3, REC records on the selected track.
+
+### PATTERN and EVENTS on the MK3
+
+| Gesture | PATTERN | EVENTS |
+| --- | --- | --- |
+| Press | Create an empty MIDI clip | Open the selected clip in the [clip editor](#edit-a-clip) |
+| SHIFT + press | Pin record length in Session View or loop and playhead controls in Arrangement View | Pin grid and strength above the current page |
+
+Both buttons act immediately. Press SHIFT first to pin a menu, then release both buttons in either order. Repeating the same SHIFT combination leaves the menu open. **Press the same button without SHIFT to close it.**
+
+Use SHIFT with the other button to switch menus directly. A plain press of the other button does its usual action, so **pressing PATTERN from the EVENTS grid creates a clip**.
+
+**Live’s desktop view** determines which PATTERN controls you see and which clips EVENTS edits. For the Session **Patterns** bank, press SCENE twice from a performance page.
+
+In Session View, pin PATTERN and use D1–D4 to pick 1, 2, 4 or 8 bars, D5 to record until you press REC, or D8 to toggle overdub after a take. DUPLICATE doubles the clip.
+
+In either view, pin EVENTS and use D1–D4 to pick the grid, D5 for triplets, D6 for strength and D8 to quantize notes while recording.
 
 Hold **SHIFT** and use the printed pad numbers on any page.
 
@@ -134,8 +151,8 @@ While Live shows Arrangement View, the same buttons build loops on the timeline.
 | --- | --- |
 | REC | Turns Live's Arrangement Record on or off, like Live's own button. It never moves the playhead or starts playback: while playing it records from the playhead, and while stopped **PLAY** starts the take (with Live's count-in, if set). MIDI Arrangement Overdub follows Layer / Replace. Hold **ERASE + REC** while recording to scrap the take and retry immediately. |
 | SHIFT + ERASE | Deletes the selected track (pick it with GROUP A–H first). Live's Undo brings it back. Hold **ERASE + GROUP A–H** does the same for that group button's track. |
-| SHIFT + PATTERN (or hold) | Keeps the timeline visible on the left and opens the Loop & Playhead HUD on the right. D1–D4: 1, 2, 4 or 8 bars · D5: jump loop & playhead to bar 1 · D6: Punch in/out on/off · D7: Layer / Replace · D8: move loop to playhead · **Knobs 1–4:** slide Position, move Start edge, move End edge, scrub Playhead (hold SHIFT for beats) · **◀ ▶:** shift previous/next section · **4D encoder:** slide brace · **4D push:** fit loop to clip. |
-| Tap PATTERN | Creates an empty MIDI clip spanning the loop brace (or chosen bar length at the playhead). |
+| SHIFT + PATTERN | Keeps the timeline visible on the left and opens the Loop & Playhead HUD on the right. D1–D4: 1, 2, 4 or 8 bars · D5: jump loop & playhead to bar 1 · D6: Punch in/out on/off · D7: Layer / Replace · D8: move loop to playhead · **Knobs 1–4:** slide Position, move Start edge, move End edge, scrub Playhead (hold SHIFT for beats) · **◀ ▶:** shift previous/next section · **4D encoder:** slide brace · **4D push:** fit loop to clip. |
+| PATTERN | Creates an empty MIDI clip spanning the loop brace (or chosen bar length at the playhead). |
 | STOP | Stops playback. Press STOP again while stopped to rewind to the loop start (or bar 1). |
 | RESTART | Plays from the loop start. |
 | EVENTS | Opens the MIDI or audio clip editor. |
@@ -146,7 +163,7 @@ While Live shows Arrangement View, the same buttons build loops on the timeline.
 | AUTO | Re-enables overridden Arrangement automation when active, otherwise toggles automation arm. |
 | SHIFT + PLUG-IN | New synth: one of Live's synths, or a saved MK3 patch, onto the selected track. |
 
-Session View keeps the clip-slot behaviour above. Press ARRANGER to open the timeline on the MK3 and in Live. SHIFT + ARRANGER toggles Live’s desktop view while keeping the current MK3 page.
+Session View keeps the clip-slot behaviour above. Press ARRANGER to open the timeline on the MK3 and in Live. Use SHIFT + ARRANGER to switch back to Session.
 
 On **ARRANGER**, hold **SHIFT and tilt the 4D encoder up/down** to move the selected track one position in Live. Stop playback, bring Live to the front and select a single regular track in a Set without groups. Focus the track title if the timeline does not respond. This shortcut needs MK3Live access under macOS System Settings → Privacy & Security → Accessibility. Live performs the move and MK3Live checks the order. If a move is unconfirmed, check Live before trying again.
 
@@ -164,9 +181,9 @@ From the timeline, press **ARRANGER again** to latch Sections. Press it once mor
 - D5 and D7 choose a name. D6 or D8 applies it. While stopped, **ERASE + pad** moves to and removes just the locator. Audio and MIDI stay in place.
 - **SHIFT + DUPLICATE** copies whole clips inside the brace to the next empty section. A clip crossing either boundary or occupying the destination blocks the copy. This does not insert time or move later material.
 
-Press **SCENE** for the launcher. **SELECT + pad** selects without firing. **SHIFT + REC** starts or finishes Arrangement recording from the launcher or Patterns, including any armed tracks. Launch clips and scenes to record a performance. Regular REC + empty pad still records a Session clip in the launcher.
+Press **SCENE** for the launcher. **SELECT + pad** selects without firing. **SHIFT + REC** toggles Arrangement Record from the launcher or Patterns, including any armed tracks. Press PLAY if stopped. Launch clips and scenes to record a performance. Regular REC + empty pad still records a Session clip in the launcher.
 
-Press **SCENE again** for Patterns on the selected track. Tap to select a Session clip. D1 auditions, D2 stops the track, D3 duplicates the slot, D4 duplicates the scene and D5 captures playing clips into a new scene. Press SCENE to return to the launcher.
+Press **SCENE again** for Patterns on the selected track. Tap to select a Session clip. REC uses the usual Session recording target. D1 auditions, D2 stops the track, D3 duplicates the slot, D4 duplicates the scene and D5 captures playing clips into a new scene. Press SCENE to return to the launcher.
 
 - D6 cycles 1, 2, 4, 8, 16 and 32 bars. D7 places just the pattern and keeps the brace there for layering. D8 places its entire scene, including folded tracks, then advances the brace.
 - Placement starts at the brace when Loop is on, otherwise at the playhead's bar. Loops repeat in whole copies and must fit evenly. One-shots are placed once. Warp audio first. Placements are independent copies. Later Session edits do not update them.
@@ -176,7 +193,7 @@ Standard Device, Channel, Mixer and performance knob labels show **●** for aut
 
 ## Edit a clip
 
-Tap **EVENTS** on a selected clip. In Arrangement the editor follows the selected track and its selected clip, falling back to the playhead or loop start. For Session clip editing switch Live itself to Session View with SHIFT + ARRANGER, then select the slot with SELECT + pad. D8 switches the right display to the clip view. Turning an editor knob brings the controls back.
+Press **EVENTS** on a selected clip. In Arrangement the editor follows the selected track and its selected clip, falling back to the playhead or loop start. For Session clip editing switch Live itself to Session View with SHIFT + ARRANGER, then select the slot with SELECT + pad. D8 switches the right display to the clip view. Turning an editor knob brings the controls back.
 
 - **MIDI** · K1 chooses a note in time and pitch order. K2 extends the selection. D5 switches to that pitch across the loop, D6 selects all, D7 toggles looping. K3–8 set velocity, length, probability, timing, velocity ramp and transpose. SHIFT + K8 transposes by Live scale degrees. SHIFT + D7 opens start, end and loop markers on K1–4. D7 returns to notes. These markers change playback within a clip. D1 quantizes the entire clip using the grid and strength from the EVENTS menu. D2 humanizes velocity and timing, D3 divides selected notes in two, D4 toggles mute. The grid shows up to 256 notes. Ratchets create new notes and do not copy per-note expression.
 - **Audio** · K1–4 adjust the start/end markers and loop points within the clip. Hold SHIFT for smaller increments. K5–8 change gain, coarse pitch, cents and Warp mode. D1–3 toggle Loop, Warp and mute. D4 converts to Simpler and D5 to a Drum Rack. Warp changes can open a dialog in Live.
@@ -238,7 +255,7 @@ The app works without the hardware. Click or drag the pads, knobs and buttons in
 
 Press **SETTINGS** to bring the controller window forward or restore it from the Dock.
 
-On the Mac faceplate, hold **PATTERN** or **EVENTS** for at least 350 ms and release. The menu stays open while you turn knobs or use the screen buttons. Click the same button again to close it. A short click on **PATTERN** creates a clip, and a short click on **EVENTS** opens the clip editor. On hardware, keep the button held while using the menu.
+On the Mac faceplate, click **SHIFT**, then **PATTERN** or **EVENTS**, then **SHIFT** again to release it. The menu stays pinned. Click the menu’s button without SHIFT to close it.
 
 ## Measure pad response
 

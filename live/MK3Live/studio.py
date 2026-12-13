@@ -265,9 +265,10 @@ class Studio:
             title=k,
             subtitle=str(header)[:30],
             footer=("Writing pass" if self.automation_pass else "Arrangement pass" if pages.arranger
-                    else "Session envelope" if len(picture) > 3 else "Ramp preview")
+                    else "Session envelope" if len(picture) > 3 else "Session ramp preview")
             if k == "Automation"
-            else str(header)[:36],
+            else ("Arrangement · Record to timeline" if pages.arranger else "Session · Record to empty slot")
+            if k == "Sampling" else str(header)[:36],
             softLabels=buttons,
             softActive=active,
             softKeys=[i for i, x in enumerate(buttons) if x],

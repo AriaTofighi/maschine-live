@@ -20,7 +20,7 @@ enum PageGuide {
         Page(name: "Arrange", button: "ARRANGER",
              summary: "The timeline beside the active MIDI or audio clip. D1 fits the loop to the clip, D2–D4 jump to and set locators, D5 widens the timeline, D6 shows 4, 6 or 8 rows, D7 turns Loop on or off, and D8 jumps to the playhead or goes back to the Arrangement. Touch a knob to see what it edits."),
         Page(name: "Session", button: "SCENE",
-             summary: "Launch clips from a 4 × 4 block of the Session view. D1–D4 launch scenes, D5–D8 stop tracks, ERASE + pad deletes clips."),
+             summary: "Switch Live to Session and launch clips from a 4 × 4 block. Press SCENE again for Patterns. D1–D4 launch scenes, D5–D8 stop tracks, ERASE + pad deletes clips."),
         Page(name: "Keys", button: "KEYBOARD",
              summary: "Play melodies in one key shared with Chords. Sync Live (on by default) links it to the Set’s key; Chromatic turns Live’s Scale mode off. Knobs edit the instrument. Stays active on pads while you tweak PLUG-IN or MIXER up top."),
         Page(name: "Chords", button: "CHORDS",

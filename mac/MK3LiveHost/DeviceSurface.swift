@@ -568,10 +568,6 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
 
     /// Shows a physical press on the drawn control.
     func press(_ control: HardwareControl, down: Bool) {
-        if down, case .button(let b) = control, b == .pattern || b == .events {
-            // The hardware now owns the gesture, including its release.
-            releaseMenuLatch()
-        }
         buttons[control]?.pressed = down
     }
 
@@ -588,11 +584,6 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         guard let control = key.control else { return }
         switch control {
         case .pad(let i): host.samplePad(i, pressure: 3273)
-        case .button(let b) where b == .pattern || b == .events:
-            // A second click closes the pinned menu on mouse-up, without starting a new tap.
-            if latched.contains(b) { return }
-            releaseMenuLatch()
-            host.handleButton(b, down: true)
         case .button(let b) where Self.latching.contains(b):
             let on = !latched.contains(b)
             if on { latched.insert(b) } else { latched.remove(b) }
@@ -636,14 +627,6 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         dragRemainder[control] = nil
         switch control {
         case .pad(let i): host.samplePad(i, pressure: 0)
-        case .button(let b) where b == .pattern || b == .events:
-            if latched.remove(b) == nil && host.controls.canLatchMenu(b) {
-                latched.insert(b)
-                key.pressed = true
-            } else {
-                key.pressed = false
-                host.handleButton(b, down: false)
-            }
         case .button(let b) where Self.latching.contains(b): break
         case .button(let b): host.handleButton(b, down: false)
         case .knob(let i) where i < 8:
@@ -651,12 +634,6 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         case .encoder: host.handleButton(.navTouch, down: false)
         default: break
         }
-    }
-
-    private func releaseMenuLatch() {
-        guard let menu = latched.remove(.pattern) ?? latched.remove(.events) else { return }
-        buttons[.button(menu)]?.pressed = false
-        owner?.handleButton(menu, down: false)
     }
 
     /// Release all on-screen holds before changing sessions or entering verification.
@@ -667,6 +644,11 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
             host.handleButton(b, down: false)
         }
         latched.removeAll()
+        if host.controls.pinnedMenu != nil {
+            host.controls.closeModifierMenu()
+            host.updateLEDs()
+            host.updateLiveFaces()
+        }
     }
 
     // MARK: Faceplate

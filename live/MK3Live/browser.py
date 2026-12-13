@@ -262,10 +262,10 @@ class Places(PresetLoading):
             from .looping import bar_length
             bar = bar_length(song)
             pos = float(song.loop_start) if getattr(song, "loop", False) else max(0.0, (float(getattr(song, "current_song_time", 0.0) or 0.0) // bar) * bar)
-            load = "Loads onto %s at bar %d" % (str(track.name)[:24], int(pos // bar) + 1)
+            load = "Arrangement · %s at bar %d" % (str(track.name)[:24], int(pos // bar) + 1)
         elif destination == "audio":
             number = list(track.clip_slots).index(slot) + 1
-            load = "Loads into an empty audio slot on %s, scene %d" % (str(track.name)[:24], number)
+            load = "Session · empty audio slot · %s, scene %d" % (str(track.name)[:24], number)
         elif destination == "preset":
             load = "Loads onto " + str(track.name)[:24]
         elif container:

@@ -26,7 +26,7 @@ public struct NoteRepeatStatus: Equatable {
 }
 
 /// Persistent bottom-bar metadata rendered across both displays.
-/// Labels for D1–D8 while a modifier such as PATTERN or EVENTS is held. Drawn over the page's own labels.
+/// Labels for D1–D8 while the PATTERN or EVENTS menu is pinned. Drawn over the page's own labels.
 public struct ButtonMenu: Equatable {
     public var labels: [String]
     public var active: Set<Int>
@@ -54,6 +54,7 @@ public struct StatusContext: Equatable {
     public var padMode: String
     public var playing: Bool
     public var recording: Bool
+    public var arrangementRecord: Bool
     public var tempo: Double
     public var metronome: Bool
     public var autoArm: Bool
@@ -85,7 +86,7 @@ public struct StatusContext: Equatable {
     public var recordLabel: String?
 
     public init(trackName: String = "", trackColor: Int = 0, padMode: String = "Drum",
-                playing: Bool = false, recording: Bool = false, tempo: Double = 120,
+                playing: Bool = false, recording: Bool = false, arrangementRecord: Bool = false, tempo: Double = 120,
                 metronome: Bool = false, autoArm: Bool = false, deviceLocked: Bool = false,
                 masterMode: String = "", stripMode: String = "Pitch", noteRepeat: NoteRepeatStatus? = nil,
                 touchedKnobs: Set<Int> = [], toast: String? = nil, canMakePlayable: Bool = false,
@@ -98,6 +99,7 @@ public struct StatusContext: Equatable {
         self.padMode = padMode
         self.playing = playing
         self.recording = recording
+        self.arrangementRecord = arrangementRecord
         self.tempo = tempo
         self.metronome = metronome
         self.autoArm = autoArm
@@ -235,7 +237,7 @@ public struct ControlPage: Decodable, Equatable {
         return page
     }
 
-    /// Build an ephemeral Device-style knob overlay (e.g., for Arrangement loop brace editing while PATTERN is held).
+    /// Build an ephemeral Device-style knob overlay (e.g., for Arrangement loop brace editing while PATTERN is pinned).
     public static func knobOverlay(title: String, subtitle: String?, rows: [(label: String, value: String, norm: Double)],
                                    footer: String? = nil) -> ControlPage {
         let built = rows.map { item in

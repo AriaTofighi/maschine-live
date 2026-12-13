@@ -46,7 +46,7 @@ def resolve_edit_clip(song, arranger, route_track, mode=None, *, allow_detail=Tr
     if slot is None:
         slot = target
     detail = getattr(song.view, "detail_clip", None)
-    if detail is not None:
+    if detail is not None and getattr(detail, "is_arrangement_clip", None) is False:
         parent = getattr(detail, "canonical_parent", None)
         return (parent if getattr(parent, "has_clip", False) else None), detail
     return slot, None

@@ -130,6 +130,8 @@ def edit_clip(song, track):
     clip = getattr(song.view, "detail_clip", None)
     if clip is not None:
         try:
+            if not clip.is_arrangement_clip:
+                return clip_at(song, track) or clip_at(song, selected)
             _ = clip.name
             owner = getattr(clip, "canonical_parent", None)
             if owner is not None and not hasattr(owner, "arrangement_clips") and not hasattr(owner, "devices"):

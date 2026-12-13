@@ -116,13 +116,11 @@ final class PageControls: NSObject {
 
     // Modifiers & decoupled modes
     var selectHeld = false
-    private(set) var patternHeld = false
-    private(set) var eventsHeld = false
-    private var menuUsed = false
-    /// SHIFT + PATTERN or SHIFT + EVENTS keeps that menu open without holding; the button again closes it.
-    private(set) var menuPinned = false
-    private var menuPressedAt: UInt64 = 0
-    static let menuTapThresholdNS: UInt64 = 350_000_000
+    private(set) var pinnedMenu: MK3Button? {
+        didSet {
+            if oldValue != pinnedMenu { loopRemainder = Array(repeating: StepAccumulator(), count: 4) }
+        }
+    }
     /// What each button does on this page, shown while SHIFT is held.
     var legend: [LegendLine]?
     var recordHeld = false
@@ -194,17 +192,13 @@ final class PageControls: NSObject {
         clockOffset = nil
         updateAnchor(nil)
         pendingMode = nil
-        patternHeld = false
-        eventsHeld = false
-        menuPinned = false
+        pinnedMenu = nil
         duplicateHeld = false
         duplicateUsedAsChord = false
-        menuUsed = false
         legend = nil
         hideKnobOverlay()
         lastSoundGeneration = nil
         browserRemainder = Array(repeating: StepAccumulator(), count: 4)
-        loopRemainder = Array(repeating: StepAccumulator(), count: 4)
         cancelPendingPads()
         debounce.trigger.reset()
         modPads.removeAll()
@@ -228,6 +222,7 @@ final class PageControls: NSObject {
             remainder = Array(repeating: StepAccumulator(), count: 8)
         }
         let modeChanged = page?.mode != next.mode
+        if modeChanged || page?.workspace != next.workspace { recordHeld = false }
         if modeChanged { hideKnobOverlay() }
         page = next
         host.syncRepeatMode(page: next.pageMode)
@@ -286,6 +281,10 @@ final class PageControls: NSObject {
 
     func select(_ mode: PageMode, workspace: String = "") {
         guard host.session != nil else { reset(); return }
+        if pinnedMenu != nil {
+            closeModifierMenu()
+            if !routingButton { host.updateLEDs(); host.updateLiveFaces() }
+        }
         if pendingMode == nil, page?.pageMode == mode, (page?.workspace ?? "") == workspace,
            mode != .arrange, mode != .browser,
            !mode.isSoundPage || host.activePadMode == mode.rawValue {
@@ -330,12 +329,6 @@ final class PageControls: NSObject {
         .scene: .session, .keyboard: .keys, .chords: .chords, .step: .step, .browser: .browser
     ]
 
-    func canLatchMenu(_ button: MK3Button) -> Bool {
-        guard (button == .pattern && patternHeld) || (button == .events && eventsHeld) else { return false }
-        let now = clock()
-        return now >= menuPressedAt && now - menuPressedAt >= Self.menuTapThresholdNS
-    }
-
     private var routingButton = false
     private var editorChangedDuringButton = false
 
@@ -366,6 +359,7 @@ final class PageControls: NSObject {
 
     private struct Feedback: Equatable {
         let modifiers: [Bool]
+        let pinnedMenu: MK3Button?
         let master: MasterEncoderMode
         let strip: StripMode
         let repeatStatus: NoteRepeatStatus?
@@ -373,16 +367,20 @@ final class PageControls: NSObject {
 
     private var feedback: Feedback {
         Feedback(modifiers: [selectHeld, eraseHeld, swingHeld, recordHeld, muteHeld, soloHeld, duplicateHeld,
-                             patternHeld, eventsHeld, menuPinned, autoHeld, host.nativeEditor.launcherOpen,
+                             autoHeld, host.nativeEditor.launcherOpen,
                              host.activeEditor?.modAssignActive == true],
-                 master: masterMode, strip: stripMode, repeatStatus: host.noteRepeater.status)
+                 pinnedMenu: pinnedMenu, master: masterMode, strip: stripMode, repeatStatus: host.noteRepeater.status)
     }
 
     // Nil passes to the next handler. False explicitly hands the event back to the host.
     private func route(_ button: MK3Button, down: Bool) -> Bool {
         if host.nativeEditor.launcherOpen {
             // The launcher owns the display buttons and 4-D encoder, even with Note Repeat latched.
-            if button == .pattern || button == .events { return true }
+            if button == .pattern || button == .events {
+                // Only an explicit pin can take over from New synth. Never create a clip behind it.
+                guard down && host.shiftHeld else { return true }
+                host.nativeEditor.closeMenu()
+            }
             if let index = button.displayButtonIndex {
                 if down && index == 7 { host.nativeEditor.closeMenu() }
                 return true
@@ -406,62 +404,33 @@ final class PageControls: NSObject {
     }
 
     private func menuButton(_ button: MK3Button, down: Bool) -> Bool? {
-        // PATTERN and EVENTS: SHIFT + the button (or a hold) opens its menu on D1–D8 (and Knobs 1–4 / ◀ ▶ in
-        // Arrangement); with SHIFT it stays open until either button is pressed again.
-        // Quick tap creates a clip in Session View or opens the clip editor (EVENTS). In Arrangement View,
-        // releasing PATTERN never shifts the loop brace — use PATTERN + ◀ / ▶ for sections.
-        if down, menuPinned, button == .pattern || button == .events || Self.modeButtons[button] != nil {
-            closeModifierMenu()
-            if button == .pattern || button == .events { return true }
-        }
+        if down, Self.modeButtons[button] != nil { pinnedMenu = nil }
         if button == .pattern || button == .events {
-            let isPattern = button == .pattern
-            if down && host.shiftHeld {
-                patternHeld = isPattern
-                eventsHeld = !isPattern
-                menuPinned = true
-                menuUsed = true
-                loopRemainder = Array(repeating: StepAccumulator(), count: 4)
-                return true
-            }
-            if !down && menuPinned { return true }
-            if down {
-                patternHeld = isPattern
-                eventsHeld = !isPattern
-                menuUsed = false
-                menuPressedAt = clock()
-                loopRemainder = Array(repeating: StepAccumulator(), count: 4)
-            } else if isPattern ? patternHeld : eventsHeld {
-                let quickTap = !menuUsed && !canLatchMenu(button)
-                patternHeld = false
-                eventsHeld = false
-                loopRemainder = Array(repeating: StepAccumulator(), count: 4)
-                if quickTap {
-                    if isPattern { dispatch("clip.create") } else { select(.channel, workspace: "Events") }
-                }
+            // Decide once on press. Repeating a SHIFT chord keeps its menu pinned.
+            guard down else { return true }
+            if host.shiftHeld {
+                pinnedMenu = button
+            } else {
+                let dismiss = pinnedMenu == button
+                pinnedMenu = nil
+                if dismiss { return true }
+                if button == .pattern { dispatch("clip.create") } else { select(.channel, workspace: "Events") }
             }
             return true
         }
-        if patternHeld || eventsHeld, let i = button.displayButtonIndex {
-            if down {
-                menuUsed = true
-                chooseMenu(i)
-            }
+        if pinnedMenu != nil, let i = button.displayButtonIndex {
+            if down { chooseMenu(i) }
             return true
         }
-        if patternHeld && host.arranger, button == .arrowLeft || button == .arrowRight {
+        if pinnedMenu == .pattern && host.arranger, button == .arrowLeft || button == .arrowRight {
             if down {
-                menuUsed = true
                 host.bridge?.command("loop.shift", session: host.session,
                                      fields: ["delta": button == .arrowLeft ? -1 : 1])
             }
             return true
         }
-        if patternHeld && host.arranger && button == .navPush {
-            if down {
-                menuUsed = true
-                dispatch("loop.fit_clip")
-            }
+        if pinnedMenu == .pattern && host.arranger && button == .navPush {
+            if down { dispatch("loop.fit_clip") }
             return true
         }
         return nil
@@ -681,21 +650,22 @@ final class PageControls: NSObject {
             if page?.pageMode == .session && page?.workspace != "Sections" {
                 if down && host.shiftHeld {
                     dispatch("transport.perform")
-                } else {
-                    recordHeld = down
+                    return true
                 }
-                return true
+                if page?.workspace != "Patterns" {
+                    recordHeld = down
+                    return true
+                }
             }
             if down {
                 if eraseHeld {
-                    if host.arranger && host.sessionRecordOn && host.livePlaying {
+                    if host.arranger && host.arrangementRecordOn && host.livePlaying {
                         dispatch("transport.retry_take")
                     } else {
                         dispatch("clip.delete")
                     }
                 } else {
-                    host.bridge?.command(host.shiftHeld ? "transport.capture" : "transport.record",
-                                         session: host.session, fields: [:])
+                    dispatch(host.shiftHeld ? "transport.capture" : "transport.record")
                 }
             }
             return true
@@ -924,18 +894,15 @@ final class PageControls: NSObject {
         }
     }
 
-    private func closeModifierMenu() {
-        menuPinned = false
-        patternHeld = false
-        eventsHeld = false
-        loopRemainder = Array(repeating: StepAccumulator(), count: 4)
+    func closeModifierMenu() {
+        pinnedMenu = nil
     }
 
     /// PATTERN selects loop and recording options, EVENTS selects quantization.
     private func chooseMenu(_ index: Int) {
         let action: String?
         var fields = [String: Any]()
-        if patternHeld && host.arranger {
+        if pinnedMenu == .pattern && host.arranger {
             switch index {
             case 0...3: action = "loop.length"; fields["bars"] = [1, 2, 4, 8][index]
             case 4: action = "loop.to_start"
@@ -944,7 +911,7 @@ final class PageControls: NSObject {
             case 7: action = "loop.at_playhead"
             default: action = nil
             }
-        } else if patternHeld {
+        } else if pinnedMenu == .pattern {
             switch index {
             case 0...3: action = "loop.length"; fields["bars"] = [1, 2, 4, 8][index]
             case 4: action = "loop.length"; fields["bars"] = 0
@@ -965,7 +932,7 @@ final class PageControls: NSObject {
 
     func buttonMenu(looper: LoopSettings, arranger: Bool = false, looping: Bool = false) -> ButtonMenu? {
         guard !host.nativeEditor.launcherOpen else { return nil }
-        if patternHeld {
+        if pinnedMenu == .pattern {
             if arranger {
                 var active = Set<Int>()
                 let lenBars = looper.lengthBars
@@ -982,7 +949,7 @@ final class PageControls: NSObject {
             return ButtonMenu(labels: ["1 bar", "2 bars", "4 bars", "8 bars", "Until REC", "", "", "Overdub"],
                               active: active.union(looper.overdub ? [7] : []))
         }
-        if eventsHeld {
+        if pinnedMenu == .events {
             var active: Set<Int> = [looper.grid]
             if looper.triplet { active.insert(4) }
             if looper.recordQuantize { active.insert(7) }
@@ -1139,8 +1106,7 @@ final class PageControls: NSObject {
     func axis(_ step: Int) {
         if host.handleFixedVelocityTurn(step) { return }
         if host.nativeEditor.launcherOpen { host.nativeEditor.menuMove(step); return }
-        if patternHeld && host.arranger {
-            menuUsed = true
+        if pinnedMenu == .pattern && host.arranger {
             host.bridge?.command("loop.move", session: host.session, fields: ["delta": step, "fine": host.shiftHeld])
             return
         }
@@ -1209,7 +1175,7 @@ final class PageControls: NSObject {
     }
 
     func allowsHardwareTurn(_ index: Int) -> Bool {
-        if patternHeld && host.arranger && index < 4 { return true }
+        if pinnedMenu == .pattern && host.arranger && index < 4 { return true }
         guard pendingMode == nil, !blockedTouches.contains(index) else { return false }
         guard touched.contains(index) else { return true }
         if soundPage { return tokens[index] != nil }
@@ -1263,9 +1229,8 @@ final class PageControls: NSObject {
     private var browserRemainder = Array(repeating: StepAccumulator(), count: 4)
     private var loopRemainder = Array(repeating: StepAccumulator(), count: 4)
 
-    /// While holding PATTERN in Arrangement View: Knobs 1–4 edit Position, Left Edge, Right Edge, Playhead.
+    /// With PATTERN pinned in Arrangement View: Knobs 1–4 edit Position, Left Edge, Right Edge, Playhead.
     private func turnLoopBrace(_ index: Int, delta: Int, span: Int) {
-        menuUsed = true
         guard (0..<4).contains(index), span > 0 else { return }
         let threshold = 6.0
         let steps = loopRemainder[index].turn(delta, span: span, threshold: threshold)
@@ -1295,7 +1260,7 @@ final class PageControls: NSObject {
 
     func turn(_ index: Int, delta: Int, span: Int) -> Bool {
         if host.nativeEditor.launcherOpen { return true }
-        if patternHeld && host.arranger {
+        if pinnedMenu == .pattern && host.arranger {
             turnLoopBrace(index, delta: delta, span: span)
             return true
         }

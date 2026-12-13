@@ -149,10 +149,18 @@ class StateListeners:
         self.routing_tracks = midi
         self.routing_key = key
 
-    def bind(self, song, pages, drums):
+    def bind(self, song, pages, drums, application=None):
         self._remove(self.subscriptions)
         self.rebind = False
         watch = self.watch
+        if application:
+            try:
+                view = application().view
+                remove = view.remove_is_view_visible_listener
+                view.add_is_view_visible_listener("Arranger", self.changed)
+                self.subscriptions.append((lambda callback: remove("Arranger", callback), self.changed))
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
         track = song.view.selected_track
         watch(song, "is_playing tempo metronome session_automation_record session_record arrangement_overdub "
                     "loop loop_start loop_length record_mode signature_numerator signature_denominator "

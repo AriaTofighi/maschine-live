@@ -214,44 +214,42 @@ final class VerificationTests: XCTestCase {
         let keys = descendants(device.view).compactMap { $0 as? HardwareKey }
         let pattern = try XCTUnwrap(keys.first { $0.control == .button(.pattern) })
         let events = try XCTUnwrap(keys.first { $0.control == .button(.events) })
-        var now: UInt64 = 0
-        host.controls.clock = { now }
+        let shift = try XCTUnwrap(keys.first { $0.control == .button(.shift) })
         var sent = [String]()
         host.controls.onCommand = { action, _ in sent.append(action) }
-        func click(_ key: HardwareKey, hold: Bool = false) {
+        func click(_ key: HardwareKey) {
             device.began(key)
-            now += hold ? PageControls.menuTapThresholdNS : 50_000_000
             device.ended(key)
         }
 
-        click(pattern, hold: true)
-        XCTAssertTrue(pattern.pressed && host.controls.patternHeld)
-        click(events, hold: true)
-        XCTAssertFalse(pattern.pressed)
-        XCTAssertFalse(host.controls.patternHeld)
-        XCTAssertTrue(events.pressed && host.controls.eventsHeld)
-        click(events)
-        XCTAssertFalse(events.pressed)
-        XCTAssertFalse(host.controls.eventsHeld)
-        XCTAssertTrue(sent.isEmpty)
-
-        click(pattern, hold: true)
-        host.controls.reset()
-        XCTAssertFalse(pattern.pressed)
-        XCTAssertFalse(host.controls.patternHeld)
+        click(shift)
+        host.controls.legend = ButtonGuide.legend(page: "Drum")
         click(pattern)
-        XCTAssertEqual(sent, ["clip.create"])
-
-        click(events, hold: true)
+        XCTAssertNil(host.controls.legend)
+        XCTAssertEqual(host.controls.pinnedMenu, .pattern)
+        click(events)
+        click(events)
+        click(shift)
+        XCTAssertEqual(host.controls.pinnedMenu, .events)
         for down in [true, false] {
             device.press(.button(.events), down: down)
             host.handleButton(.events, down: down)
-            now += PageControls.menuTapThresholdNS
         }
+        XCTAssertNil(host.controls.pinnedMenu)
         XCTAssertFalse(events.pressed)
-        XCTAssertFalse(host.controls.eventsHeld)
+        XCTAssertTrue(sent.isEmpty)
+
+        click(shift)
+        click(pattern)
+        host.controls.reset()
+        XCTAssertNil(host.controls.pinnedMenu)
+        XCTAssertFalse(host.shiftHeld)
+        device.began(pattern)
+        XCTAssertEqual(sent, ["clip.create"])
+        device.ended(pattern)
         click(events)
         XCTAssertEqual(sent, ["clip.create", "page.mode"])
+        XCTAssertNil(host.controls.pinnedMenu)
     }
 
     func testFaceplateLatchesModifiersAndMirrorsLights() throws {

@@ -231,6 +231,34 @@ final class QuickFixTests: XCTestCase {
         }
     }
 
+    func testWorkspaceLightsAndStatus() throws {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "workspace"
+        for (mode, grid, arranger, sceneLED, arrangeLED) in [
+            ("Session", "", false, 63, 12), ("Session", "Patterns", false, 63, 12),
+            ("Session", "Sections", true, 12, 63), ("Keys", "", false, 36, 12),
+            ("Keys", "", true, 12, 36)
+        ] {
+            var page: [String: Any] = ["mode": mode, "generation": 1]
+            if !grid.isEmpty { page["workspace"] = grid }
+            let state = try decode(LiveState.self, [
+                "selected": "Keys", "tempo": 120, "playing": false, "arranger": arranger,
+                "arrangementRecord": true, "sessionRecord": false, "page": page
+            ])
+            host.receiveSnapshot("workspace", state: state)
+            XCTAssertEqual(led(.scene, on: host), UInt8(sceneLED))
+            XCTAssertEqual(led(.arranger, on: host), UInt8(arrangeLED))
+            let status = host.statusContext()
+            XCTAssertEqual(status.arranger, arranger)
+            XCTAssertTrue(status.arrangementRecord && status.recording)
+        }
+        var status = StatusContext(toast: "Loaded")
+        let before = wire(.transport(playing: false, volume: "", status: status))
+        status.arranger = true
+        XCTAssertNotEqual(before, wire(.transport(playing: false, volume: "", status: status)))
+    }
+
     func testArrangePagesSelectSplitAndWideFacesAndLEDs() throws {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()
@@ -299,6 +327,13 @@ final class QuickFixTests: XCTestCase {
         XCTAssertEqual(host.toast, "Select a MIDI clip to quantize", "a quiet success leaves the current toast")
     }
 
+    private func pinPattern(_ host: MK3LiveHost.Host) {
+        host.handleButton(.shift, down: true)
+        host.handleButton(.pattern, down: true)
+        host.handleButton(.pattern, down: false)
+        host.handleButton(.shift, down: false)
+    }
+
     func testMenuDrumAndRackButtonLEDsStayInSync() throws {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()
@@ -315,8 +350,8 @@ final class QuickFixTests: XCTestCase {
         XCTAssertGreaterThan(led(drumFrame, .macroSet), 0)
         XCTAssertGreaterThan(led(drumFrame, .variation), 0)
 
-        // Holding PATTERN lights the active bar length (2 bars -> D2) and Overdub/Layer (D8) and blanks D6/D7.
-        _ = host.controls.button(.pattern, down: true)
+        // Pinning PATTERN lights the active bar length (2 bars -> D2) and Overdub/Layer (D8) and blanks D6/D7.
+        pinPattern(host)
         let menuFrame = host.ledFrame()
         XCTAssertEqual(led(menuFrame, .d2), 63)
         XCTAssertEqual(led(menuFrame, .d6), 0)
@@ -367,7 +402,7 @@ final class QuickFixTests: XCTestCase {
         host.looper = LoopSettings(bars: 4, overdub: true, loopStart: 8.0, loopLength: 16.0, bar: 4.0)
         XCTAssertEqual(host.looper.startBar, 3)
         XCTAssertEqual(host.looper.endBar, 6)
-        _ = host.controls.button(.pattern, down: true)
+        pinPattern(host)
         let menu = host.controls.buttonMenu(looper: host.looper, arranger: true, looping: true)
         XCTAssertEqual(menu?.labels, ["1 bar", "2 bars", "4 bars", "8 bars", "To bar 1", "Punch", "Layer", "At playhead"])
         XCTAssertEqual(menu?.active, Set([2, 6]))
@@ -380,59 +415,10 @@ final class QuickFixTests: XCTestCase {
         XCTAssertEqual(led(.d8), 28)
     }
 
-    func testPatternReleaseInArrangementNeverShiftsAndHeldEventsDoesNotQuantize() {
+    func testPigmentsRetryKeepsTargetTrackName() {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()
         host.session = "s1"
-        host.arranger = true
-        var sent = [String]()
-        host.controls.onCommand = { action, _ in sent.append(action) }
-        var now: UInt64 = 1_000_000_000
-        host.controls.clock = { now }
-
-        // Quick tap of PATTERN in Arrangement View creates a clip and never sends loop.shift; long hold sends nothing.
-        _ = host.controls.button(.pattern, down: true)
-        now += 50_000_000
-        XCTAssertFalse(host.controls.canLatchMenu(.pattern))
-        _ = host.controls.button(.pattern, down: false)
-        XCTAssertFalse(host.controls.patternHeld)
-        XCTAssertEqual(sent, ["clip.create"])
-        sent.removeAll()
-        _ = host.controls.button(.pattern, down: true)
-        now += PageControls.menuTapThresholdNS + 50_000_000
-        XCTAssertTrue(host.controls.canLatchMenu(.pattern))
-        XCTAssertFalse(host.controls.canLatchMenu(.events))
-        _ = host.controls.button(.pattern, down: false)
-        XCTAssertFalse(host.controls.canLatchMenu(.pattern))
-        XCTAssertEqual(sent, [])
-
-        // Quick tap of PATTERN in Session View DOES send clip.create; long hold does NOT.
-        host.arranger = false
-        _ = host.controls.button(.pattern, down: true)
-        now += PageControls.menuTapThresholdNS + 50_000_000
-        XCTAssertTrue(host.controls.canLatchMenu(.pattern))
-        XCTAssertFalse(host.controls.canLatchMenu(.events))
-        _ = host.controls.button(.pattern, down: false)
-        XCTAssertFalse(host.controls.canLatchMenu(.pattern))
-        XCTAssertEqual(sent, [])
-        _ = host.controls.button(.pattern, down: true)
-        now += 50_000_000
-        _ = host.controls.button(.pattern, down: false)
-        XCTAssertEqual(sent, ["clip.create"])
-
-        // Holding EVENTS past tap threshold (just inspecting the menu) must NOT trigger quantize,
-        // while a quick tap opens the editor.
-        sent.removeAll()
-        _ = host.controls.button(.events, down: true)
-        now += PageControls.menuTapThresholdNS + 50_000_000
-        _ = host.controls.button(.events, down: false)
-        XCTAssertFalse(host.controls.eventsHeld)
-        XCTAssertEqual(sent, [])
-        _ = host.controls.button(.events, down: true)
-        now += 50_000_000
-        _ = host.controls.button(.events, down: false)
-        XCTAssertEqual(sent, ["page.mode"])
-
         // Pigments retry result keeps result.message instead of discarding the target track name.
         host.handleResult(CommandResult(action: "browser.load_file", ok: true, message: "Loaded Pad → Track B",
                                         retry: false, fields: ["attempt": 2]))
@@ -448,13 +434,14 @@ final class QuickFixTests: XCTestCase {
         let controls = host.controls
         var actions = [String]()
         controls.onCommand = { action, _ in actions.append(action) }
-        controls.button(.pattern, down: true)
+        pinPattern(host)
         host.shiftHeld = true
         controls.button(.plugin, down: true)
         XCTAssertTrue(host.nativeEditor.launcherOpen)
-        XCTAssertFalse(controls.patternHeld)
-        controls.button(.pattern, down: false)
+        XCTAssertNil(controls.pinnedMenu)
+        host.shiftHeld = false
         controls.button(.pattern, down: true)
+        controls.button(.pattern, down: false)
         controls.button(.d1, down: true)
         XCTAssertNil(host.statusContext().buttonMenu)
         controls.axis(1)
@@ -463,6 +450,16 @@ final class QuickFixTests: XCTestCase {
         XCTAssertTrue(actions.isEmpty)
         controls.button(.d8, down: true)
         XCTAssertFalse(host.nativeEditor.launcherOpen)
+
+        host.shiftHeld = true
+        controls.button(.plugin, down: true)
+        XCTAssertTrue(host.nativeEditor.launcherOpen)
+        controls.button(.events, down: true)
+        controls.button(.events, down: false)
+        host.shiftHeld = false
+        XCTAssertFalse(host.nativeEditor.launcherOpen)
+        XCTAssertEqual(controls.pinnedMenu, .events)
+        XCTAssertTrue(actions.isEmpty)
     }
 
     func testArrangementChordsAndSplitPatternHUD() throws {
@@ -485,7 +482,7 @@ final class QuickFixTests: XCTestCase {
         // SHIFT + SCENE stamps scene to Arrangement; ERASE + REC retries while recording in Arrangement.
         sent.removeAll()
         host.arranger = true
-        host.sessionRecordOn = true
+        host.arrangementRecordOn = true
         host.livePlaying = true
         host.shiftHeld = true
         _ = host.controls.button(.scene, down: true)
@@ -497,7 +494,7 @@ final class QuickFixTests: XCTestCase {
         _ = host.controls.button(.erase, down: false)
         XCTAssertEqual(sent.map(\.0), ["arrange.stamp_scene", "transport.retry_take"])
 
-        // Hold PATTERN on Arrange keeps live timeline on Panel 0 and renders PatternHUD on Panel 1;
+        // SHIFT + PATTERN on Arrange keeps live timeline on Panel 0 and renders PatternHUD on Panel 1;
         // on Keys it renders PatternHUD on both panels.
         let arrangeState = try decode(LiveState.self, [
             "selected": "Keys", "tempo": 120, "playing": true, "arranger": true, "padMode": "Keys",
@@ -511,43 +508,31 @@ final class QuickFixTests: XCTestCase {
             ]]
         ])
         host.receiveSnapshot("s1", state: arrangeState)
-        _ = host.controls.button(.pattern, down: true)
+        pinPattern(host)
         guard case let .controls(leftArrange, 0, _) = host.liveFaces[0],
               case let .patternHUD(hudRight, 1, _) = host.liveFaces[1] else {
-            return XCTFail("Arrange + Hold PATTERN should keep timeline on left and show HUD on right")
+            return XCTFail("Arrange + SHIFT + PATTERN should keep timeline on left and show HUD on right")
         }
         XCTAssertEqual(leftArrange.mode, "Arrange")
         XCTAssertEqual(hudRight.playheadLabel, "3.2")
         XCTAssertFalse(hudRight.overdub)
         XCTAssertTrue(hudRight.punchIn)
 
-        _ = host.controls.button(.pattern, down: false)
+        host.handleButton(.pattern, down: true)
+        host.handleButton(.pattern, down: false)
         let keysState = try decode(LiveState.self, [
             "selected": "Keys", "tempo": 120, "playing": false, "arranger": true, "padMode": "Keys",
             "page": ["mode": "Keys", "generation": 2]
         ])
         host.receiveSnapshot("s1", state: keysState)
-        _ = host.controls.button(.pattern, down: true)
+        pinPattern(host)
         guard case .patternHUD(_, 0, _) = host.liveFaces[0],
               case .patternHUD(_, 1, _) = host.liveFaces[1] else {
-            return XCTFail("Keys + Hold PATTERN should show PatternHUD on both panels")
+            return XCTFail("Keys + SHIFT + PATTERN should show PatternHUD on both panels")
         }
-        _ = host.controls.button(.pattern, down: false)
 
-        // SHIFT + PATTERN keeps the menu open after both buttons are released; PATTERN again closes it
-        // without making a clip.
-        var commands: [String] = []
-        host.controls.onCommand = { action, _ in commands.append(action) }
-        host.shiftHeld = true
-        _ = host.controls.button(.pattern, down: true)
-        host.shiftHeld = false
-        _ = host.controls.button(.pattern, down: false)
-        XCTAssertTrue(host.controls.patternHeld && host.controls.menuPinned)
-        guard case .patternHUD = host.liveFaces[1] else { return XCTFail("SHIFT + PATTERN should pin the menu") }
-        _ = host.controls.button(.pattern, down: true)
-        _ = host.controls.button(.pattern, down: false)
-        XCTAssertFalse(host.controls.patternHeld || host.controls.menuPinned)
-        XCTAssertFalse(commands.contains("clip.create"))
+        XCTAssertEqual(host.controls.pinnedMenu, .pattern)
+        XCTAssertFalse(sent.contains { $0.0 == "clip.create" })
     }
 
     func testLatchedNoteRepeatDoesNotHijackBrowserDisplayButtonsOrLEDs() throws {

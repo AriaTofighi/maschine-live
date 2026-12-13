@@ -8,6 +8,7 @@ from MK3Live.controller import Transport
 
 
 class Clip:
+    is_arrangement_clip = False
     is_midi_clip = True
     name = "Pattern"
 
@@ -171,6 +172,16 @@ class ClipShortcutTests(unittest.TestCase):
         self.assertEqual(resolve_edit_clip(self.song, False, self.song.track), (self.slot, self.clip))
         self.slot.clip = None
         self.assertEqual(resolve_edit_clip(self.song, False, self.song.track), (None, detail))
+
+    def test_detail_and_duplicate_cannot_cross_views(self):
+        self.song.view.detail_clip = self.clip
+        self.clip.duplicate_loop = lambda: self.fail("Session loop changed from Arrangement")
+        self.arranger = True
+        self.assertIsNone(resolve_edit_clip(self.song, True, self.song.track)[1])
+        self.assertIn("Arrangement clip", self.command("clip.duplicate", ok=False))
+        self.slot.clip = None
+        self.clip.is_arrangement_clip = True
+        self.assertIsNone(resolve_edit_clip(self.song, False, self.song.track)[1])
 
     def test_nudge_wraps_in_both_directions_and_preserves_note_ids(self):
         note_id = self.clip.note(60, 1.0, expression="slide")

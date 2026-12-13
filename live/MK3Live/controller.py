@@ -386,6 +386,24 @@ class Transport:
         except (AttributeError, RuntimeError, TypeError):
             return False
 
+    def _sync_workspace(self, song):
+        """Keep shared pages in place. Swap only grids specific to the other view."""
+        pages = self.pages
+        arranger = self._arranger()
+        if pages.arranger == arranger:
+            return
+        pages.arranger = arranger
+        self.listeners.structure()
+        if pages.mode in ("Arrange", "Session"):
+            timeline = pages.mode == "Arrange" or pages.song_pads.kind == "Sections"
+            if timeline != arranger:
+                pages.apply(dict(action="page.mode", mode="Arrange" if arranger else "Session"), song)
+        elif pages.mode in ("Step", "Browser") or pages.studio.kind in ("Events", "Automation", "Sampling"):
+            # Reject input sent against the old clip before the next snapshot.
+            pages.generation += 1
+        if not arranger:
+            pages.studio.stop_pass()
+
     def _route_track(self, song):
         try:
             return performance_route(song)[0]
@@ -429,9 +447,6 @@ class Transport:
                 pass
         if hasattr(song, "session_record"):
             song.session_record = not bool(song.session_record)
-            return True
-        if hasattr(song, "record_mode"):
-            song.record_mode = not bool(song.record_mode)
             return True
         return False
 
@@ -558,7 +573,7 @@ class Transport:
 
     def _apply(self, cmd, song, result):
         action = cmd.get("action")
-        self.pages.arranger = self._arranger()
+        self._sync_workspace(song)
         self.pages.route_track = self._route_track(song)
         self.pages.group_offset = self.track_offset
         if not isinstance(action, str):
@@ -582,8 +597,14 @@ class Transport:
             ok, result.message = make_playable(song)
             return ok
         if isinstance(action, str) and action.startswith("page."):
-            if action == "page.mode" and cmd.get("mode") == "Arrange" and self.application:
-                self.application().view.show_view("Arranger")
+            if action == "page.mode" and cmd.get("mode") in ("Arrange", "Session") and self.application:
+                timeline = cmd["mode"] == "Arrange" or cmd.get("workspace") == "Sections"
+                if timeline != self.pages.arranger:
+                    self.application().view.show_view("Arranger" if timeline else "Session")
+                    if self._arranger() != timeline:
+                        result.message = "Could not switch Live view"
+                        return False
+                    self.pages.arranger = timeline
             elif action == "page.mode" and cmd.get("mode") == "Browser":
                 self._show_device_chain_if_other_clip(song, song.view.selected_track)
             self.pages.notice = None
@@ -640,7 +661,7 @@ class Transport:
                     result.message = "Rewound to bar 1"
             return True
         if action == "transport.perform":
-            if self.pages.mode != "Session":
+            if self.pages.mode != "Session" or self.pages.song_pads.kind == "Sections":
                 return False
             # Like Live's own button: PLAY starts the take.
             song.record_mode = not song.record_mode
@@ -867,10 +888,10 @@ class Transport:
 
     def _clip_command(self, action, cmd, song, result):
         if action in ("clip.mute", "clip.move"):
-            if self.pages.mode != "Arrange" or self.pages.generation != cmd.get("generation"):
-                return False
-            if not self._arranger():
+            if not self.pages.arranger:
                 result.message = "Switch Live to Arrangement View to edit clips"
+                return False
+            if self.pages.mode != "Arrange" or self.pages.generation != cmd.get("generation"):
                 return False
             clip = arrangement.timeline_target(song)
             named = (cmd.get("start"), cmd.get("end"))
@@ -911,6 +932,8 @@ class Transport:
             if getattr(clip, "is_arrangement_clip", False):
                 ok, result.message = arrangement.duplicate(song, clip)
                 return ok
+            result.message = "Select an Arrangement clip to duplicate"
+            return False
         if action == "clip.delete":
             if self._arranger():
                 ok, result.message = arrangement.delete_clip(song, self._route_track(song), self.pages.mode == "Arrange")
@@ -980,7 +1003,8 @@ class Transport:
             view = self.application().view
             showing_arranger = bool(view.is_view_visible("Arranger"))
             view.show_view("Session" if showing_arranger else "Arranger")
-            return True
+            self._sync_workspace(song)
+            return self.pages.arranger != showing_arranger
         if action == "view.follow":
             view = getattr(song, "view", None)
             if view is None or not hasattr(view, "follow_song"):
@@ -1184,6 +1208,8 @@ class Transport:
         if not (changed or resync or self.listeners.dirty or timeline_due) and now < self.next_state:
             return
         self.next_state = now + 0.015
+        # Also covers Live versions without a view visibility listener.
+        self._sync_workspace(song)
         mode = self.pages.mode
         # Some optional LOM properties have no listeners. Reconcile those at a low rate.
         reconcile = now >= self.reconcile_at
@@ -1264,7 +1290,6 @@ class Transport:
                 # Live can invalidate track/device wrappers while a Set is changing.
                 self.drums = {"target": "", "status": "Drum routing unavailable", "pads": []}
         self.bind(song.view.selected_track)
-        self.pages.arranger = self._arranger()
         self.pages.route_track = route[0]
         self.pages.group_offset = self.track_offset
         playing = bool(song.is_playing)
@@ -1314,8 +1339,8 @@ class Transport:
             selectedColor=int(getattr(self.track, "color", 0) or 0),
             metronome=bool(getattr(song, "metronome", False)),
             autoArm=bool(getattr(song, "session_automation_record", False)),
-            sessionRecord=bool(getattr(song, "session_record", False)) or
-                          (bool(getattr(song, "record_mode", False)) and (self.pages.arranger or mode == "Session")),
+            sessionRecord=bool(getattr(song, "session_record", False)),
+            arrangementRecord=bool(getattr(song, "record_mode", False)),
             looping=bool(getattr(song, "loop", False)),
             deviceLocked=self.pages.locked_device is not None,
             follow=bool(getattr(song.view, "follow_song", False)),
@@ -1354,7 +1379,7 @@ class Transport:
             binding_same = False
         if self.listeners.rebind or not binding_same:
             try:
-                self.listeners.bind(song, self.pages, self.drum_controls)
+                self.listeners.bind(song, self.pages, self.drum_controls, self.application)
                 self.listener_binding = binding
             except LIVE_ERRORS:
                 self.listeners.clear()

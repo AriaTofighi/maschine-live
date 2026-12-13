@@ -380,7 +380,7 @@ class ArrangePageTests(unittest.TestCase):
         self.assertEqual(len(clip_view["notes"]), 256)
         self.assertLess(len(json.dumps(dict(page=page, clipView=clip_view), ensure_ascii=False).encode()), 32 * 1024)
 
-    def test_page_mode_shows_arranger_and_desktop_toggle_keeps_mode(self):
+    def test_view_toggle_swaps_grids_and_keeps_shared_pages(self):
         active = Obj(name="Session")
         view = Obj(show_view=lambda name: setattr(active, "name", name),
                    is_view_visible=lambda name: active.name == name)
@@ -388,7 +388,14 @@ class ArrangePageTests(unittest.TestCase):
         self.assertTrue(transport.apply(dict(action="page.mode", mode="Arrange"), self.song))
         self.assertEqual((transport.pages.mode, active.name), ("Arrange", "Arranger"))
         self.assertTrue(transport.apply(dict(action="view.toggle_arranger"), self.song))
-        self.assertEqual((transport.pages.mode, active.name), ("Arrange", "Session"))
+        self.assertEqual((transport.pages.mode, active.name), ("Session", "Session"))
+        for mode, workspace, expected in (("Arrange", "", "Arranger"), ("Session", "Sections", "Arranger"),
+                                          ("Session", "", "Session"), ("Session", "Patterns", "Session"),
+                                          ("Keys", "", "Session")):
+            self.assertTrue(transport.apply(dict(action="page.mode", mode=mode, workspace=workspace), self.song))
+            self.assertEqual(active.name, expected)
+        self.assertTrue(transport.apply(dict(action="view.toggle_arranger"), self.song))
+        self.assertEqual((transport.pages.mode, active.name), ("Keys", "Arranger"))
 
 
 class TimelineRefreshTests(unittest.TestCase):
@@ -413,6 +420,24 @@ class TimelineRefreshTests(unittest.TestCase):
         clip.canonical_parent = self.track
         self.track.arrangement_clips.append(clip)
         return clip
+
+    def test_desktop_view_listener_and_fallback_refresh_while_stopped(self):
+        self.song.is_playing = False
+        callbacks = []
+        view = self.transport.application().view
+        view.add_is_view_visible_listener = lambda name, cb: callbacks.append(cb)
+        view.remove_is_view_visible_listener = lambda name, cb: callbacks.remove(cb)
+        self.tick(10., 0.)
+        self.assertTrue(self.transport.previous["arranger"])
+        self.active.name = "Session"
+        callbacks[0]()
+        self.tick(10.004, 0.)
+        self.assertFalse(self.transport.previous["arranger"])
+        self.active.name = "Arranger"
+        self.tick(10.025, 0.)
+        self.assertTrue(self.transport.previous["arranger"])
+        self.transport.disconnect()
+        self.assertFalse(callbacks)
 
     def test_note_cache_tracks_listener_edits_recording_and_resync(self):
         clip = self.add_clip("Notes", 0., 16.)

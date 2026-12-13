@@ -7,6 +7,163 @@ import PanelKit
 @testable import MK3LiveHost
 
 final class ControllerFeedbackTests: XCTestCase {
+    private func mixerHost() throws -> MK3LiveHost.Host {
+        _ = NSApplication.shared
+        let host = MK3LiveHost.Host()
+        host.session = "test"
+        let json = """
+        {"selected":"Bass","tempo":120,"playing":true,"arranger":true,
+         "page":{"mode":"Mixer","generation":7,"rows":[{"label":"Bass","value":"0"}]}}
+        """
+        host.receiveSnapshot("test", state: try JSONDecoder().decode(LiveState.self, from: Data(json.utf8)))
+        return host
+    }
+
+    func testRecordOnSessionGrids() throws {
+        let host = try mixerHost()
+        host.arranger = false
+        var commands = [String]()
+        host.controls.onCommand = { action, _ in commands.append(action) }
+        func grid(_ workspace: String?) throws {
+            var fields: [String: Any] = ["mode": "Session", "generation": 2]
+            fields["workspace"] = workspace
+            let data = try JSONSerialization.data(withJSONObject: fields)
+            host.controls.receive(try JSONDecoder().decode(ControlPage.self, from: data))
+        }
+        try grid(nil)
+        host.handleButton(.rec, down: true)
+        XCTAssertTrue(host.controls.recordHeld)
+        try grid("Patterns")
+        XCTAssertFalse(host.controls.recordHeld)
+        host.handleButton(.rec, down: false)
+        host.handleButton(.rec, down: true)
+        host.handleButton(.rec, down: false)
+        host.shiftHeld = true
+        host.handleButton(.rec, down: true)
+        host.handleButton(.rec, down: false)
+        XCTAssertEqual(commands, ["transport.record", "transport.perform"])
+        let guide = ButtonGuide.tooltip(for: .button(.rec), page: "Patterns")
+        XCTAssertTrue(guide?.contains("Arrangement Record") == true)
+        XCTAssertFalse(guide?.contains("Capture MIDI") == true)
+    }
+
+    private func press(_ button: MK3Button, on host: MK3LiveHost.Host, shift: Bool = false, shiftUpFirst: Bool = false) {
+        if shift { host.handleButton(.shift, down: true) }
+        host.handleButton(button, down: true)
+        if shift && shiftUpFirst { host.handleButton(.shift, down: false) }
+        host.handleButton(button, down: false)
+        if shift && !shiftUpFirst { host.handleButton(.shift, down: false) }
+    }
+
+    func testPatternSurvivesMixerUpdatesAndRestoresLatestMeter() throws {
+        let host = try mixerHost()
+        press(.pattern, on: host, shift: true)
+        host.receiveMeters("test", generation: 7, levels: [6])
+        guard case .patternHUD(_, 0, _) = host.liveFaces[0],
+              case .patternHUD(_, 1, _) = host.liveFaces[1] else {
+            return XCTFail("Mixer meters replaced the Pattern display")
+        }
+        press(.d1, on: host)
+        XCTAssertEqual(host.controls.pinnedMenu, .pattern)
+        press(.pattern, on: host)
+        guard case let .controls(page, 0, _) = host.liveFaces[0] else { return XCTFail("Expected Mixer") }
+        XCTAssertEqual(page.rows?.first?.meter, 6)
+    }
+
+    func testGridAndRecordLengthMenusKeepTheirLabelsOverSessionViewMeters() throws {
+        let host = try mixerHost()
+        host.arranger = false
+        var sent = [String]()
+        host.controls.onCommand = { action, _ in sent.append(action) }
+        press(.pattern, on: host, shift: true)
+        XCTAssertEqual(host.statusContext().buttonMenu?.labels[4], "Until REC")
+        press(.events, on: host, shift: true)
+        host.receiveMeters("test", generation: 7, levels: [4])
+        for face in host.liveFaces {
+            guard case let .controls(page, _, status) = face else { return XCTFail("Expected Mixer") }
+            XCTAssertEqual(page.rows?.first?.meter, 4)
+            XCTAssertEqual(status?.buttonMenu?.labels[4], "Triplet")
+        }
+        press(.events, on: host)
+        XCTAssertNil(host.statusContext().buttonMenu)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testShiftForFineLoopAdjustmentDoesNotHidePattern() throws {
+        let host = try mixerHost()
+        press(.pattern, on: host, shift: true)
+        host.handleButton(.shift, down: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertNil(host.controls.legend)
+        XCTAssertEqual(host.controls.pinnedMenu, .pattern)
+        host.releaseNotes()
+        XCTAssertNil(host.statusContext().buttonMenu)
+    }
+
+    func testShiftPinsAndSwitchesMenusInEitherReleaseOrder() throws {
+        let host = try mixerHost()
+        var actions = [String]()
+        host.controls.onCommand = { action, _ in actions.append(action) }
+        for button: MK3Button in [.pattern, .events, .pattern] {
+            for shiftFirst in [true, false] {
+                press(button, on: host, shift: true, shiftUpFirst: shiftFirst)
+                XCTAssertEqual(host.controls.pinnedMenu, button)
+                XCTAssertEqual(host.statusContext().buttonMenu?.labels.first, button == .pattern ? "1 bar" : "1/4")
+            }
+        }
+        press(.pattern, on: host)
+        XCTAssertNil(host.statusContext().buttonMenu)
+        XCTAssertTrue(actions.isEmpty)
+    }
+
+    func testPressingOtherMenuButtonPerformsItsNormalAction() throws {
+        let host = try mixerHost()
+        var actions = [String]()
+        host.controls.onCommand = { action, fields in
+            actions.append(fields["workspace"] as? String ?? action)
+        }
+        for (pin, other): (MK3Button, MK3Button) in [(.events, .pattern), (.pattern, .events)] {
+            press(pin, on: host, shift: true)
+            press(other, on: host)
+            XCTAssertNil(host.statusContext().buttonMenu)
+        }
+        XCTAssertEqual(actions, ["clip.create", "Events"])
+    }
+
+    func testPlainPressActsImmediatelyWithoutShowingMenuOrActingAgainOnRelease() throws {
+        for arranger in [true, false] {
+            let host = try mixerHost()
+            host.arranger = arranger
+            var actions = [String]()
+            host.controls.onCommand = { action, _ in actions.append(action) }
+            for (button, action): (MK3Button, String) in [(.pattern, "clip.create"), (.events, "page.mode")] {
+                actions.removeAll()
+                LiveBridge.$hardwareReceivedNS.withValue(100_000_000) { host.handleButton(button, down: true) }
+                XCTAssertEqual(actions, [action])
+                XCTAssertNil(host.statusContext().buttonMenu)
+                LiveBridge.$hardwareReceivedNS.withValue(2_000_000_000) { host.handleButton(button, down: false) }
+                XCTAssertEqual(actions, [action])
+                XCTAssertNil(host.statusContext().buttonMenu)
+            }
+        }
+    }
+
+    func testPinnedMenuYieldsToArrangerAndStudioPages() throws {
+        for page: MK3Button in [.arranger, .sampling, .auto, .lock] {
+            let host = try mixerHost()
+            host.handleButton(.shift, down: true)
+            host.handleButton(.pattern, down: true)
+            host.handleButton(.pattern, down: false)
+            let shifted = page == .auto || page == .lock
+            if !shifted { host.handleButton(.shift, down: false) }
+            host.handleButton(page, down: true)
+            host.handleButton(page, down: false)
+            if shifted { host.handleButton(.shift, down: false) }
+            XCTAssertTrue(host.controls.waitingForMode)
+            XCTAssertNil(host.statusContext().buttonMenu, "\(page) is still covered by Pattern")
+        }
+    }
+
     func testReselectingDrumKeepsDirectPadDelivery() throws {
         _ = NSApplication.shared
         let host = MK3LiveHost.Host()

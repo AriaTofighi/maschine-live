@@ -442,7 +442,7 @@ extension PanelFace {
             fill(area, .surface, radius: 8, into: c)
             drawPatternRuler(hud, accent: accent, status: status, strip: nil, into: c)
         } else {
-            // Replace/Layer and Punch are lit on D6/D7 while PATTERN is held, so neither the title nor the status repeats them.
+            // Replace/Layer and Punch are lit on D6/D7 while PATTERN is pinned, so neither the title nor the status repeats them.
             drawTitle("Loop & Playhead", into: c)
             let cards: [(String, String, RGB)] = [
                 ("Position", hud.startBar == hud.endBar ? "Bar \(hud.startBar)" : "\(hud.startBar)–\(hud.endBar)", .text),

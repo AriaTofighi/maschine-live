@@ -211,20 +211,27 @@ extension PanelFace {
                 fill(box(10, 256, 9, 9), RGB.live(s.trackColor), radius: 2, into: c)
                 text(s.trackName.isEmpty ? "Live" : s.trackName, 26, 265, size: 13, weight: .semibold, width: 430 - used, into: c)
             }
-        } else if let toast = s.toast, !toast.isEmpty {
+            return
+        }
+        // Keep the active view visible even during messages and performance recording.
+        let badge = s.arranger ? "ARR" : "SES"
+        fill(box(432, 251, 40, 18), s.arranger ? .solo : .play, radius: 4, into: c)
+        text(badge, 452, 265, size: 12, weight: .semibold, color: .bg, align: .center, into: c)
+        if let toast = s.toast, !toast.isEmpty {
             // A toast is brief, so it wins over the take label; a red dot keeps recording visible meanwhile.
             // A long one takes a second line rather than losing its end, which is often the instruction.
-            let lines = Array(wrap(toast, width: 430, size: 13, weight: .semibold).prefix(2))
+            let lines = Array(wrap(toast, width: 384, size: 13, weight: .semibold).prefix(2))
             let top: CGFloat = lines.count > 1 ? 229 : 251
             if lines.count > 1 { fill(box(0, top - 4, 480, 247 - top + 4), .bg, into: c) }
-            fill(box(6, top, 468, 270 - top), .raised, radius: 5, into: c)
+            fill(box(6, top, 418, 270 - top), .raised, radius: 5, into: c)
             if s.recordLabel != nil || s.recording { text("●", 12, 265, size: 11, weight: .semibold, color: .rec, into: c) }
             for (i, line) in lines.enumerated() {
-                text(line, 240, 265 - CGFloat(lines.count - 1 - i) * 19, size: 13, weight: .semibold, width: 430,
+                text(line, 215, 265 - CGFloat(lines.count - 1 - i) * 19, size: 13, weight: .semibold, width: 384,
                      align: .center, into: c)
             }
         } else {
-            let state: (String, String, RGB) = s.recordLabel.map { ("●", $0, RGB.rec) } ?? (s.recording ? ("●", "Recording", .rec)
+            let destination = s.arrangementRecord ? "ARR" : "SES"
+            let state: (String, String, RGB) = s.recordLabel.map { ("●", destination + " " + $0, RGB.rec) } ?? (s.recording ? ("●", destination + " REC", .rec)
                 : s.playing ? ("▶", "Playing", .play) : ("■", "Stopped", .secondary))
             text(state.0, 12, 265, size: 11, weight: .semibold, color: state.2, into: c)
             let labelWidth = max(80, measure(state.1, size: 13, weight: .semibold) + 4)
@@ -243,14 +250,14 @@ extension PanelFace {
             if s.stripMode != "Pitch" { tokens.append(("Strip: " + s.stripMode, .secondary)) }
             // Tokens are in priority order: the first ones claim the room, and what doesn't fit is dropped from the end.
             var shown = [(String, RGB, CGFloat)]()
-            var room: CGFloat = 470 - 200
+            var room: CGFloat = 422 - (30 + min(200, labelWidth) + 90)
             for (token, color) in tokens where !omit.contains(token) {
                 let w = measure(token, size: 13, weight: color == .secondary ? .medium : .semibold)
                 guard w <= room else { continue }
                 shown.append((token, color, w))
                 room -= w + 12
             }
-            var rightX: CGFloat = 470
+            var rightX: CGFloat = 422
             for (token, color, w) in shown.reversed() {
                 text(token, rightX, 265, size: 13, weight: color == .secondary ? .medium : .semibold,
                      color: color, width: w + 2, align: .right, into: c)

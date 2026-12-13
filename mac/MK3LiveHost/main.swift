@@ -110,6 +110,7 @@ final class Host: NSObject, NSApplicationDelegate {
     var metronome: Bool { get { live.metronome } set { live.metronome = newValue } }
     var autoArm: Bool { get { live.autoArm } set { live.autoArm = newValue } }
     var sessionRecordOn: Bool { get { live.sessionRecordOn } set { live.sessionRecordOn = newValue } }
+    var arrangementRecordOn: Bool { get { live.arrangementRecordOn } set { live.arrangementRecordOn = newValue } }
     var looping: Bool { get { live.looping } set { live.looping = newValue } }
     var deviceLocked: Bool { get { live.deviceLocked } set { live.deviceLocked = newValue } }
     var follow: Bool { get { live.follow } set { live.follow = newValue } }
@@ -382,11 +383,7 @@ final class Host: NSObject, NSApplicationDelegate {
             server.onClockOffset = { [weak self] offset in self?.controls.clockOffset = offset }
             server.onUpdate = { [weak self] id, state, changed in self?.receiveSnapshot(id, state: state, changed: changed) }
             server.onMeter = { [weak self] id, generation, levels in
-                guard let self, self.session == id, self.controls.applyMeters(levels, generation: generation),
-                      let page = self.controls.page else { return }
-                let status = self.statusContext()
-                self.liveFaces = [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)]
-                self.refreshPanels(continuous: true)
+                self?.receiveMeters(id, generation: generation, levels: levels)
             }
             server.onError = { [weak self] message in
                 self?.bridgeError = message
@@ -591,7 +588,10 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     private func fromHardware(_ control: HardwareControl, _ body: () -> Void) {
-        if control != .button(.shift) { noteShiftUse() }
+        switch control {
+        case .button: break // handleButton covers both HID and the Mac faceplate.
+        default: noteShiftUse()
+        }
         let page = (shiftHeld ? "Shift + " : "") + (controls.page?.mode ?? "Drum")
         LiveBridge.$hardwareOrigin.withValue(["control": control.key, "page": page], operation: body)
     }
@@ -604,6 +604,8 @@ final class Host: NSObject, NSApplicationDelegate {
         shiftLegendTimer?.invalidate()
         shiftLegendTimer = nil
         if shiftHeld {
+            // SHIFT adjusts the loop in beats. Keep the menu visible while preparing a turn.
+            if controls.pinnedMenu != nil { return }
             shiftUsed = false
             let timer = Timer(timeInterval: 0.25, repeats: false) { [weak self] _ in
                 guard let self, self.shiftHeld, !self.shiftUsed, self.activeEditor?.modAssignActive != true else { return }
@@ -674,13 +676,13 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func handleButton(_ button: MK3Button, down: Bool) {
+        if button != .shift { noteShiftUse() }
         if button == .settings {
             if down {
                 guard settingsPress == .idle else { return }
                 settingsTurns = [StepAccumulator(), StepAccumulator()]
                 settingsPress = shiftHeld ? .used : .pending
                 if shiftHeld {
-                    noteShiftUse()
                     showPadSettings()
                 }
             } else {
@@ -703,7 +705,6 @@ final class Host: NSObject, NSApplicationDelegate {
             if down {
                 guard fixedPress == .idle else { return }
                 if shiftHeld {
-                    noteShiftUse()
                     toggleLevels()
                 } else {
                     fixedPress = .pending
@@ -785,6 +786,19 @@ final class Host: NSObject, NSApplicationDelegate {
         updateIndicators()
     }
 
+    func receiveMeters(_ id: String, generation: Int, levels: [Int]) {
+        guard session == id, controls.applyMeters(levels, generation: generation),
+              let page = controls.page else { return }
+        // Keep the latest meters behind overlays. Only repaint visible Mixer panels.
+        var changed = false
+        for i in liveFaces.indices {
+            guard case let .controls(current, panel, status) = liveFaces[i], current.pageMode == .mixer else { continue }
+            liveFaces[i] = .controls(page, panel: panel, status: status)
+            changed = true
+        }
+        if changed { refreshPanels(continuous: true) }
+    }
+
     func receiveSnapshot(_ id: String, state: LiveState, changed: Set<LiveState.Field> = Set(LiveState.Field.allCases)) {
         guard session == id, let name = state.selected, let bpm = state.tempo,
               let playing = state.playing else { return }
@@ -814,6 +828,7 @@ final class Host: NSObject, NSApplicationDelegate {
         if let m = state.metronome { self.metronome = m }
         if let a = state.autoArm { self.autoArm = a }
         if let r = state.sessionRecord { self.sessionRecordOn = r }
+        if let r = state.arrangementRecord { live.arrangementRecordOn = r }
         if let l = state.looping { self.looping = l }
         if let d = state.deviceLocked { self.deviceLocked = d }
         if let f = state.follow { self.follow = f }
@@ -986,7 +1001,8 @@ final class Host: NSObject, NSApplicationDelegate {
             trackColor: live.selectedColor,
             padMode: activePadMode,
             playing: livePlaying,
-            recording: sessionRecordOn || layout?.record == "finish",
+            recording: live.arrangementRecordOn || sessionRecordOn || layout?.record == "finish",
+            arrangementRecord: live.arrangementRecordOn,
             tempo: live.tempo,
             metronome: metronome,
             autoArm: autoArm,
@@ -1069,15 +1085,16 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     private func displayFaces(status: StatusContext, mode: PageMode, drumLabels: [String], now: UInt64) -> [PanelFace] {
-        if let editor = activeEditor, nativeEditor.launcherOpen || !(controls.patternHeld && arranger) {
+        let showPattern = controls.pinnedMenu == .pattern && arranger
+        if let editor = activeEditor, nativeEditor.launcherOpen || !showPattern {
             let view = editor.view(rows: nativeEditor.launcherOpen ? [] : controls.page?.rows ?? [], touched: controls.touched, shift: shiftHeld)
             return [.pigmentsEditor(view, panel: 0, status: status), .pigmentsEditor(view, panel: 1, status: status)]
         }
-        if !(controls.patternHeld && arranger), controls.showsSoundKnobs, let sound = sound.map(pigmentsLabels) {
+        if !showPattern, controls.showsSoundKnobs, let sound = sound.map(pigmentsLabels) {
             return [.controls(sound, panel: 0, status: status), .controls(sound, panel: 1, status: status)]
         }
         var faces = pageFaces(status: status, now: now)
-        if controls.patternHeld && arranger {
+        if showPattern {
             let pos = patternPlayhead(at: now)
             let hud = PanelFace.PatternHUD(
                 startBar: looper.startBar,
@@ -1297,6 +1314,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     @objc private func willSleep() {
+        controls.closeModifierMenu()
         if controls.page?.pageMode != .drum, session != nil { controls.select(.drum) }
         controls.cancelTouches()
         shiftHeld = false
@@ -1325,7 +1343,7 @@ final class Host: NSObject, NSApplicationDelegate {
         setVisible(makePlayableButton, session != nil && canMakePlayable)
         reference.isEnabled = !busy
         sessionRecord.isEnabled = session != nil && (arranger || (bound && (layout?.record == "start" || layout?.record == "finish" || !(layout?.target.isEmpty ?? true))))
-        let finishing = layout?.record == "finish" || sessionRecordOn
+        let finishing = arranger ? live.arrangementRecordOn : layout?.record == "finish" || sessionRecordOn
         let action = arranger ? (finishing ? "Stop Recording" : "Arrangement Record")
             : (finishing ? "Finish Recording" : "Session Record")
         let recordIcon = finishing ? recordStopImage : recordStartImage
@@ -1407,6 +1425,7 @@ final class Host: NSObject, NSApplicationDelegate {
     /// The page name the button guide uses: "Pigments" while the editor replaces the Device page.
     var guidePage: String {
         let mode = controls.page?.pageMode ?? .drum
+        if mode == .session, let grid = controls.page?.workspace { return grid }
         return mode == .device ? activeEditor?.guideName ?? mode.rawValue : mode.rawValue
     }
 
@@ -1506,6 +1525,7 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     func releaseNotes() {
+        controls.closeModifierMenu()
         controls.cancelTouches()
         controls.resetHardwareTouches()
         controls.resetPads()
@@ -1634,6 +1654,7 @@ final class Host: NSObject, NSApplicationDelegate {
             lights.setWhiteButton(.follow, brightness: follow ? 63 : 12)
             lights.setWhiteButton(.restart, brightness: looping ? 42 : 12)
             lights.setWhiteButton(.arranger, brightness: mode == .arrange || controls.page?.workspace == "Sections" ? 63 : arranger ? 36 : 12)
+            lights.setWhiteButton(.scene, brightness: mode == .session && controls.page?.workspace != "Sections" ? 63 : arranger ? 12 : 36)
             lights.setWhiteButton(.duplicate, brightness: controls.duplicateHeld ? 63 : 14)
             lights.setWhiteButton(.macroSet, brightness: 14)
             lights.setWhiteButton(.variation, brightness: 14)
@@ -1654,13 +1675,13 @@ final class Host: NSObject, NSApplicationDelegate {
                     lights.setIndexedButton(button, color: .off, brightness: .dim)
                 }
             }
-            let recording = layout?.record == "finish" || sessionRecordOn
+            let recording = live.arrangementRecordOn || layout?.record == "finish" || sessionRecordOn
             // While a take records, REC pulses on the beat. Waiting for launch holds it half lit.
             let pulse: UInt8? = take.map { $0.state == "waiting" ? 40 : (Int($0.pos) % 2 == 0 ? 63 : 18) }
             lights.setWhiteButton(.rec, brightness: pulse ?? (controls.recordHeld || recording ? 63 :
                                   mode == .session || layout?.record == "start" ? 20 : 14))
-            lights.setWhiteButton(.pattern, brightness: controls.patternHeld ? 63 : 14)
-            lights.setWhiteButton(.events, brightness: controls.eventsHeld ? 63 : 14)
+            lights.setWhiteButton(.pattern, brightness: controls.pinnedMenu == .pattern ? 63 : 14)
+            lights.setWhiteButton(.events, brightness: controls.pinnedMenu == .events ? 63 : 14)
             let showBank = mode != .drum || layout?.hasRack == true
             for button in [MK3Button.arrowLeft, .arrowRight] {
                 lights.setWhiteButton(button, brightness: showBank ? 20 : 0)

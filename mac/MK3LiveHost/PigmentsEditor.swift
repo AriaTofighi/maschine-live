@@ -1726,11 +1726,11 @@ final class PigmentsEditor {
             return (hiddenHint, true)
         }
         if !staged.isEmpty {
-            let apply = d8OpensMenu ? "D8 › Apply" : "D8 Apply"
-            return ("\(staged.count) change\(staged.count == 1 ? "" : "s") · \(apply) · SHIFT+D8 Discard", false)
+            // D8 is labelled Apply (or opens the menu that holds it); SHIFT + D8 discards, as the SHIFT help says.
+            return ("\(staged.count) change\(staged.count == 1 ? "" : "s") not applied", false)
         }
         if let binding {
-            if case .mapped(let reason) = binding.origin { return ("\(reason) · D8 Make editable", false) }
+            if case .mapped(let reason) = binding.origin { return (reason, false) }
             if device?.nested == true { return ("Inside your own Rack · parameters only", false) }
             if backend?.structuralEditsAllowed != true { return ("Structure editing is off for this Pigments version", false) }
         }
@@ -1740,7 +1740,7 @@ final class PigmentsEditor {
     // MARK: - Faces
 
     private var hiddenHint: String {
-        d8OpensMenu ? "Not in window · D8 › Add to window" : "Not in window · D8 adds it"
+        "Not in Pigments’ window"
     }
 
     /// D8 opens the Structure menu wherever the section has structure choices, even with edits staged.

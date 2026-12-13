@@ -250,7 +250,7 @@ final class PigmentsEditorTests: XCTestCase {
         XCTAssertFalse(rig.editor.hasMK3State)
         XCTAssertEqual(rig.editor.binding?.window.params.count, 128)
         XCTAssertEqual(rig.view.buttonLabels[7], "Make editable")
-        XCTAssertTrue(rig.view.footer.contains("Make editable"), rig.view.footer)
+        XCTAssertEqual(rig.view.footer, "No saved state for this Pigments")
         // Every live slot carries an index Live actually has.
         let indices = rig.editor.sections.flatMap { $0.subpages.flatMap { $0.slots.compactMap { $0?.liveIndex } } }
         XCTAssertFalse(indices.isEmpty)
@@ -464,7 +464,7 @@ final class PigmentsEditorTests: XCTestCase {
         let spot = try XCTUnwrap(found)
         rig.editor.selectSubpage(spot.page)
         XCTAssertEqual(rig.editor.knobTouched(spot.knob, erase: false), .handled)
-        XCTAssertEqual(rig.view.footer, "Not in window · D8 › Add to window")
+        XCTAssertEqual(rig.view.footer, "Not in Pigments’ window")
         XCTAssertTrue(rig.view.footerWarning)
         XCTAssertEqual(rig.view.tiles[spot.knob].state, .hidden)
         XCTAssertTrue(rig.editor.staged.isEmpty)
@@ -473,7 +473,7 @@ final class PigmentsEditorTests: XCTestCase {
         rig.clock.addTimeInterval(5)
         rig.editor.d8(shift: true)
         rig.clock.addTimeInterval(5)
-        XCTAssertNotEqual(rig.view.footer, "Not in window · D8 › Add to window")
+        XCTAssertNotEqual(rig.view.footer, "Not in Pigments’ window")
         XCTAssertEqual(rig.editor.knobTouched(spot.knob, erase: false), .handled)
 
         rig.forget()
@@ -651,7 +651,7 @@ final class PigmentsEditorTests: XCTestCase {
         XCTAssertEqual(rig.view.buttonLabels[7], "Close")
         rig.editor.closeMenu()
         XCTAssertEqual(rig.view.buttonLabels[7], "Structure", "D8 still reaches the menu with an edit staged")
-        XCTAssertTrue(rig.view.footer.contains("D8 › Apply"), rig.view.footer)
+        XCTAssertTrue(rig.view.footer.hasSuffix("not applied"), rig.view.footer)
         rig.editor.d8(shift: false)
         XCTAssertTrue(rig.editor.menuOpen)
         XCTAssertEqual(rig.view.menuRows.first?.title, "Apply 1 change")

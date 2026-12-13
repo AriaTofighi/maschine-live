@@ -270,12 +270,7 @@ final class Host: NSObject, NSApplicationDelegate {
     private let renderQueue = DispatchQueue(label: "mk3live.render", qos: .userInitiated)
     let previews = [DisplayPreview(label: "Left display"), DisplayPreview(label: "Right display")]
     private var waitingTick: DispatchWorkItem?
-    /// Before Live connects, the right display says how to connect it.
-    static let waitingFaces: [PanelFace] = [
-        .waiting("Waiting for Live", frame: 0),
-        .waiting("Set up Live\nSettings › Link, Tempo & MIDI\nControl Surface: MK3Live", frame: 0)
-    ]
-    var liveFaces: [PanelFace] = Host.waitingFaces
+    var liveFaces: [PanelFace] = [.waiting("Waiting for Live", frame: 0), .waiting("Waiting for Live", frame: 0)]
     var wantedFaces: [PanelFace] = []
     var submittedFaces: [PanelFace?] = [nil, nil]
     private lazy var canvases = (0..<2).map { _ in MK3DisplayProtocol.makeCanvas(antialias: true) }
@@ -386,7 +381,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.bridgeError = nil
                 self.showVersions(script: nil)
                 self.liveStatus.stringValue = ""
-                self.liveFaces = id == nil ? Self.waitingFaces : Array(repeating: .waiting("Waiting for state"), count: 2)
+                self.liveFaces = Array(repeating: id == nil ? .waiting("Waiting for Live", frame: 0) : .waiting("Waiting for state"), count: 2)
                 self.updateDesktopControls()
                 self.updateIndicators()
                 self.updateLEDs()
@@ -973,16 +968,12 @@ final class Host: NSObject, NSApplicationDelegate {
                 ? PanelFace.drums(layout, selectedIndex: selectedIndex, status: status)
                 : .track(name: selectedTrack, tempo: tempo, status: status)
             let scene = layout.scene.flatMap { $0 > 0 ? $0 : nil }
+            // The track is already named above it; the only thing worth adding is the scene a Session take lands in.
             let destination: String
             if layout.target.isEmpty {
                 destination = layout.status
-            } else if arranger {
-                destination = sessionRecordOn ? "Recording \(layout.target) on the timeline. REC stops."
-                    : "REC records \(layout.target) in the loop brace"
-            } else if let scene {
-                destination = layout.record == "finish"
-                    ? "Recording into \(layout.target), scene \(scene). REC finishes."
-                    : "REC records into \(layout.target), scene \(scene)"
+            } else if !arranger, let scene, layout.record == "finish" {
+                destination = "Recording into scene \(scene)"
             } else {
                 destination = ""
             }

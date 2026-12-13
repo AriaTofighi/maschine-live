@@ -914,8 +914,6 @@ public enum PigmentsDrawings {
         if m.destinations.isEmpty {
             PanelFace.text("Not routed yet", badge.maxX + 20, baseline(rect, 62), size: 15, weight: .semibold, color: .tertiary,
                            width: rect.width - 170, into: c)
-            PanelFace.text("Hold SAMPLING, touch a knob, tap a pad", badge.maxX + 20, baseline(rect, 84), size: 12,
-                           weight: .medium, color: .tertiary, width: rect.width - 170, into: c)
             return
         }
         // Five rows fit; with more, four and a "+ N more" line.

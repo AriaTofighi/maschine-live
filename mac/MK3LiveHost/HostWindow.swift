@@ -41,6 +41,7 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
 
     func buildInterface() {
         NSApp.appearance = NSAppearance(named: .darkAqua)
+        restoreWaitingBackground()
         NSApp.mainMenu = mainMenu()
         controls.prepare()
 
@@ -65,7 +66,8 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
             notice.textColor = Theme.primaryText
         }
 
-        // The on-screen MK3 is the window.
+        // The on-screen MK3 is the window. Right-clicking a display picks the waiting screen's background.
+        device.setScreenMenu(waitingBackgroundMenu())
         let stage = device.view
         stage.translatesAutoresizingMaskIntoConstraints = false
 
@@ -451,7 +453,13 @@ extension Host: NSToolbarDelegate, NSMenuItemValidation {
         ])
         let viewMenu = menu("View", [
             item("Show Displays Only", #selector(toggleCollapsed), "\\", target: self),
-            item("Check Controls", #selector(toggleChecking), "k", target: self)
+            item("Check Controls", #selector(toggleChecking), "k", target: self),
+            .separator(),
+            {
+                let background = NSMenuItem(title: "Waiting Screen Background", action: nil, keyEquivalent: "")
+                background.submenu = waitingBackgroundMenu()
+                return background
+            }()
         ])
         NSApp.windowsMenu = windowMenu.submenu
         var helpItems = [item("Maschine Live Guide", #selector(showGuide), "?", target: self)]

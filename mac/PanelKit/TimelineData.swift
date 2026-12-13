@@ -24,6 +24,8 @@ public struct ClipViewData: Decodable, Equatable {
     public let warping: Bool?
     public let looping: Bool?
     public let muted: Bool?
+    /// No clip yet: the view shows where a recording would go ("Ready to record").
+    public let empty: Bool?
     public var waveform: Waveform? = nil
 
     public var audio: Bool { isAudio == true }
@@ -31,7 +33,7 @@ public struct ClipViewData: Decodable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case name, color, minPitch, maxPitch, isDrum, playing, recording, overdub
         case tempo, beat, bar, loopStart, loopEnd, anchorNs, lanes, notes
-        case isAudio, filePath, gainText, pitchCoarse, warping, looping, muted
+        case isAudio, filePath, gainText, pitchCoarse, warping, looping, muted, empty
     }
 
     public func playheadBeat(at now: UInt64, clockOffset: Double?) -> Double? {
@@ -58,7 +60,7 @@ public struct ClipViewData: Decodable, Equatable {
             loopEnd - loopStart == other.loopEnd - other.loopStart &&
             filePath == other.filePath && gainText == other.gainText &&
             pitchCoarse == other.pitchCoarse && warping == other.warping &&
-            looping == other.looping && muted == other.muted && waveform == other.waveform &&
+            looping == other.looping && muted == other.muted && empty == other.empty && waveform == other.waveform &&
             lanes == other.lanes && notes == other.notes
     }
 }

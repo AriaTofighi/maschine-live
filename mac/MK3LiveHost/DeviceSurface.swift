@@ -203,6 +203,11 @@ final class DeviceSurface: NSObject, HardwareKeyActor {
         }
     }
 
+    /// The menu a right-click on either drawn screen opens.
+    func setScreenMenu(_ menu: NSMenu?) {
+        board.screens.forEach { $0.menu = menu }
+    }
+
     /// Shows the current hardware display frame on the drawn screens.
     func mirror(_ panel: Int, _ image: NSImage?) {
         guard board.screens.indices.contains(panel) else { return }

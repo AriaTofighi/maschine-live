@@ -305,7 +305,7 @@ public enum PanelFace: Equatable {
                              align: Align = .left, into c: CGContext) -> CGFloat {
         guard !string.isEmpty else { return 0 }
         let style = Self.style(size, weight)
-        let original = style.line(string)
+        let original = style.line(liveName(string))
         let measured = CGFloat(CTLineGetTypographicBounds(original, nil, nil, nil))
         let line = measured > width ? CTLineCreateTruncatedLine(original, Double(width), .end, style.ellipsis) ?? original : original
         let drawn = min(measured, width)
@@ -322,7 +322,16 @@ public enum PanelFace: Equatable {
     }
 
     static func measure(_ string: String, size: CGFloat, weight: Weight) -> CGFloat {
-        CGFloat(CTLineGetTypographicBounds(style(size, weight).line(string), nil, nil, nil))
+        CGFloat(CTLineGetTypographicBounds(style(size, weight).line(liveName(string)), nil, nil, nil))
+    }
+
+    private static let numberedName = try! NSRegularExpression(pattern: #"(^|[\s(·→›,])(\d{1,3}|[A-L])-(?=\p{L})"#)
+
+    /// Track names as Live shows them: "1-Drums" and the return "A-Reverb" read "1 Drums" and "A Reverb".
+    static func liveName(_ string: String) -> String {
+        guard string.contains("-") else { return string }
+        return numberedName.stringByReplacingMatches(in: string, range: NSRange(string.startIndex..., in: string),
+                                                     withTemplate: "$1$2 ")
     }
 
     /// Breaks text into lines no wider than `width`, preferring the `·` clause breaks, then spaces.
@@ -408,7 +417,7 @@ public enum PanelFace: Equatable {
             text(String(format: "%g BPM", (s.tempo * 10).rounded() / 10), 30 + min(200, labelWidth), 265, size: 13, weight: .semibold, width: 90, into: c)
             var tokens = [(String, RGB)]()
             if s.arranger {
-                if s.backToArranger { tokens.append(("Session override", .mute)) }
+                if s.backToArranger { tokens.append(("Back to Arrangement", .mute)) }
                 tokens.append((s.layering ? "Layer" : "Replace", s.layering ? .secondary : .mute))
                 if s.punchIn || s.punchOut { tokens.append(("Punch", .solo)) }
                 if s.canCaptureMidi && !s.recording { tokens.append(("Capture", .play)) }
@@ -662,13 +671,8 @@ public enum PanelFace: Equatable {
             if let frame, let animation = WaitingAnimation.current, animation.frames.indices.contains(frame) {
                 c.draw(animation.frames[frame], in: bounds)
             }
-            // First line is the state; any further lines say what to do about it.
-            let lines = message.components(separatedBy: "\n")
-            Self.text(lines[0], 240, lines.count > 1 ? 130 : 146, size: 26, weight: .bold, width: 440, align: .center, into: c)
-            for (i, line) in lines.dropFirst().prefix(2).enumerated() {
-                Self.text(line, 240, 162 + CGFloat(i) * 22, size: 15, weight: .medium, color: .secondary, width: 440,
-                          align: .center, into: c)
-            }
+            Self.text("Maschine Live", 240, 120, size: 14, weight: .medium, color: .secondary, align: .center, into: c)
+            Self.text(message, 240, 156, size: 26, weight: .bold, width: 440, align: .center, into: c)
 
         case let .track(name, _, status):
             Self.drawDrumModeButtons(status, panel: 0, into: c)
@@ -975,9 +979,8 @@ public enum PanelFace: Equatable {
             let flags: [(String, Bool, RGB)] = [("M", row.mute == true, .mute), ("S", row.solo == true, .solo), ("R", row.arm == true, .rec)]
             for (i, flag) in flags.enumerated() {
                 let fx = x + 20 + CGFloat(i) * 26
-                guard flag.1 else { continue }
-                Self.fill(Self.box(fx - 2, 220, 22, 16), flag.2, radius: 4, into: c)
-                Self.text(flag.0, fx + 9, 232, size: 11.5, weight: .semibold, color: .dark, align: .center, into: c)
+                if flag.1 { Self.fill(Self.box(fx - 2, 220, 22, 16), flag.2, radius: 4, into: c) }
+                Self.text(flag.0, fx + 9, 232, size: 11.5, weight: .semibold, color: flag.1 ? .dark : .tertiary, align: .center, into: c)
             }
         }
     }
@@ -1167,8 +1170,13 @@ extension PanelFace {
         guard length > 0, view.bar > 0 else { return }
         let accent = RGB.live(view.color)
         let recording = view.showsRecording
-        fill(box(6, 38, 8, 8), accent, radius: 2, into: c)
-        text(view.name, 20, 48, size: 15, weight: .semibold, width: 302, into: c)
+        // The colour square is the clip's colour; with no clip yet there is nothing for it to name.
+        if view.empty == true {
+            text(view.name, 6, 48, size: 15, weight: .semibold, width: 316, into: c)
+        } else {
+            fill(box(6, 38, 8, 8), accent, radius: 2, into: c)
+            text(view.name, 20, 48, size: 15, weight: .semibold, width: 302, into: c)
+        }
         let bars = max(1, ceil(length/view.bar))
         text((recording ? "● REC · " : "") + String(format: "%.0f bars", bars), 474, 48,
              color: recording ? .rec : .secondary, width: 148, align: .right, into: c)
@@ -1679,14 +1687,13 @@ extension PanelFace {
             text(row.title, 14, top + 16, size: 15, weight: row.selected ? .semibold : .medium,
                  color: row.selected ? .text : .secondary, width: 440 - trailing, into: c)
         }
-        text(view.menuHint, 12, 242, size: 12, weight: .medium, color: .tertiary, width: 456, into: c)
     }
 
     private static func drawModGrid(_ view: PigmentsEditorView, into c: CGContext) {
-        text("Mod assign · " + (view.modTarget ?? "touch a knob first"), 12, 102, size: 14, weight: .semibold,
+        text("Mod assign · " + (view.modTarget ?? "no knob touched"), 12, 102, size: 14, weight: .semibold,
              width: 340, into: c)
         if view.modPages > 1 {
-            text(view.modPage == 0 ? "SHIFT: more sources" : "Page 2 · release SHIFT", 468, 102, size: 12, weight: .medium,
+            text("Sources \(view.modPage + 1) of \(view.modPages)", 468, 102, size: 12, weight: .medium,
                  color: .tertiary, width: 130, align: .right, into: c)
         }
         for index in view.chips.indices {

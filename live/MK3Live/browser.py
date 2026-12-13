@@ -765,10 +765,8 @@ class Places:
             load = "Loads into an empty audio slot on %s, scene %d" % (str(track.name)[:24], number)
         elif preset_target:
             load = "Loads onto " + str(track.name)[:24]
-            if container:
-                load += " · push to see presets"
         elif container:
-            load = "Push the 4-D encoder or press Open to browse"
+            load = ""
         elif loadable and track.is_frozen:
             load = "Unfreeze %s to load" % str(track.name)[:24]
         elif loadable and midi_blocked:

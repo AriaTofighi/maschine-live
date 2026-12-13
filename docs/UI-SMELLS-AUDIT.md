@@ -5,19 +5,19 @@ Audit of what MK3 Live draws on the MK3's two 480 × 272 displays, checked again
 
 **Method.** I read the whole renderer ([PanelFace.swift](../mac/PanelKit/PanelFace.swift)) and the Remote Script
 code that supplies labels, footers and toasts. I then rendered 18 representative scenes through the real
-`PanelFace.render()` path, with left and right displays side by side, into [docs/ui-audit/](ui-audit/). The page
+`PanelFace.render()` path, with left and right displays side by side, into [docs/ui-audit/before/](ui-audit/before/). The page
 data was hand-built from the Python page builders, so a few labels are approximate. The layout, colours and
 truncation are the real output.
 
 ## Status: fixed
 
-Everything below has been addressed. The renders in [docs/ui-audit/](ui-audit/) are the "before" state, and
-[docs/ui-audit/after/](ui-audit/after/) shows the same scenes after the fixes (the fixtures still carry a few
-old strings, such as the Pigments footer and toast text, that now come out differently from the host and script).
+Everything below has been addressed. [docs/ui-audit/gallery.html](ui-audit/gallery.html) shows every changed scene
+before and after, side by side: [before/](ui-audit/before/) is rendered from the code just before the fixes and
+[after/](ui-audit/after/) from the fixed code, with the same scenes and each version's own script and host text.
 
 | # | What changed |
 |---|---|
-| A1 | Status tokens claim room in priority order; the lowest-priority ones drop off. `Session!` is now `Session override`. |
+| A1 | Status tokens claim room in priority order; the lowest-priority ones drop off. `Session!` is now `Back to Arrangement`, Live's own name for it. |
 | A2 | Cue names win the ruler in Arrange and the loop editor; a bar number that would collide is skipped. |
 | A3 | The Device page draws `footer` in amber on the right title line, in place of the chain. The script's text is now `Set up Pigments: right-click it › Save as Default Configuration`. |
 | A4 | A long toast wraps onto a second line instead of losing its end. The Pigments rebuild/apply messages lead with the action (`D8 again to …`). |
@@ -25,8 +25,8 @@ old strings, such as the Pigments footer and toast text, that now come out diffe
 | A6 | SHIFT legend rows wrap at their `·` clauses (12 pt, 13 rows per display); an entry never splits across displays. |
 | B | Loop editor: pill row, `Knob 1–4` captions and the `Replace` title detail removed; Position shows the span (`5–8`); Replace/Layer/Punch left out of the status line there (D6/D7 show them); the length detail hides when its D1–D4 button is lit. Device: the status line drops `Locked` on the Device page, and the chain only draws when there's more than one device. No-rack screen: the status line drops the repeated track name, and `Knobs: Pad` no longer appears (D5 stays dark) on a track without a Drum Rack. Mixer: M/S/R are drawn only when on. Drum mode keeps the pad name on the right: it is the one big focus readout, and the script doesn't send the pad's device yet. |
 | C | Permanent hints removed from the loop editor, the no-rack screen and the volume screen; the loop editor's controls moved into the Arrangement PATTERN legend entry. Browser hides `.adg` / `.adv` / `.amxd` / `.alc`. Arrange buttons read `Wide` (lit when on), `4 rows` / `6 rows`, `◀ Arrangement`. Guide copy rewritten. The Pigments filter-label mismatch was an artifact of my fixture: the host already sends `Any type` / `Any character` / `Any bank`, so nothing changed there. |
-| D | Knob and loop-editor cards fill only while touched, and missing parameters draw nothing. The Pigments comment is plain wrapped text with no box unless a waveform is shown. Eyebrows removed (`Selected track`, `Pad ·`, `Drum Rack`, `Maschine Live`, `Buttons on this page`). Drum pads show the note only on empty pads. |
-| E | Before Live connects, the right display shows `Set up Live` with the Settings path. |
+| D | Knob and loop-editor cards fill only while touched, and missing parameters draw nothing. The Pigments comment is plain wrapped text with no box unless a waveform is shown. Eyebrows removed (`Selected track`, `Pad ·`, `Drum Rack`, `Buttons on this page`). Drum pads show the note only on empty pads. |
+| E | Kept as it was, by preference: both displays show `Maschine Live / Waiting for Live`. Its background is now a choice (View › Waiting Screen Background, or right-click either on-screen display): None, the default animation, or any image or GIF. |
 
 ## Verdict
 

@@ -65,13 +65,34 @@ class Looper:
         bar = bar_length(song)
         loop_start = float(getattr(song, "loop_start", 0.0) or 0.0)
         loop_length = float(getattr(song, "loop_length", 0.0) or 0.0)
+        clock = self.playhead_clock(song, loop_start=loop_start, loop_length=loop_length)
+        playhead = clock["playheadBeat"] if "playheadBeat" in clock else float(getattr(song, "current_song_time", 0.0) or 0.0)
         return dict(bars=self.bars, overdub=self.overdub, grid=self.grid, triplet=self.triplet,
                     strength=int(STRENGTHS[self.strength] * 100), gridLabel=self.grid_label(),
                     recordQuantize=record_q != 0,
                     loopStart=round(loop_start, 2), loopLength=round(loop_length, 2), bar=bar,
-                    playhead=round(float(getattr(song, "current_song_time", 0.0) or 0.0), 2),
+                    playhead=round(playhead, 2),
+                    **clock,
                     punchIn=bool(getattr(song, "punch_in", False)),
                     punchOut=bool(getattr(song, "punch_out", False)))
+
+    def playhead_clock(self, song, *, loop_start=None, loop_length=None):
+        """The song position with its read time, so the PATTERN view can move its playhead between snapshots."""
+        from .clip_view import PlayheadAnchor
+        if getattr(self, "anchor", None) is None:
+            self.anchor = PlayheadAnchor()
+        try:
+            beat = float(getattr(song, "current_song_time", 0.0) or 0.0)
+            loop_on = bool(getattr(song, "loop", False))
+            if loop_start is None:
+                loop_start = float(getattr(song, "loop_start", 0.0) or 0.0)
+            if loop_length is None:
+                loop_length = float(getattr(song, "loop_length", 0.0) or 0.0)
+            wrap = loop_length if loop_on and loop_length > 0 else None
+            data = self.anchor.read((loop_on, loop_start, loop_length), beat, bool(song.is_playing), float(song.tempo), wrap=wrap)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return {}
+        return dict(playheadBeat=data["beat"], playheadNs=data["anchorNs"], playing=data["playing"], tempo=data["tempo"])
 
     def apply_setting(self, cmd, song):
         """PATTERN and EVENTS menus. Returns (ok, message)."""

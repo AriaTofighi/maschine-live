@@ -7,6 +7,7 @@ from .param_io import same
 from .banks import param_norm
 from .step import undo_step
 from .drums import visible_rack
+from .clip_view import PlayheadAnchor
 
 ROUTES = ("input_routing_type", "input_routing_channel", "output_routing_type", "output_routing_channel")
 NAMES = ("Drums", "Kick", "Bass", "Keys", "Lead", "Pad", "Vocal", "FX", "Resample")
@@ -55,6 +56,7 @@ class Studio:
         self.wave = False
         self.morph = None
         self.bars = 4
+        self.anchor = PlayheadAnchor()
 
     def open(self, kind, pages):
         self.stop_pass()
@@ -263,9 +265,15 @@ class Studio:
                         int(n.note_id in ids),
                     )
                 ]
+        clock = None
+        if k == "Events":
+            clock = self.playhead_clock(song, c)
+        elif k == "Automation" and picture and len(picture) > 3:
+            clock = self.playhead_clock(song, c, allow_audio=True)
         return dict(
             mode="Channel",
             workspace=k,
+            playheadClock=clock,
             title=k,
             subtitle=str(header)[:30],
             footer=("Writing pass" if self.automation_pass else "Arrangement pass" if pages.arranger
@@ -497,6 +505,27 @@ class Studio:
         except arrangement.LIVE_ERRORS as err:
             pages.notice = str(err)[:70] or "Live refused the edit"
             return False
+
+    def playhead_clock(self, song, clip, *, allow_audio=False):
+        """Where the edited clip is playing, in beats from the start of what Events/Automation draws."""
+        if clip is None or (not allow_audio and not getattr(clip, "is_midi_clip", False)):
+            return None
+        try:
+            lo, hi = (clip.loop_start, clip.loop_end) if clip.looping else (0.0, clip.length)
+            lo, hi = float(lo), float(hi)
+            if hi <= lo:
+                return None
+            recording = bool(getattr(clip, "is_recording", False) or getattr(clip, "is_overdubbing", False))
+            playing = bool(song.is_playing and (getattr(clip, "is_playing", False) or recording))
+            span = hi - lo
+            pos = float(getattr(clip, "playing_position", lo) or lo) - lo
+            beat = (max(0.0, pos) % span) if playing else 0.0
+            tempo = float(song.tempo)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return None
+        data = dict(self.anchor.read((clip, lo, hi), round(beat, 4), playing, tempo, wrap=span))
+        data["length"] = span
+        return data
 
     # The 4-D encoder's turn: the knob that picks from a list or moves a cursor on this page.
     ENCODER_KNOB = {"Events": 0, "Chain": 0, "Slices": 2}

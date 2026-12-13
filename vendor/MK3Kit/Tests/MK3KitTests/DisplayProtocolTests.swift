@@ -107,4 +107,25 @@ final class DisplayProtocolTests: XCTestCase {
         MK3DisplayProtocol.writeTransfer(display: 0, pixels565: pixels, x: 0..<4, y: 0..<2, into: scratch)
         XCTAssertEqual(scratch as Data, MK3DisplayProtocol.transfer(display: 0, pixels565: pixels, x: 0..<4, y: 0..<2))
     }
+
+    func testPartialRectConversionMatchesFullConversion() {
+        let canvas = MK3DisplayProtocol.makeCanvas()
+        canvas.setFillColor(red: 0.1, green: 0.2, blue: 0.3, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 480, height: 272))
+        for bigEndian in [true, false] {
+            var pixels = MK3DisplayProtocol.rgb565(from: canvas, bigEndian: bigEndian)
+            // Draw a narrow 2px vertical strip (playhead) and a wider 18px box (SIMD + tail).
+            canvas.setFillColor(red: 0.25, green: 0.85, blue: 0.43, alpha: 1)
+            canvas.fill(CGRect(x: 101, y: 30, width: 2, height: 180))
+            canvas.setFillColor(red: 0.9, green: 0.3, blue: 0.2, alpha: 1)
+            canvas.fill(CGRect(x: 240, y: 80, width: 18, height: 40))
+            MK3DisplayProtocol.rgb565(from: canvas,
+                                      rect: MK3DisplayProtocol.DirtyRect(x: 101..<103, y: 62..<242),
+                                      bigEndian: bigEndian, into: &pixels)
+            MK3DisplayProtocol.rgb565(from: canvas,
+                                      rect: MK3DisplayProtocol.DirtyRect(x: 240..<258, y: 152..<192),
+                                      bigEndian: bigEndian, into: &pixels)
+            XCTAssertEqual(pixels, MK3DisplayProtocol.rgb565(from: canvas, bigEndian: bigEndian))
+        }
+    }
 }

@@ -172,7 +172,17 @@ public final class MK3DisplayEngine {
                     for rect in b where !rect.isEmpty && !combined.contains(rect) {
                         combined.append(rect)
                     }
-                    merged = combined.count <= 4 ? combined : nil
+                    if combined.count <= 4 {
+                        merged = combined
+                    } else if let first = combined.first {
+                        let minX = combined.reduce(first.x.lowerBound) { min($0, $1.x.lowerBound) }
+                        let maxX = combined.reduce(first.x.upperBound) { max($0, $1.x.upperBound) }
+                        let minY = combined.reduce(first.y.lowerBound) { min($0, $1.y.lowerBound) }
+                        let maxY = combined.reduce(first.y.upperBound) { max($0, $1.y.upperBound) }
+                        merged = [MK3DisplayProtocol.DirtyRect(x: minX..<maxX, y: minY..<maxY)]
+                    } else {
+                        merged = []
+                    }
                 } else {
                     merged = nil
                 }
@@ -345,7 +355,9 @@ public final class MK3DisplayEngine {
                         let maxY = tightened.map(\.y.upperBound).max()!
                         let unionPixels = (maxX - minX) * (maxY - minY)
                         let splitPixels = tightened.reduce(0) { $0 + $1.x.count * $1.y.count }
-                        regionsToSend = splitPixels * 2 < unionPixels ? tightened : [(minX..<maxX, minY..<maxY)]
+                        // Merge nearby strips (such as consecutive playhead steps) into one atomic blit.
+                        regionsToSend = (unionPixels - splitPixels > 4096 && splitPixels * 2 < unionPixels)
+                            ? tightened : [(minX..<maxX, minY..<maxY)]
                     } else {
                         regionsToSend = tightened
                     }

@@ -117,7 +117,7 @@ final class PageControls: NSObject {
     private var tokens = [Int: String]() { didSet { updateRenewal() } }
     var clockOffset: Double?
     private var anchor: BeatAnchor?
-    private lazy var ledTimer = MainLoopTimer(every: 1/60) { [weak self] in self?.advance() }
+    private lazy var ledTimer = MainLoopTimer(every: 1/60, tolerance: 0) { [weak self] in self?.advance() }
     private(set) var playhead: Int?
 
     // Modifiers & decoupled modes
@@ -270,7 +270,11 @@ final class PageControls: NSObject {
 
     private func advance() {
         let step = clockOffset.flatMap { anchor?.hidPad(at: DispatchTime.now().uptimeNanoseconds, offset: $0) }
-        if playhead != step { playhead = step; host.updateLEDs() }
+        if playhead != step {
+            playhead = step
+            host.updateLEDs()
+            host.updateStepPlayhead(step)
+        }
     }
 
     @objc func choose() { select(modes.indices.contains(chooser.selectedSegment) ? modes[chooser.selectedSegment] : "Drum") }

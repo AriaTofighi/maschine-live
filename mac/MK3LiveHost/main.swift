@@ -103,7 +103,14 @@ final class Host: NSObject, NSApplicationDelegate {
     var deviceLocked = false
     var follow = false
     var showClipOnDrum = true
-    private lazy var timeline = MainLoopTimer(every: 1/30) { [weak self] in self?.advanceTimeline() }
+    // Playheads move at the displays' 60 Hz; each step redraws only its affected strips or cells.
+    private lazy var timeline = MainLoopTimer(every: 1/60, tolerance: 0) { [weak self] in self?.advanceTimeline() }
+    private var clipSmoother = PlayheadSmoother()
+    private var arrangeSmoother = PlayheadSmoother()
+    private var loopSmoother = PlayheadSmoother()
+    private var eventsSmoother = PlayheadSmoother()
+    private var lastDevicePadLabels: [String]?
+    private var lastTooltipKey: (page: String, soft: [String], arranger: Bool)?
     var clipView: ClipViewData?
     var arranger = false
     var backToArranger = false
@@ -347,6 +354,12 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.deviceLocked = false
                 self.follow = false
                 self.clipView = nil
+                self.clipSmoother.reset()
+                self.arrangeSmoother.reset()
+                self.loopSmoother.reset()
+                self.eventsSmoother.reset()
+                self.lastDevicePadLabels = nil
+                self.lastTooltipKey = nil
                 self.arranger = false
                 self.backToArranger = false
                 self.punchIn = false
@@ -780,8 +793,27 @@ final class Host: NSObject, NSApplicationDelegate {
         if let cap = state.canCaptureMidi { self.canCaptureMidi = cap }
         if let re = state.reEnableAuto { self.reEnableAuto = re }
         if let p = state.canMakePlayable { self.canMakePlayable = p }
-        if let l = state.looper { self.looper = l }
-        self.clipView = state.clipView
+        if var l = state.looper {
+            if let beat = l.playheadBeat, let ns = l.playheadNs, let bpm = l.tempo {
+                let loopWrap = (looping && (l.loopLength ?? 0) > 0) ? l.loopLength : nil
+                l.playheadBeat = loopSmoother.beat(beat, anchorNs: ns, tempo: bpm, playing: l.playing == true,
+                                                   wrap: loopWrap, loopStart: loopWrap != nil ? l.loopStart : nil)
+            } else {
+                loopSmoother.reset()
+            }
+            self.looper = l
+        }
+        var clip = state.clipView
+        if let c = clip {
+            var hasher = Hasher()
+            hasher.combine(c.name); hasher.combine(c.loopStart); hasher.combine(c.loopEnd); hasher.combine(c.audio)
+            let wrap = c.looping == false ? nil : (c.loopEnd - c.loopStart)
+            clip?.beat = clipSmoother.beat(c.beat, anchorNs: c.anchorNs, tempo: c.tempo, playing: c.playing,
+                                           wrap: wrap, key: hasher.finalize())
+        } else {
+            clipSmoother.reset()
+        }
+        self.clipView = clip
         controls.selectClipWaveformFile(state.clipView?.audio == true ? state.clipView?.filePath : nil)
         if let cues = state.page?.arrange?.cues { self.lastArrangeCues = cues }
         if let previous = take, previous.state == "count-in",
@@ -823,7 +855,23 @@ final class Host: NSObject, NSApplicationDelegate {
         decoupledPadChords = state.padChords
         decoupledPadLabels = state.padLabels
         nextLayout = state.drums
-        if let page = state.page, controls.page != page || controls.waitingForMode { controls.receive(page) }
+        var page = state.page
+        if let a = page?.arrange {
+            let loopWrap = (a.loopOn && a.loopLength > 0) ? a.loopLength : nil
+            page?.arrange?.beat = arrangeSmoother.beat(a.beat, anchorNs: a.anchorNs, tempo: a.tempo, playing: a.playing,
+                                                       wrap: loopWrap, loopStart: loopWrap != nil ? a.loopStart : nil)
+        } else {
+            arrangeSmoother.reset()
+        }
+        if let k = page?.playheadClock {
+            var hasher = Hasher()
+            hasher.combine(page?.workspace); hasher.combine(page?.subtitle); hasher.combine(k.length)
+            page?.playheadClock?.beat = eventsSmoother.beat(k.beat, anchorNs: k.anchorNs, tempo: k.tempo, playing: k.playing,
+                                                            wrap: k.length, key: hasher.finalize())
+        } else {
+            eventsSmoother.reset()
+        }
+        if let page, controls.page != page || controls.waitingForMode { controls.receive(page) }
         pigmentsEditor.receive(page: controls.page)
         nativeEditor.receive(page: controls.page)
         if !changed.isDisjoint(with: [.drums, .page, .padMode, .padNotes, .padChords]) {
@@ -944,20 +992,29 @@ final class Host: NSObject, NSApplicationDelegate {
             status.knobScope.map { "Knobs: \($0)" } ?? "", status.drumClipAvailable ? "Clip" : "", "",
             status.canMakePlayable ? "Make playable" : ""
         ]
+        let now = DispatchTime.now().uptimeNanoseconds
         if !continuous {
             let soft = mode == "Drum" ? drumLabels
                 : activeEditor.map { $0.buttonLabels() } ?? controls.page?.softLabels ?? []
+            let labels: [String]
             if let pads = controls.page?.pads, pads.count == 16 {
-                device.setPadLabels(pads)
-            } else if ["Keys", "Chords"].contains(activePadMode), let labels = decoupledPadLabels, labels.count == 16 {
-                device.setPadLabels(labels)
+                labels = pads
+            } else if ["Keys", "Chords"].contains(activePadMode), let dec = decoupledPadLabels, dec.count == 16 {
+                labels = dec
             } else if activePadMode == "Drum", let layout, layout.hasRack {
-                device.setPadLabels((0..<16).map { layout.pads[PadBank.printedIndex($0)].name })
+                labels = (0..<16).map { layout.pads[PadBank.printedIndex($0)].name }
             } else {
-                device.setPadLabels([])
+                labels = []
             }
-            device.updateTooltips(page: guidePage, softLabels: soft,
-                                  arranger: arranger)
+            if lastDevicePadLabels != labels {
+                lastDevicePadLabels = labels
+                device.setPadLabels(labels)
+            }
+            let tipKey = (page: guidePage, soft: soft, arranger: arranger)
+            if lastTooltipKey.map({ $0.page != tipKey.page || $0.soft != tipKey.soft || $0.arranger != tipKey.arranger }) ?? true {
+                lastTooltipKey = tipKey
+                device.updateTooltips(page: tipKey.page, softLabels: tipKey.soft, arranger: tipKey.arranger)
+            }
         }
         if let layout, !layout.target.isEmpty || layout.hasRack {
             let selectedIndex = layout.hasRack
@@ -997,7 +1054,10 @@ final class Host: NSObject, NSApplicationDelegate {
             } else {
                 var page = pigmentsLabels(page)
                 if page.workspace == "Slices" { page.samplePeaks = controls.waveform?.peaks }
-                page.arrangementColumn = page.arrange?.column(at: DispatchTime.now().uptimeNanoseconds, offset: controls.clockOffset)
+                page.arrangementColumn = page.arrange?.column(at: now, offset: controls.clockOffset)
+                page.arrangePlayheadLabel = controls.showsArrangeHud ? page.arrange?.playheadBarBeat(at: now, offset: controls.clockOffset) : nil
+                page.eventsColumn = eventsColumn(page, at: now)
+                if page.mode == "Step" { page.stepPlayhead = controls.playhead }
                 liveFaces = [.controls(page, panel: 0, status: status), .controls(page, panel: 1, status: status)]
                 if page.mode == "Device", let editor = activeEditor {
                     let view = editor.view(rows: page.rows ?? [], touched: controls.touched, shift: shiftHeld)
@@ -1016,13 +1076,14 @@ final class Host: NSObject, NSApplicationDelegate {
             let active = mode == "Drum" ? (sound?.scope == "Kit" ? [4, 5] : [5]) : controls.page?.softActive ?? []
             var displayClip = clipView
             displayClip?.waveform = controls.clipWaveform
-            let beat = displayClip?.playheadBeat(at: DispatchTime.now().uptimeNanoseconds, clockOffset: controls.clockOffset)
+            let beat = displayClip?.playheadBeat(at: now, clockOffset: controls.clockOffset)
             let recording = displayClip?.recording == true || displayClip?.overdub == true
             liveFaces[1] = .clipView(displayClip, playhead: beat, heldPitches: recording ? bank.activePitches : [],
                                      softLabels: Array(labels.dropFirst(4)),
                                      softActive: Set(active.filter { $0 >= 4 }.map { $0 - 4 }), status: status)
         }
         if controls.patternHeld && arranger {
+            let pos = patternPlayhead(at: now)
             let hud = PanelFace.PatternHUD(
                 startBar: looper.startBar,
                 endBar: looper.endBar,
@@ -1030,8 +1091,8 @@ final class Host: NSObject, NSApplicationDelegate {
                 loopStart: looper.loopStart ?? 0,
                 loopLength: looper.loopLength ?? (Double(looper.bars) * (looper.bar ?? 4)),
                 bar: looper.bar ?? 4,
-                playhead: looper.playhead ?? 0,
-                playheadLabel: looper.playheadBarBeat,
+                playhead: pos,
+                playheadLabel: patternPlayheadLabel(pos),
                 looping: looping,
                 overdub: looper.overdub,
                 punchIn: punchIn || (looper.punchIn == true),
@@ -1069,14 +1130,73 @@ final class Host: NSObject, NSApplicationDelegate {
             case let .controls(current, panel, status) where current.mode == "Arrange":
                 var page = current
                 let column = page.arrange?.column(at: now, offset: controls.clockOffset)
-                guard page.arrangementColumn != column else { continue }
+                let label = status?.arrangeHudActive == true ? page.arrange?.playheadBarBeat(at: now, offset: controls.clockOffset) : nil
+                guard page.arrangementColumn != column || page.arrangePlayheadLabel != label else { continue }
                 page.arrangementColumn = column
+                page.arrangePlayheadLabel = label
                 liveFaces[i] = .controls(page, panel: panel, status: status)
+            case let .controls(current, panel, status) where current.workspace == "Events" || current.workspace == "Automation":
+                var page = current
+                let column = eventsColumn(page, at: now)
+                guard page.eventsColumn != column else { continue }
+                page.eventsColumn = column
+                liveFaces[i] = .controls(page, panel: panel, status: status)
+            case let .patternHUD(hud, panel, status):
+                var next = hud
+                next.playhead = patternPlayhead(at: now)
+                next.playheadLabel = patternPlayheadLabel(next.playhead)
+                guard (panel == 0 && next.playheadColumn != hud.playheadColumn)
+                        || (panel == 1 && next.playheadLabel != hud.playheadLabel) else { continue }
+                liveFaces[i] = .patternHUD(next, panel: panel, status: status)
             default: continue
             }
             changed = true
         }
         if changed { refreshPanels(continuous: true) }
+    }
+
+    /// Updates the Step sequencer playhead cell on the left display in lockstep with the pad LEDs.
+    func updateStepPlayhead(_ step: Int?) {
+        guard !liveFaces.isEmpty,
+              case let .controls(current, 0, status) = liveFaces[0],
+              current.mode == "Step",
+              current.stepPlayhead != step else { return }
+        var page = current
+        page.stepPlayhead = step
+        liveFaces[0] = .controls(page, panel: 0, status: status)
+        refreshPanels(continuous: true)
+    }
+
+    /// Events (0..<896 across both displays) or Automation (448..<896 on panel 1), or nil while stopped/empty.
+    func eventsColumn(_ page: ControlPage, at now: UInt64) -> Int? {
+        guard let clock = page.playheadClock, clock.playing,
+              let length = clock.length, length > 0 else { return nil }
+        let position = clock.position(at: now, offset: controls.clockOffset)
+        if page.workspace == "Events", page.picture != nil {
+            return max(0, min(895, Int(896 * position / length)))
+        }
+        if page.workspace == "Automation", (page.picture?.count ?? 0) > 3 {
+            return 448 + max(0, min(447, Int(448 * position / length)))
+        }
+        return nil
+    }
+
+    /// The song position the PATTERN view shows, moving on from Live's last reading while playing.
+    func patternPlayhead(at now: UInt64) -> Double {
+        guard let beat = looper.playheadBeat, let ns = looper.playheadNs, let bpm = looper.tempo else { return looper.playhead ?? 0 }
+        var position = PlayheadClock(beat: beat, tempo: bpm, playing: looper.playing == true, anchorNs: ns)
+            .position(at: now, offset: controls.clockOffset)
+        if looping, let start = looper.loopStart, let length = looper.loopLength, length > 0,
+           beat < start + length, position >= start + length {
+            position = start + (position - start).truncatingRemainder(dividingBy: length)
+        }
+        return position
+    }
+
+    private func patternPlayheadLabel(_ position: Double) -> String {
+        var settings = looper
+        settings.playhead = position
+        return settings.playheadBarBeat
     }
 
     @objc func changeVelocity() {
@@ -1403,12 +1523,22 @@ final class Host: NSObject, NSApplicationDelegate {
     }
 
     static func convertRows(_ canvas: CGContext, _ dirtyRegions: [MK3DisplayProtocol.DirtyRect], into pixels: inout [UInt8]) {
-        // Meter bars and playhead strips often cover exactly the same rows.
+        // Convert only the dirty rects themselves; merge full-width row bands into contiguous SIMD spans.
+        let width = MK3DisplayProtocol.width
+        var fullRows = [Range<Int>]()
+        for region in dirtyRegions where !region.isEmpty {
+            if region.x.lowerBound == 0 && region.x.upperBound == width {
+                fullRows.append(region.y)
+            } else {
+                MK3DisplayProtocol.rgb565(from: canvas, rect: region, into: &pixels)
+            }
+        }
+        guard !fullRows.isEmpty else { return }
         var convertedThrough = 0
-        for region in dirtyRegions.sorted(by: { $0.y.lowerBound < $1.y.lowerBound }) {
-            let start = max(convertedThrough, region.y.lowerBound)
-            guard start < region.y.upperBound else { continue }
-            convertedThrough = region.y.upperBound
+        for rows in fullRows.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            let start = max(convertedThrough, rows.lowerBound)
+            guard start < rows.upperBound else { continue }
+            convertedThrough = rows.upperBound
             MK3DisplayProtocol.rgb565(from: canvas, rows: start..<convertedThrough, into: &pixels)
         }
     }
@@ -1667,7 +1797,13 @@ final class Host: NSObject, NSApplicationDelegate {
         timeline.active = visible && livePlaying && benchTimer == nil && wantedFaces.contains { face in
             switch face {
             case let .clipView(view, _, _, _, _, _): return view?.playing == true
-            case let .controls(page, _, _): return page.mode == "Arrange" && page.arrange != nil
+            case let .controls(page, _, _):
+                return (page.mode == "Arrange" && page.arrange?.playing == true)
+                    || (page.playheadClock?.playing == true && (
+                        (page.workspace == "Events" && page.picture != nil) ||
+                        (page.workspace == "Automation" && (page.picture?.count ?? 0) > 3)
+                    ))
+            case .patternHUD: return looper.playing == true
             default: return false
             }
         }
@@ -1702,7 +1838,8 @@ final class Host: NSObject, NSApplicationDelegate {
         guard visible else { return }
         let changed = wantedFaces.indices.filter { !wantedFaces[$0].rendersSame(as: submittedFaces[$0]) }
         guard !changed.isEmpty else { return }
-        if !continuous { urgentRender = true }
+        let playheadOnly = changed.allSatisfy { wantedFaces[$0].movesOnlyPlayhead(after: submittedFaces[$0]) }
+        if !continuous && !playheadOnly { urgentRender = true }
         guard !renderPending else { return }
         if !urgentRender && DispatchTime.now() < nextRender {
             if scheduledRender == nil {
@@ -1719,7 +1856,8 @@ final class Host: NSObject, NSApplicationDelegate {
         scheduledRender = nil
         urgentRender = false
         renderPending = true
-        nextRender = .now() + .milliseconds(33)
+        // Playhead steps redraw tiny strips/cells so they glide at 60 Hz without beating against the 16.67 ms timer.
+        nextRender = .now() + .milliseconds(playheadOnly ? 12 : 33)
         let faces = wantedFaces
         let sendToHardware = panelReady
         for panel in changed {

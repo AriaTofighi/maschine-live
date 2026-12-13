@@ -132,35 +132,41 @@ public enum MK3DisplayProtocol {
         return out
     }
 
+    private static func convertSpan(_ rgba: UnsafePointer<UInt8>, pixelCount: Int, bigEndian: Bool,
+                                    destBase: UnsafeMutablePointer<UInt8>) {
+        // Native little-endian words hold 0xAABBGGRR on supported Macs.
+        var i = 0
+        while i + 8 <= pixelCount {
+            let words = UnsafeRawPointer(rgba + i * 4).loadUnaligned(as: SIMD8<UInt32>.self)
+            let red = (words & 0xf8) &<< 8
+            let green = (words & 0xfc00) &>> 5
+            let blue = (words & 0xf80000) &>> 19
+            let packed = SIMD8<UInt16>(truncatingIfNeeded: red | green | blue)
+            let ordered = bigEndian ? ((packed &<< 8) | (packed &>> 8)) : packed
+            UnsafeMutableRawPointer(destBase + i * 2).storeBytes(of: ordered, as: SIMD8<UInt16>.self)
+            i += 8
+        }
+        while i < pixelCount {
+            let r = Int(rgba[i * 4])
+            let g = Int(rgba[i * 4 + 1])
+            let b = Int(rgba[i * 4 + 2])
+            let v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+            if bigEndian {
+                destBase[i * 2] = UInt8((v >> 8) & 0xFF)
+                destBase[i * 2 + 1] = UInt8(v & 0xFF)
+            } else {
+                destBase[i * 2] = UInt8(v & 0xFF)
+                destBase[i * 2 + 1] = UInt8((v >> 8) & 0xFF)
+            }
+            i += 1
+        }
+    }
+
     private static func convert(_ rgba: UnsafePointer<UInt8>, pixelCount: Int, bigEndian: Bool,
                                 into out: inout [UInt8], destinationPixelOffset: Int = 0) {
         out.withUnsafeMutableBufferPointer { buf in
-            let destBase = buf.baseAddress! + destinationPixelOffset * 2
-            // Native little-endian words hold 0xAABBGGRR on supported Macs.
-            var i = 0
-            while i + 8 <= pixelCount {
-                let words = UnsafeRawPointer(rgba + i * 4).loadUnaligned(as: SIMD8<UInt32>.self)
-                let red = (words & 0xf8) &<< 8
-                let green = (words & 0xfc00) &>> 5
-                let blue = (words & 0xf80000) &>> 19
-                let packed = SIMD8<UInt16>(truncatingIfNeeded: red | green | blue)
-                let ordered = bigEndian ? ((packed &<< 8) | (packed &>> 8)) : packed
-                UnsafeMutableRawPointer(destBase + i * 2).storeBytes(of: ordered, as: SIMD8<UInt16>.self)
-                i += 8
-            }
-            for i in i..<pixelCount {
-                let r = Int(rgba[i * 4])
-                let g = Int(rgba[i * 4 + 1])
-                let b = Int(rgba[i * 4 + 2])
-                let v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
-                if bigEndian {
-                    destBase[i * 2] = UInt8((v >> 8) & 0xFF)
-                    destBase[i * 2 + 1] = UInt8(v & 0xFF)
-                } else {
-                    destBase[i * 2] = UInt8(v & 0xFF)
-                    destBase[i * 2 + 1] = UInt8((v >> 8) & 0xFF)
-                }
-            }
+            convertSpan(rgba, pixelCount: pixelCount, bigEndian: bigEndian,
+                        destBase: buf.baseAddress! + destinationPixelOffset * 2)
         }
     }
 
@@ -205,6 +211,29 @@ public enum MK3DisplayProtocol {
         let count = clamped.count * width
         let data = canvas.data!.assumingMemoryBound(to: UInt8.self) + startPixel * 4
         convert(data, pixelCount: count, bigEndian: bigEndian, into: &pixels, destinationPixelOffset: startPixel)
+    }
+
+    /// Converts only `rect` (in top-down bitmap buffer order) from `canvas` into `pixels`.
+    public static func rgb565(from canvas: CGContext, rect: DirtyRect, bigEndian: Bool = true, into pixels: inout [UInt8]) {
+        guard !rect.isEmpty else { return }
+        if rect.x.lowerBound == 0 && rect.x.upperBound == width {
+            rgb565(from: canvas, rows: rect.y, bigEndian: bigEndian, into: &pixels)
+            return
+        }
+        precondition(pixels.count == payloadBytes)
+        precondition(canvas.width == width && canvas.height == height && canvas.bytesPerRow == width * 4,
+                     "MK3DisplayProtocol: 画布必须由 makeCanvas() 创建")
+        let baseRgba = canvas.data!.assumingMemoryBound(to: UInt8.self)
+        let colStart = rect.x.lowerBound
+        let colCount = rect.x.count
+        pixels.withUnsafeMutableBufferPointer { buf in
+            let destBase = buf.baseAddress!
+            for y in rect.y {
+                let startPixel = y * width + colStart
+                convertSpan(baseRgba + startPixel * 4, pixelCount: colCount, bigEndian: bigEndian,
+                            destBase: destBase + startPixel * 2)
+            }
+        }
     }
 
     /// Converts any `CGImage` to 480×272 RGB565, stretching it to fill the screen.

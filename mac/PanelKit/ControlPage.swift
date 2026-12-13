@@ -174,9 +174,17 @@ public struct ControlPage: Decodable, Equatable {
     public let canDrillIn: Bool?
     public let pads: [String]?
     public let clock: BeatAnchor?
+    /// Step: the active HID pad index (0..<16) highlighted as the playhead on the left display.
+    public var stepPlayhead: Int?
+    /// Events / Automation: where the edited clip is playing, in beats from the start of the drawn window.
+    public var playheadClock: PlayheadClock?
+    /// Events (0..<896 across both panels) or Automation (448..<896 on panel 1): playhead column, set as it moves.
+    public var eventsColumn: Int?
     /// What the sound knobs edit on a pad page: "Kit", a drum pad's name, "Instrument" or "Track".
     public var arrange: ArrangeData?
     public var arrangementColumn: Int?
+    /// Arrange knob HUD: live bar.beat readout for Knob 4 ("Playhead") while the HUD is shown.
+    public var arrangePlayheadLabel: String?
     public var picture: [Double]?
     public var samplePeaks: [Float]?
     public let scope: String?
@@ -196,7 +204,7 @@ public struct ControlPage: Decodable, Equatable {
                            routingNotice: nil, lights: nil, padColors: nil, velocities: nil, columns: nil,
                            columnColors: nil, scenes: nil, softKeys: nil, softLabels: nil, softActive: nil,
                            banks: nil, activeBank: nil, deviceChain: nil, activeDevice: nil, deviceLocked: nil,
-                           inRack: nil, canDrillIn: nil, pads: nil, clock: nil, scope: nil, track: nil)
+                           inRack: nil, canDrillIn: nil, pads: nil, clock: nil, playheadClock: nil, scope: nil, track: nil)
     }
 
     /// The same page with knob labels renamed, such as Pigments' "Macro 1" to the preset's macro name.

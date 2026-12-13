@@ -67,6 +67,21 @@ class StudioTests(unittest.TestCase):
         gen = pages.snapshot(self.song)["generation"]
         self.assertFalse(pages.apply(dict(action="page.axis", axis="horizontal", delta=1, generation=gen), self.song))
 
+    def test_events_sends_where_the_clip_is_playing(self):
+        studio = Studio()
+        self.song.tempo = 120.0
+        clip = Obj(is_midi_clip=True, looping=True, loop_start=4.0, loop_end=12.0, length=16.0,
+                   is_playing=True, playing_position=6.5)
+        clock = studio.playhead_clock(self.song, clip)
+        self.assertEqual((clock["beat"], clock["length"], clock["playing"], clock["tempo"]), (2.5, 8.0, True, 120.0))
+        self.song.is_playing = False
+        self.assertFalse(studio.playhead_clock(self.song, clip)["playing"])
+        self.assertIsNone(studio.playhead_clock(self.song, Obj(is_midi_clip=False)))
+        self.song.is_playing = True
+        audio = Obj(is_midi_clip=False, looping=True, loop_start=0.0, loop_end=8.0, length=8.0,
+                    is_playing=True, playing_position=3.0)
+        self.assertEqual(studio.playhead_clock(self.song, audio, allow_audio=True)["beat"], 3.0)
+
     def test_velocity_ramp(self):
         notes = [Obj(velocity=65, start_time=x) for x in range(3)]
         clip = Obj(looping=True, loop_start=0, loop_end=4, apply_note_modifications=lambda v: None)

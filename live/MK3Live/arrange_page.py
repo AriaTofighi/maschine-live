@@ -171,7 +171,8 @@ class ArrangePage:
             [label8, self._format_param(pages, param8)],
         ]
         cues = [[round(t, 3), name] for t, name in arrangement.cue_points(song)[:32]]
-        data = dict(self.anchor.read(loop, beat, bool(song.is_playing), float(song.tempo)),
+        loop_wrap = loop[2] if loop[0] and loop[2] > 0 else None
+        data = dict(self.anchor.read(loop, beat, bool(song.is_playing), float(song.tempo), wrap=loop_wrap),
                     viewStart=self.view_start, viewBars=self.view_bars, bar=bar, wide=self.wide, dense=self.dense, rows=self.rows,
                     totalTracks=len(all_visible), trackOffset=self.track_offset, loopOn=loop[0],
                     loopStart=loop[1], loopLength=loop[2], recording=bool(song.is_playing and song.record_mode),

@@ -28,6 +28,11 @@ public struct LoopSettings: Decodable, Equatable {
     public var playhead: Double?
     public var punchIn: Bool?
     public var punchOut: Bool?
+    /// `playheadBeat` was read at Live's monotonic `playheadNs`; the PATTERN view moves on from there.
+    public var playheadBeat: Double?
+    public var playheadNs: UInt64?
+    public var playing: Bool?
+    public var tempo: Double?
 
     public init(bars: Int = 2, overdub: Bool = true, grid: Int = 2, triplet: Bool = false, strength: Int = 100,
                 gridLabel: String = "1/16", recordQuantize: Bool = false,

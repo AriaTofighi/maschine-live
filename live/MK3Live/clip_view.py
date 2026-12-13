@@ -16,14 +16,21 @@ class PlayheadAnchor:
         self.key = self.data = None
         self.next_refresh = 0.
 
-    def read(self, key, beat, playing, tempo):
+    def read(self, key, beat, playing, tempo, wrap=None):
         now = time.monotonic_ns()
         signature = (key, playing, tempo, None if playing else beat)
         try:
             unchanged = signature == self.key
         except (RuntimeError, TypeError, ValueError):
             unchanged = False  # Live can invalidate a clip handle between snapshots.
-        if not unchanged or playing and now >= self.next_refresh:
+        if unchanged and playing and now < self.next_refresh and self.data is not None:
+            predicted = self.data["beat"] + max(0.0, (now - self.data["anchorNs"]) / 1e9) * tempo / 60.0
+            error = beat - predicted
+            if wrap and wrap > 0:
+                error = (error + wrap * 0.5) % wrap - wrap * 0.5
+            if abs(error) < 0.25:
+                return self.data
+        if not unchanged or playing:
             self.key = signature
             self.data = dict(beat=beat, playing=playing, tempo=tempo, anchorNs=now)
             self.next_refresh = now + int(PLAYHEAD_REFRESH_INTERVAL * 1e9)
@@ -162,7 +169,8 @@ class ClipViewReader:
                 beat = max(0., float(getattr(clip, "playing_position", start) or start) - start)
             if is_audio:
                 loop_key = (clip, start, end, origin, pages.arranger, "audio")
-                return dict(self.anchor.read(loop_key, beat % (end-start), playing, float(song.tempo)),
+                span = end - start
+                return dict(self.anchor.read(loop_key, beat % span, playing, float(song.tempo), wrap=span),
                             name=clip_name(clip),
                             color=int(getattr(clip, "color", 0) or 0),
                             isAudio=True, isDrum=False, loopStart=start, loopEnd=end, bar=bar,
@@ -194,8 +202,10 @@ class ClipViewReader:
             low, high = pitch_range(pitches, pages, song)
             lanes = []
         loop_key = (clip, start, end, origin, pages.arranger) if clip is not None else (track, start, end, origin, pages.arranger)
-        return dict(self.anchor.read(loop_key, beat % (end-start), playing, float(song.tempo)),
+        span = end - start
+        return dict(self.anchor.read(loop_key, beat % span, playing, float(song.tempo), wrap=span),
                     name=clip_name(clip) if clip is not None else "Ready to record",
                     color=int(getattr(clip if clip is not None else track, "color", 0) or 0),
                     isAudio=False, isDrum=rack is not None, loopStart=start, loopEnd=end, bar=bar, recording=recording,
-                    overdub=overdub, minPitch=low, maxPitch=high, lanes=lanes, notes=notes)
+                    overdub=overdub, looping=bool(getattr(clip, "looping", True)) if clip is not None else True,
+                    minPitch=low, maxPitch=high, lanes=lanes, notes=notes)

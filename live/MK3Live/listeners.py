@@ -222,6 +222,9 @@ class StateListeners:
             for param in pages.channel_parameters(song):
                 if param is not None and param != track.mixer_device.volume:
                     watch(param, "value is_enabled automation_state")
+            if getattr(pages.studio, "kind", "") == "Automation" and not pages.arranger:
+                from .studio import target as studio_target
+                watch(studio_target(song, False), "playing_status looping loop_start loop_end length is_recording is_overdubbing")
         elif mode == "Device":
             watch(track, "devices", True)
             watch(track.view, "selected_device", True)

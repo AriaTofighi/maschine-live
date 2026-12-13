@@ -5,6 +5,77 @@ private func elapsedBeats(now: UInt64, anchor: UInt64, offset: Double?, tempo: D
     return max(0, Double(now) - Double(anchor) - offset) / 1e9 * tempo / 60
 }
 
+/// A moving playhead read from Live: `beat` at Live's monotonic time `anchorNs`. `length` wraps it (a clip loop).
+public struct PlayheadClock: Decodable, Equatable {
+    public var beat: Double
+    public let tempo: Double
+    public let playing: Bool
+    public let anchorNs: UInt64
+    public let length: Double?
+
+    public init(beat: Double, tempo: Double, playing: Bool, anchorNs: UInt64, length: Double? = nil) {
+        self.beat = beat; self.tempo = tempo; self.playing = playing; self.anchorNs = anchorNs; self.length = length
+    }
+
+    public func position(at now: UInt64, offset: Double?) -> Double {
+        let position = beat + elapsedBeats(now: now, anchor: anchorNs, offset: offset, tempo: tempo, playing: playing)
+        guard let length, length > 0 else { return position }
+        let wrapped = position.truncatingRemainder(dividingBy: length)
+        return wrapped < 0 ? wrapped + length : wrapped
+    }
+}
+
+/// Keeps a moving playhead continuous across Live's readings. Each reading lands a few milliseconds early or late,
+/// so taking it as-is makes the playhead hop back and forth several times a second. A reading close to where
+/// the last one predicts only nudges the playhead toward it; a jump (relocate, loop wrap, tempo change) is taken as-is.
+public struct PlayheadSmoother {
+    private var raw: (beat: Double, anchor: UInt64)?
+    private var smoothed: (beat: Double, anchor: UInt64, tempo: Double, key: Int?)?
+    static let tolerance = 0.5   // beats
+    static let correction = 0.15
+
+    public init() {}
+
+    public mutating func reset() {
+        raw = nil
+        smoothed = nil
+    }
+
+    public mutating func beat(_ beat: Double, anchorNs: UInt64, tempo: Double, playing: Bool,
+                              wrap: Double? = nil, loopStart: Double? = nil, key: Int? = nil) -> Double {
+        guard playing, tempo > 0, beat.isFinite else {
+            reset()
+            return beat
+        }
+        if let raw, let smoothed, raw.anchor == anchorNs, raw.beat == beat, smoothed.key == key {
+            return smoothed.beat
+        }
+        var out = beat
+        if let s = smoothed, s.tempo == tempo, s.key == key, anchorNs > s.anchor {
+            let predicted = s.beat + Double(anchorNs - s.anchor) / 1e9 * tempo / 60
+            var error = beat - predicted
+            if let wrap, wrap > 0 { error = Foundation.remainder(error, wrap) }
+            if abs(error) < Self.tolerance {
+                out = beat - error * (1 - Self.correction)
+                if let wrap, wrap > 0 {
+                    if let loopStart {
+                        if beat >= loopStart && beat < loopStart + wrap {
+                            let offset = (out - loopStart).truncatingRemainder(dividingBy: wrap)
+                            out = loopStart + (offset < 0 ? offset + wrap : offset)
+                        }
+                    } else {
+                        let offset = out.truncatingRemainder(dividingBy: wrap)
+                        out = offset < 0 ? offset + wrap : offset
+                    }
+                }
+            }
+        }
+        raw = (beat, anchorNs)
+        smoothed = (out, anchorNs, tempo, key)
+        return out
+    }
+}
+
 public struct ClipViewData: Decodable, Equatable {
     public struct Lane: Decodable, Equatable {
         public let pitch, color: Int
@@ -13,7 +84,8 @@ public struct ClipViewData: Decodable, Equatable {
     public let name: String
     public let color, minPitch, maxPitch: Int
     public let isDrum, playing, recording, overdub: Bool
-    public let tempo, beat, bar, loopStart, loopEnd: Double
+    public let tempo, bar, loopStart, loopEnd: Double
+    public var beat: Double
     public let anchorNs: UInt64
     public let lanes: [Lane]
     public let notes: [[Double]]
@@ -38,6 +110,9 @@ public struct ClipViewData: Decodable, Equatable {
         let length = loopEnd - loopStart
         let position = beat + elapsedBeats(now: now, anchor: anchorNs, offset: clockOffset, tempo: tempo, playing: playing)
         guard length > 0, length.isFinite, position.isFinite else { return nil }
+        if looping == false {
+            return max(0, min(length, position))
+        }
         let wrapped = position.truncatingRemainder(dividingBy: length)
         return wrapped < 0 ? wrapped + length : wrapped
     }
@@ -108,7 +183,8 @@ public struct ArrangeData: Decodable, Equatable {
         public let group: String?
         public let clips: [Clip]
     }
-    public let viewStart, bar, loopStart, loopLength, beat, tempo: Double
+    public let viewStart, bar, loopStart, loopLength, tempo: Double
+    public var beat: Double
     public let viewBars, trackOffset, totalTracks: Int
     public let dense, wide, loopOn, playing, recording: Bool
     /// Track rows on screen: 4, 6 or 8. Older scripts send only `dense` (6 rows).
@@ -130,23 +206,36 @@ public struct ArrangeData: Decodable, Equatable {
         84 + (beat - viewStart) / (Double(viewBars) * bar * (wide ? 2 : 1)) * width
     }
 
-    public func column(at now: UInt64, offset: Double?) -> Int? {
+    public func playheadPosition(at now: UInt64, offset: Double?) -> Double? {
         guard (1...32).contains(viewBars), bar > 0 else { return nil }
         var position = beat + elapsedBeats(now: now, anchor: anchorNs, offset: offset, tempo: tempo, playing: playing)
         if playing && loopOn && loopLength > 0 && beat < loopStart + loopLength && position >= loopStart + loopLength {
             position = loopStart + (position-loopStart).truncatingRemainder(dividingBy: loopLength)
         }
+        return position
+    }
+
+    public func playheadBarBeat(at now: UInt64, offset: Double?) -> String? {
+        guard let position = playheadPosition(at: now, offset: offset), position.isFinite, bar > 0 else { return nil }
+        let pos = max(0, position)
+        let barNum = Int(floor(pos / bar)) + 1
+        let beatNum = Int(floor(pos.truncatingRemainder(dividingBy: bar))) + 1
+        return "\(barNum).\(beatNum)"
+    }
+
+    public func column(at now: UInt64, offset: Double?) -> Int? {
+        guard let position = playheadPosition(at: now, offset: offset) else { return nil }
         let col = x(position)
         return col >= 84 && col < 84 + width ? Int(col) : nil
     }
 
-    func rendersContent(as other: ArrangeData?) -> Bool {
+    func rendersContent(as other: ArrangeData?, includeKnobs: Bool = false) -> Bool {
         guard let other else { return false }
         return viewStart == other.viewStart && viewBars == other.viewBars && bar == other.bar &&
             loopOn == other.loopOn && loopStart == other.loopStart && loopLength == other.loopLength &&
             rowCount == other.rowCount && wide == other.wide && playing == other.playing &&
             recording == other.recording && targetLabel == other.targetLabel &&
             targetStart == other.targetStart && targetEnd == other.targetEnd &&
-            cues == other.cues && knobs == other.knobs && tracks == other.tracks
+            cues == other.cues && (!includeKnobs || knobs == other.knobs) && tracks == other.tracks
     }
 }

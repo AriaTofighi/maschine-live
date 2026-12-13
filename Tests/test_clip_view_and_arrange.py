@@ -176,11 +176,19 @@ class ClipViewTests(unittest.TestCase):
 
     def test_anchor_throttles_unrelated_snapshots_within_250ms(self):
         anchor = PlayheadAnchor()
-        with patch("MK3Live.clip_view.time.monotonic_ns", side_effect=[0, 100_000_000, 250_000_000, 251_000_000]):
+        with patch("MK3Live.clip_view.time.monotonic_ns", side_effect=[0, 100_000_000, 150_000_000, 250_000_000, 251_000_000]):
             first = anchor.read("clip", 1., True, 120.)
             self.assertEqual(anchor.read("clip", 1.2, True, 120.), first)
-            self.assertEqual(anchor.read("clip", 1.5, True, 120.)["anchorNs"], 250_000_000)
-            self.assertEqual(anchor.read("clip", 1.51, False, 120.)["beat"], 1.51)
+            # A scrub / jump within the throttle window re-anchors immediately instead of waiting 250ms.
+            jumped = anchor.read("clip", 8.0, True, 120.)
+            self.assertEqual((jumped["beat"], jumped["anchorNs"]), (8.0, 150_000_000))
+            # A smooth loop wrap stays throttled.
+            loop_anchor = PlayheadAnchor()
+            with patch("MK3Live.clip_view.time.monotonic_ns", side_effect=[0, 100_000_000]):
+                start = loop_anchor.read("loop", 3.9, True, 120., wrap=4.0)
+                self.assertEqual(loop_anchor.read("loop", 0.1, True, 120., wrap=4.0), start)
+            self.assertEqual(anchor.read("clip", 8.2, True, 120.), jumped)
+            self.assertEqual(anchor.read("clip", 8.51, False, 120.)["beat"], 8.51)
 
 
 class ArrangePageTests(unittest.TestCase):

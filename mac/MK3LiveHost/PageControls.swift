@@ -735,6 +735,10 @@ final class PageControls: NSObject {
         case .arrowLeft, .arrowRight:
             if down { send("bank", ["delta": button == .arrowLeft ? -1 : 1, "fine": host.shiftHeld]) }
         case .navLeft, .navRight, .navUp, .navDown:
+            if down, page.mode == "Arrange", host.shiftHeld, [.navUp, .navDown].contains(button) {
+                host.trackMove.request(host, page: page, delta: button == .navUp ? -1 : 1)
+                return true
+            }
             if down, page.mode == "Arrange", host.shiftHeld, [.navLeft, .navRight].contains(button) {
                 var fields = clipTargetFields(page)
                 fields["delta"] = button == .navLeft ? -1 : 1

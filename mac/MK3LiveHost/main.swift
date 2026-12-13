@@ -75,6 +75,7 @@ final class Host: NSObject, NSApplicationDelegate {
     private var lastDynamicVelocity = VelocityMode.defaultMode
     private(set) var padResponse = PadResponse.default
     private var peakingPads = Set<Int>()
+    let trackMove = TrackMove()
     lazy var controls = PageControls(host: self)
     var shiftHeld = false {
         didSet {
@@ -200,6 +201,10 @@ final class Host: NSObject, NSApplicationDelegate {
 
     /// Live hasn't indexed a freshly exported preset yet: try again for about three seconds.
     func handleResult(_ result: CommandResult) {
+        if result.action == "track.move_prepare" || result.action == "track.move_verify" {
+            trackMove.receive(self, result)
+            return
+        }
         if result.action == "page.mode", !result.ok { controls.modeRejected(result.fields) }
         if result.action.hasPrefix("synth.") {
             nativeEditor.commandResult(result)

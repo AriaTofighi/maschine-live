@@ -57,7 +57,7 @@ enum ButtonGuide {
               shift: "Drum, Keys, Chords: previous or next knob bank",
               shiftOn: ["Pigments": "Previous or next group", "Synth": "Previous or next group", "Arrange": "Previous or next locator"]),
         Entry("Encoder", [.encoder, .button(.navLeft), .button(.navRight), .button(.navUp), .button(.navDown)],
-              ["Arrange": "Turn: scroll · Left/right: select clip · Shift + left/right: move by bar · Up/down: select track", "Keys": "Turn: root note · Up/down: scale", "Chords": "Turn: root note · Up/down: scale",
+              ["Arrange": "Turn: scroll · Left/right: select clip · Shift + left/right: move by bar · Up/down: select track · Shift + up/down: move track", "Keys": "Turn: root note · Up/down: scale", "Chords": "Turn: root note · Up/down: scale",
                "Mixer": "Turn: Volume, Pan, Send · Up/down: send", "Device": "Turn: device · Up/down: bank",
                "Channel": "Select track", "Session": "Move the 4 × 4 block", "Step": "Step page",
                "Browser": "Scroll the list", "Drum": "Volume, swing or tempo when latched",

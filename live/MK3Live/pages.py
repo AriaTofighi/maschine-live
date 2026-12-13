@@ -91,6 +91,7 @@ class Pages(ParameterGestures):
         super().expire()
 
     def close(self):
+        self.studio.stop_pass()
         self.sound.close()
         self.bank_cache = None
         self.formatted.clear()

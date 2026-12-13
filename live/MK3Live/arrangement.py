@@ -389,21 +389,26 @@ def _place(song, plan, start, length, label, *, advance=True):
     return True, "%s %d clip%s · %s" % (label, copied, "" if copied == 1 else "s", _span_range(song, start, length))
 
 
-def duplicate_section(song):
+def duplicate_section(song, *, at_playhead=False):
     if not song.loop or song.loop_length <= 0:
         return False, "Turn Loop on to duplicate a section"
     start, length = float(song.loop_start), float(song.loop_length)
     end = start + length
+    if at_playhead and song.is_playing:
+        return False, "Stop playback to place the section"
+    dest = float(song.current_song_time) if at_playhead else end
+    if dest < 0 or (dest < end and dest + length > start):
+        return False, "Choose a destination outside the loop"
     plan = []
     for track in song.tracks:
         for clip in track.arrangement_clips:
-            if overlaps(clip, end, end + length):
+            if overlaps(clip, dest, dest + length):
                 return False, "Destination occupied or clip crosses section end"
             if overlaps(clip, start, end):
                 if clip.start_time < start - EPSILON or clip.end_time > end + EPSILON:
                     return False, "Clip crosses section boundary"
-                plan.append((track, clip, clip.start_time + length))
-    return _place(song, plan, end, length, "Copied", advance=False)
+                plan.append((track, clip, dest + (clip.start_time - start)))
+    return _place(song, plan, dest, length, "Copied", advance=False)
 
 
 def delete_clip(song, track, timeline=False):

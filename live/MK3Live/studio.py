@@ -2,6 +2,7 @@
 
 from . import arrangement
 from .events import Events, clamp
+from .automation_pass import AutomationPass
 from .param_io import same
 from .banks import param_norm
 from .step import undo_step
@@ -43,6 +44,7 @@ class Studio:
     def __init__(self):
         self.kind = ""
         self.events = Events()
+        self.automation_pass = None
         self.preview = False
         self.name = self.fx = self.cursor = 0
         self.sample = None
@@ -55,6 +57,7 @@ class Studio:
         self.bars = 4
 
     def open(self, kind, pages):
+        self.stop_pass()
         self.kind = kind
         if kind != "Automation":
             self.param = None
@@ -65,7 +68,10 @@ class Studio:
 
     def bind(self, pages, song):
         t = song.view.selected_track
-        c = target(song, pages.arranger) if self.kind in ("Events", "Automation", "Sampling") else None
+        # Arrangement passes target a parameter even over empty time. Crossing a
+        # clip boundary must not invalidate the Stop or Arm buttons.
+        needs_clip = self.kind in ("Events", "Sampling") or (self.kind == "Automation" and not pages.arranger)
+        c = target(song, pages.arranger) if needs_clip else None
         device = getattr(t.view, "selected_device", None)
         rack = visible_rack(t.devices)
         pad = rack.view.selected_drum_pad if rack else None
@@ -85,7 +91,7 @@ class Studio:
                 _ = self.param.name
             except arrangement.LIVE_ERRORS:
                 self.param = None
-        pages.bind(("Studio", self.kind, t, c, device, pad, chain, sample, self.param))
+        pages.bind(("Studio", self.kind, t, c, device, pad, chain, sample, self.param, pages.arranger))
         return t, c, device, sample, pad, chain
 
     def snapshot(self, pages, song):
@@ -98,6 +104,13 @@ class Studio:
         file_path = None
         if k in ("Events", "Automation"):
             buttons, data, header = self.events.render(c, self.param, k == "Automation")
+            if k == "Automation" and pages.arranger:
+                buttons = ["⇧ Ramp", "⇧ Flat", "Reverse", "Stop pass", "Re-enable", "Arm", "", "Events"]
+                data[0] = ("Start", "Now")
+                if self.automation_pass:
+                    active.append(3)
+                if song.session_automation_record:
+                    active.append(5)
             if k == "Events":
                 if self.preview:
                     buttons[7] = "Controls"
@@ -255,7 +268,8 @@ class Studio:
             workspace=k,
             title=k,
             subtitle=str(header)[:30],
-            footer=("Session envelope" if len(picture) > 3 else "Ramp preview")
+            footer=("Writing pass" if self.automation_pass else "Arrangement pass" if pages.arranger
+                    else "Session envelope" if len(picture) > 3 else "Ramp preview")
             if k == "Automation"
             else str(header)[:36],
             softLabels=buttons,
@@ -291,6 +305,20 @@ class Studio:
         k = self.kind
         try:
             if k in ("Events", "Automation"):
+                if k == "Automation" and pages.arranger and ((d and i == 0) or (not d and i == 6)):
+                    return False
+                if k == "Automation" and pages.arranger and not d and i in (0, 1, 3):
+                    if i == 3:
+                        self.stop_pass()
+                        pages.notice = "Pass stopped"
+                        return True
+                    if not fine:
+                        raise ValueError("SHIFT + D1/D2 during Arrangement recording")
+                    if self.automation_pass or self.morph:
+                        raise ValueError("Finish the current pass or morph first")
+                    self.automation_pass = AutomationPass(song, self.param, self.events, flat=i == 1)
+                    pages.notice = "Writing " + self.param.name
+                    return True
                 if not d and i == 7:
                     if k == "Events":
                         self.preview = not self.preview
@@ -519,7 +547,18 @@ class Studio:
                 track.solo = solo
         self.mix = mix
 
+    def stop_pass(self):
+        if self.automation_pass:
+            self.automation_pass.close()
+            self.automation_pass = None
+
     def tick(self, song):
+        if self.automation_pass:
+            try:
+                if not self.automation_pass.advance(song):
+                    self.stop_pass()
+            except arrangement.LIVE_ERRORS:
+                self.stop_pass()
         if self.morph and song.is_playing:
             start, a, b, length = self.morph
             now = song.current_song_time

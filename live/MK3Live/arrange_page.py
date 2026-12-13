@@ -19,6 +19,7 @@ class ArrangePage:
         self.rows = 4
         self.anchor = PlayheadAnchor()
         self.last_target_range = None
+        self.displayed_track = None
 
     @property
     def dense(self):
@@ -110,7 +111,7 @@ class ArrangePage:
             self.view_start = max(0., beat // span * span)
         all_visible = list(song.visible_tracks)
         tracks = self.visible_tracks(song)
-        selected_track = song.view.selected_track
+        selected_track = self.displayed_track = song.view.selected_track
         # Reveal only an explicit selection. The playhead fallback must not undo a manual scroll.
         selected = arrangement.selected_clip(song)
         target = selected or arrangement.clip_at(song, selected_track)
@@ -235,6 +236,11 @@ class ArrangePage:
                 pages.gestures[index] = (token, param, time.monotonic() + 0.75)
             return nudge(param, delta, cmd.get("fine") is True)
         if action == "page.soft" and type(index) is int and 0 <= index < 8:
+            if index == 7 and cmd.get("fine") is True:
+                ok, pages.notice = arrangement.duplicate_section(song, at_playhead=True)
+                if ok:
+                    self.reveal_range(song, song.loop_start, song.loop_length)
+                return ok
             if index == 0:
                 target = arrangement.timeline_target(song)
                 ok, pages.notice = arrangement.fit_loop_to_clip(song, target)

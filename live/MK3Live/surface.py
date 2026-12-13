@@ -49,6 +49,11 @@ class HardwareBench(ControlSurface):
                     "%s=%d" % (name, hasattr(cls, name)) for name in names.split())))
         except Exception as error:
             self.log_message("MK3Live capability check unavailable: %r" % error)
+        try:
+            from .api_inventory import save_inventory
+            self.log_message("MK3Live API inventory " + save_inventory(Live, self.application()))
+        except Exception as error:
+            self.log_message("MK3Live API inventory unavailable: %r" % error)
         self._bridge.start()
         self._owner = threading.get_ident()
         self._previous = None

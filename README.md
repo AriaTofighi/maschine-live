@@ -138,6 +138,10 @@ While Live shows Arrangement View, the same buttons build loops on the timeline.
 
 Session View keeps the clip-slot behaviour above. Press ARRANGER to open the timeline on the MK3 and in Live. SHIFT + ARRANGER toggles Live’s desktop view while keeping the current MK3 page.
 
+On **ARRANGER**, hold **SHIFT and tilt the 4D encoder up/down** to move the selected track one position in Live. Stop playback, bring Live to the front and select a single regular track in a Set without groups. Focus the track title if the timeline does not respond. This shortcut needs MK3Live access under macOS System Settings → Privacy & Security → Accessibility. Live performs the move and MK3Live checks the order. If a move is unconfirmed, check Live before trying again.
+
+To copy a song section to a different bar, turn Loop on around the source, stop playback, set the destination with K4 and press **SHIFT + D8** on ARRANGER. All clips must fit entirely inside the source and the destination must be empty across all tracks. The brace follows the copy. This copies whole clips without inserting time or shifting later material.
+
 Scrolling the Arrange timeline horizontally turns Follow off. Push the encoder or press FOLLOW to resume following the playhead.
 
 When an action runs or can't run, the bottom line of the right display says so for a moment, for example "Quantized Bass · 1/16 · 100%" or "Select a MIDI clip to quantize".
@@ -172,7 +176,7 @@ Tap **EVENTS** on a selected clip. In Arrangement the editor follows the selecte
 
 Touch a Device, Mixer or Channel knob, then press **SHIFT + AUTO**. Check the parameter name. On a Session clip K1 sets the starting sixteenth, K2 the number of sixteenths, K3 and K4 the endpoint percentages and K5 the resolution. The left graph previews the ramp. The right shows the current Session envelope when Live supplies it. D1 writes the ramp as steps, D2 writes a flat step, D3 exchanges endpoints, SHIFT + D4 clears this parameter's envelope. D5 re-enables the parameter, D6 toggles automation arm, D7 sets the range to the loop. In STEP on a Session clip hold steps and turn K8 to write the touched parameter. During Arrangement or Session recording, hold **AUTO** while turning a Device, Mixer, Channel or performance knob to arm automation temporarily. Release AUTO to restore the previous arm state. This affects Live’s global automation arm, so other controls you move can also write automation.
 
-To transfer a ramp to Arrangement, select the pattern with its pad before pressing D7. If Session playback is overriding the timeline, use Back to Arrangement to hear the copies.
+**Arrangement passes** use Live’s real-time automation recording. Touch a continuous parameter on the selected track and open **SHIFT + AUTO** with Arrangement visible. Set duration in sixteenths with K2, start and end levels with K3 and K4, and step count with K5. D3 swaps the endpoints. Enable Automation Arm with D6 and start Arrangement recording. After count-in, press **SHIFT + D1** for a ramp or **SHIFT + D2** for a flat value starting now. D4 ends the gesture early. Changing track or leaving the editor also ends it. Stop recording separately. Record can capture other armed tracks and controls. Short passes may skip intermediate steps at high tempos. Passes must fit before loop end and within enabled punch boundaries.
 
 **SHIFT + LOCK** opens mixer snapshots. Choose the selected track or all regular tracks with D7 before storing. Changing scope clears A and B. D1/D3 store, D2/D4 recall volume, pan, sends, mute and solo. K8 blends them. D5/D6 start a transition toward A/B over K2 bars of playback. D8 cancels. Snapshots are temporary and reference the original tracks.
 

@@ -59,6 +59,7 @@ class Transport:
         self.drums = None
         self.keys_routing_notice = ""
         # ((start, end) the host named, clip it became): lets a quick second Shift+move name the pre-move range.
+        self.pending_move = None
         self.moved_from = None
         self.listeners = StateListeners()
         self.reconcile_at = 0
@@ -114,6 +115,8 @@ class Transport:
             self.pages.places.pending_load = None
             self.pages.places.unconfirmed_load = None
             self.pages.arrange.last_target_range = None
+            self.pages.arrange.displayed_track = None
+            self.pending_move = None
             self.moved_from = None
             self.pages.places.load_notice = None
             self.pages.sound.reset()
@@ -640,7 +643,7 @@ class Transport:
                 song.start_playing()
             return True
         if action == "transport.stop":
-            if song.is_playing:
+            if song.is_playing or getattr(song, "is_counting_in", False):
                 track = self._route_track(song) or song.view.selected_track
                 # Stopping during the count-in recorded nothing: leave the selection alone.
                 finishing = (self._arranger() and getattr(song, "record_mode", False)
@@ -945,6 +948,32 @@ class Transport:
                 return False
             self.track_offset = max(0, self.track_offset + 8 * delta)
             return True
+        if action == "track.move_prepare":
+            from .track_move import prepare
+            self.pending_move = None
+            token = cmd.get("token")
+            if (self.pages.mode != "Arrange" or not self._arranger() or not isinstance(token, str)
+                    or cmd.get("generation") != self.pages.generation
+                    or not same(song.view.selected_track, self.pages.arrange.displayed_track)):
+                self.message = "Refresh the Arrangement selection"
+                return False
+            try:
+                expected = prepare(song, cmd.get("index"), cmd.get("delta"))
+            except arrangement.LIVE_ERRORS as error:
+                self.message = str(error) or "Track selection unavailable"
+                return False
+            self.pending_move = (token, time.monotonic() + 1.5, expected)
+            return True
+        if action == "track.move_verify":
+            from .track_move import verified
+            move, self.pending_move = self.pending_move, None
+            if not move or move[0] != cmd.get("token") or time.monotonic() > move[1] or not verified(song, move[2]):
+                self.message = "Move unconfirmed · check Live"
+                return False
+            self.track_offset = move[2].index(song.view.selected_track) // 8 * 8
+            self.listeners.structure()
+            self.message = "Moved " + str(song.view.selected_track.name)[:32]
+            return True
         if action == "track.delete":
             index = cmd.get("index")
             return type(index) is int and self._delete_track_index(song, index)
@@ -1062,6 +1091,10 @@ class Transport:
         if self.auto_punch and (not song.is_playing or time.monotonic() >= self.auto_punch[1]
                                 or not (song.record_mode or getattr(song, "session_record", False))):
             self.end_auto_punch()
+        if self.pending_move and time.monotonic() > self.pending_move[1]:
+            self.pending_move = None
+        if self.pages.studio.automation_pass and not self._arranger():
+            self.pages.studio.stop_pass()
         self.pages.studio.tick(song)
         self.pages.expire()
         if self.listeners.rebind:

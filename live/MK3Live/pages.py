@@ -406,7 +406,7 @@ class Pages(ParameterGestures):
                 soft_labels.append("")
             soft_labels.append("Exit rack")
         if is_unconfigured_pigments(device):
-            footer = "Unconfigured VST3 · Right-click Pigments -> Save as Default Config"
+            footer = "Set up Pigments: right-click it › Save as Default Configuration"
         else:
             footer = ""
         return dict(

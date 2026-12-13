@@ -14,11 +14,11 @@ enum PageGuide {
         Page(name: "Mixer", button: "MIXER",
              summary: "Eight channel strips with meters and faders. D1–D4 switch between Volume, Pan, Sends and Returns. Group A–H select tracks."),
         Page(name: "Device", button: "PLUG-IN",
-             summary: "Curated Ableton Push banks and 8-bank Pigments mapping. D1–D8 jump directly to parameter banks; push the encoder to enter Racks. PLUG-IN again turns the device on or off."),
+             summary: "Knobs follow Live’s banks for each device. D1–D8 pick a bank; push the encoder to open a Rack. PLUG-IN again turns the device on or off."),
         Page(name: "Channel", button: "CHANNEL",
-             summary: "Dedicated selected-track strip: Volume, Pan, Sends A–D, Cue and Master on Knobs 1–8 with quick Mute/Solo/Arm."),
+             summary: "The selected track’s volume, pan, sends A–D, cue and master on Knobs 1–8, with Mute, Solo and Arm."),
         Page(name: "Arrange", button: "ARRANGER",
-             summary: "View the timeline alongside the active MIDI or audio clip. D1 fits the loop to the clip, D2–D4 jump and set locators, D5 widens the timeline, D6 cycles 4/6/8 tracks, D7 toggles Loop, and D8 snaps to Playhead or returns from Session override. Touch Knobs 1–8 for a live HUD."),
+             summary: "The timeline beside the active MIDI or audio clip. D1 fits the loop to the clip, D2–D4 jump to and set locators, D5 widens the timeline, D6 shows 4, 6 or 8 rows, D7 turns Loop on or off, and D8 jumps to the playhead or goes back to the Arrangement. Touch a knob to see what it edits."),
         Page(name: "Session", button: "SCENE",
              summary: "Launch clips from a 4 × 4 block of the Session view. D1–D4 launch scenes, D5–D8 stop tracks, ERASE + pad deletes clips."),
         Page(name: "Keys", button: "KEYBOARD",
@@ -28,7 +28,7 @@ enum PageGuide {
         Page(name: "Step", button: "STEP",
              summary: "Program notes step by step. Knobs 1–4 edit velocity, length, chance and swing."),
         Page(name: "Browser", button: "BROWSER",
-             summary: "Browse Live Places or all Arturia Pigments NKS presets by Type/Character/Bank with instant audio previews and 1-press loading.")
+             summary: "Browse Live’s Places, or Pigments presets by type, character and bank. Preview, then Load.")
     ]
 
     static func summary(for mode: String) -> String? {

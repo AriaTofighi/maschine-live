@@ -262,7 +262,7 @@ class ArrangePageTests(unittest.TestCase):
         self.assertTrue(self.command("page.soft", index=1))  # Prev Cue
         self.assertEqual(self.song.current_song_time, 0.)
         self.song.back_to_arranger = True
-        self.assertEqual(self.page.snapshot(self.pages, self.song)["softLabels"][7], "Back to Arr")
+        self.assertEqual(self.page.snapshot(self.pages, self.song)["softLabels"][7], "◀ Arrangement")
         self.assertTrue(self.command("page.soft", index=7))
         self.assertFalse(self.song.back_to_arranger)
         self.command("page.soft", index=6)

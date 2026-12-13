@@ -49,6 +49,20 @@ def places_roots(config):
     return roots
 
 
+
+PRESET_EXTENSIONS = (".adg", ".adv", ".amxd", ".alc")
+
+
+def display_name(name):
+    """Live's browser hides the extension of its own preset files; so do the MK3 screens."""
+    text = str(name)
+    lower = text.lower()
+    for ext in PRESET_EXTENSIONS:
+        if lower.endswith(ext):
+            return text[:-len(ext)]
+    return text
+
+
 class Places:
     # Delay between focusing Detail/DeviceChain (or exiting Hot-Swap) and calling browser.load_item(),
     # so Live's GUI event loop settles focus onto the target track before loading.
@@ -737,7 +751,7 @@ class Places:
                 except (RuntimeError, AttributeError, TypeError):
                     self.status = "Preview unavailable"
         bank = self.index // 8 * 8
-        rows = [dict(label=str(e.name)[:40], value="Folder" if self.can_open(e) else "", selected=i+bank == self.index)
+        rows = [dict(label=display_name(e.name)[:40], value="Folder" if self.can_open(e) else "", selected=i+bank == self.index)
                 for i,e in enumerate(self.entries[bank:bank+8])]
         if self.pad_swap:
             load = ("Choose sample · "+str(pad.name) if matches else "Swap target changed · reselect pad")
@@ -768,7 +782,7 @@ class Places:
         soft_labels = ["Places", "Pigments", "Back" if self.stack else "", "Open" if container else "",
                        "", "", "Stop", "Load" if self.target else ""]
         location = " › ".join(str(entry.name) for entry, *_ in self.stack[-2:]) if self.stack else "Places"
-        return dict(mode="Browser", generation=pages.generation, title=str(item.name)[:48] if item else "Empty folder",
+        return dict(mode="Browser", generation=pages.generation, title=display_name(item.name)[:48] if item else "Empty folder",
                     rows=rows, softKeys=([6, 7] if self.target else [6]), softLabels=soft_labels,
                     location=location[:64], softActive=[0],
                     footer=load, preview=self.status or "",

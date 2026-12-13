@@ -116,7 +116,7 @@ final class PanelTests: XCTestCase {
         XCTAssertFalse(pixels(splitPage) == pixels(densePage))
         XCTAssertTrue(pixels(densePage) == pixels(try arrangePage(dense: true, wide: false, tracks: 6)))
         let splitRight = PanelFace.clipView(try clipView(drum: false), playhead: nil, heldPitches: [],
-                                          softLabels: ["Wide", "4 Trk", "Loop", "Playhead"], softActive: [], status: nil)
+                                          softLabels: ["Wide", "4 rows", "Loop", "Playhead"], softActive: [], status: nil)
         XCTAssertEqual(splitRight.render().height, PanelFace.controls(splitPage, panel: 0).render().height)
 
         let widePage = try arrangePage(dense: true, wide: true, tracks: 6)

@@ -711,7 +711,7 @@ final class PigmentsEditorTests: XCTestCase {
         XCTAssertEqual(rebuild["replaceId"] as? String, rig.device.id)
         XCTAssertEqual((rebuild["parts"] as? [String])?.last, "MK3 Pigments A.adg")
         XCTAssertEqual(rig.backend.scratchCalls.count, 1)
-        XCTAssertTrue(rig.view.footer.contains("Edits made in Pigments' window aren't kept"), rig.view.footer)
+        XCTAssertTrue(rig.view.footer.contains("edits in Pigments’ window aren’t kept"), rig.view.footer)
         XCTAssertEqual(rig.view.buttonLabels[7], "Working…")
 
         // In flight: another D8 neither reads nor rebuilds again.
@@ -791,7 +791,7 @@ final class PigmentsEditorTests: XCTestCase {
         rig.editor.closeMenu()
         rig.forget()
         pressApply(rig)
-        XCTAssertEqual(rig.view.footer, "Live automation on Pigments will be lost · D8 again to apply")
+        XCTAssertEqual(rig.view.footer, "D8 again to apply · Live automation on Pigments is lost")
         XCTAssertTrue(rig.view.footerWarning)
         XCTAssertFalse(rig.editor.rebuildInFlight)
         XCTAssertTrue(rig.sent.isEmpty, "nothing is read or rebuilt until the second press")
@@ -812,7 +812,7 @@ final class PigmentsEditorTests: XCTestCase {
         rig.forget()
         rig.editor.d8(shift: false)
         XCTAssertTrue(rig.sent.isEmpty, "the first press only says what the rebuild starts from")
-        XCTAssertEqual(rig.view.footer, "Rebuilds from Init (no matching preset) · edits made in Pigments' window are lost · D8 again")
+        XCTAssertEqual(rig.view.footer, "D8 again to rebuild · edits in Pigments’ window are lost · from Init (no matching preset)")
         rig.editor.d8(shift: false)
         rig.pump()
         XCTAssertEqual(rig.backend.scratchCalls.count, 1, "Init is the base when no preset matches the rack name")

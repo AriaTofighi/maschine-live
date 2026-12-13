@@ -270,7 +270,12 @@ final class Host: NSObject, NSApplicationDelegate {
     private let renderQueue = DispatchQueue(label: "mk3live.render", qos: .userInitiated)
     let previews = [DisplayPreview(label: "Left display"), DisplayPreview(label: "Right display")]
     private var waitingTick: DispatchWorkItem?
-    var liveFaces: [PanelFace] = [.waiting("Waiting for Live", frame: 0), .waiting("Waiting for Live", frame: 0)]
+    /// Before Live connects, the right display says how to connect it.
+    static let waitingFaces: [PanelFace] = [
+        .waiting("Waiting for Live", frame: 0),
+        .waiting("Set up Live\nSettings › Link, Tempo & MIDI\nControl Surface: MK3Live", frame: 0)
+    ]
+    var liveFaces: [PanelFace] = Host.waitingFaces
     var wantedFaces: [PanelFace] = []
     var submittedFaces: [PanelFace?] = [nil, nil]
     private lazy var canvases = (0..<2).map { _ in MK3DisplayProtocol.makeCanvas(antialias: true) }
@@ -381,7 +386,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 self.bridgeError = nil
                 self.showVersions(script: nil)
                 self.liveStatus.stringValue = ""
-                self.liveFaces = Array(repeating: id == nil ? .waiting("Waiting for Live", frame: 0) : .waiting("Waiting for state"), count: 2)
+                self.liveFaces = id == nil ? Self.waitingFaces : Array(repeating: .waiting("Waiting for state"), count: 2)
                 self.updateDesktopControls()
                 self.updateIndicators()
                 self.updateLEDs()
@@ -916,7 +921,7 @@ final class Host: NSObject, NSApplicationDelegate {
             buttonMenu: controls.buttonMenu(looper: looper, arranger: arranger, looping: looping),
             legend: controls.legend,
             recordLabel: take?.label,
-            knobScope: controls.page?.mode == "Drum" ? sound.flatMap { $0.scope == "Kit" ? "Kit" : $0.scope == "Track" ? nil : "Pad" } : nil,
+            knobScope: controls.page?.mode == "Drum" ? sound.flatMap { $0.scope == "Kit" ? "Kit" : ["Track", "Instrument"].contains($0.scope) ? nil : "Pad" } : nil,
             drumClipAvailable: clipView != nil,
             arranger: arranger,
             layering: looper.overdub,
@@ -1555,7 +1560,8 @@ final class Host: NSObject, NSApplicationDelegate {
                     enabled = page?.softKeys?.contains(i) == true || (i == 1 && pigments.isAvailable)
                     highlighted = false
                 default: // Drum: D1–D4 Undo/Redo/Capture/Quantize, D5 Knobs Pad/Kit, D6 Clip, D8 Make playable
-                    let hasScope = sound.map { $0.scope != "Track" } ?? false
+                    // Without a Drum Rack the knobs edit the instrument: there is no kit or pad to switch between.
+                    let hasScope = sound.map { !["Track", "Instrument"].contains($0.scope) } ?? false
                     enabled = i < 4 || (i == 4 && hasScope) || (i == 5 && clipView != nil) || (i == 7 && canMakePlayable)
                     highlighted = (i == 5 && showClipOnDrum && clipView != nil) || (i == 4 && sound?.scope == "Kit")
                 }

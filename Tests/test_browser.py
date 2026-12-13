@@ -143,7 +143,7 @@ class BrowserTests(TestCase):
             self.assertTrue(self.command("soft", index=3))
         with patch("MK3Live.browser.time.monotonic", return_value=9):
             state = self.pages.snapshot(self.song)
-        self.assertEqual(state["title"], "Bass.adv")
+        self.assertEqual(state["title"], "Bass")
         self.assertEqual(state["softLabels"][3], "")
         self.browser.preview_item.assert_called_once_with(preset)
         self.assertTrue(self.command("soft", index=7))
@@ -299,7 +299,7 @@ class BrowserTests(TestCase):
         state = transport.pages.snapshot(song)
         self.assertTrue(transport.apply(dict(action="page.push", generation=state["generation"]), song))
         state = transport.pages.snapshot(song)
-        self.assertEqual(state["title"], "Warm Keys.adg")
+        self.assertEqual(state["title"], "Warm Keys")
         self.assertTrue(transport.apply(dict(action="page.push", generation=state["generation"]), song))
         self.assertIsNone(browser.hotswap_target)
         self.assertIs(song.view.selected_track, track_b)
@@ -367,7 +367,7 @@ class BrowserTests(TestCase):
         state = transport.pages.snapshot(song)
         self.assertTrue(transport.apply(dict(action="page.push", generation=state["generation"]), song))
         state = transport.pages.snapshot(song)
-        self.assertEqual(state["title"], "Lush Pad.adg")
+        self.assertEqual(state["title"], "Lush Pad")
 
         # Tilting 4-D encoder right on a leaf preset must NOT accidentally load it.
         self.assertFalse(transport.apply(dict(action="page.axis", axis="horizontal", delta=1, tilt=True,

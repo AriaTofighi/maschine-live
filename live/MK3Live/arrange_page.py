@@ -188,8 +188,8 @@ class ArrangePage:
         return dict(mode="Arrange", generation=pages.generation, title="Arrangement",
                     subtitle=subtitle,
                     arrange=data, softLabels=["Fit Loop", "◀ Cue", "Cue ▶", "Set Cue",
-                                              "Split" if self.wide else "Wide", "%d Trk" % self.rows,
-                                              "Loop", "Back to Arr" if back_to_arr else "Playhead"],
+                                              "Wide", "%d rows" % self.rows,
+                                              "Loop", "◀ Arrangement" if back_to_arr else "Playhead"],
                     softActive=active, softKeys=list(range(8)))
 
     def apply(self, pages, song, cmd):

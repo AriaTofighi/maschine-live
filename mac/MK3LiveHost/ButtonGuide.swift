@@ -139,7 +139,7 @@ enum ButtonGuide {
     /// What changes while Live shows Arrangement View: the loop brace is the pattern.
     static let arrangement: [String: String] = [
         "REC": "Record (loops if Loop is on). Again: stop · Hold ERASE: retry take",
-        "PATTERN": "Tap: new clip · Hold: loop, punch, layer, Knobs 1–4, ◀ ▶ sections, Push fit",
+        "PATTERN": "Tap: new clip · Hold: D1–D8 loop length, punch, layer · Knobs 1–4 move the loop (⇧ by beats) · encoder slides it · ◀ ▶ section · push: fit clip",
         "EVENTS": "Tap: edit clip · Hold: grid and strength",
         "DUPLICATE": "Copy clip after itself · Hold + group: dup track · ⇧ copy section",
         "RESTART": "Play from the loop start",

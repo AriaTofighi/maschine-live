@@ -325,6 +325,27 @@ public enum PanelFace: Equatable {
         CGFloat(CTLineGetTypographicBounds(style(size, weight).line(string), nil, nil, nil))
     }
 
+    /// Breaks text into lines no wider than `width`, preferring the `·` clause breaks, then spaces.
+    static func wrap(_ string: String, width: CGFloat, size: CGFloat, weight: Weight) -> [String] {
+        func fits(_ s: String) -> Bool { measure(s, size: size, weight: weight) <= width }
+        guard !fits(string) else { return [string] }
+        var lines = [String]()
+        var current = ""
+        func push(_ piece: String, separator: String) {
+            let joined = current.isEmpty ? piece : current + separator + piece
+            if fits(joined) { current = joined; return }
+            if !current.isEmpty { lines.append(current) }
+            current = piece
+        }
+        for clause in string.components(separatedBy: " · ") {
+            if fits(clause) { push(clause, separator: " · "); continue }
+            if !current.isEmpty { lines.append(current); current = "" }
+            for word in clause.split(separator: " ").map(String.init) { push(word, separator: " ") }
+        }
+        if !current.isEmpty { lines.append(current) }
+        return lines
+    }
+
     // MARK: - Shared Chrome
 
     /// Labels for the four screen buttons above this display. The active ones are inverted.
@@ -347,25 +368,37 @@ public enum PanelFace: Equatable {
     }
 
     /// Bottom line. Left display: what the pads are playing. Right display: transport.
-    /// Only states that are switched on are named.
-    private static func drawStatus(_ status: StatusContext?, panel: Int, into c: CGContext) {
+    /// Only states that are switched on are named. `omit` drops tokens the page already shows itself;
+    /// `showsTrack: false` leaves the track name out when the page's title is that name.
+    private static func drawStatus(_ status: StatusContext?, panel: Int, omit: Set<String> = [], showsTrack: Bool = true,
+                                   into c: CGContext) {
         guard let s = status else { return }
         fill(box(0, 247, 480, 1), .high, into: c)
         if panel == 0 {
-            fill(box(10, 256, 9, 9), RGB.live(s.trackColor), radius: 2, into: c)
             var right = [s.padMode]
             if let r = s.noteRepeat {
                 right.append((r.arp == nil ? "Repeat " : "Arp ") + r.rateLabel + (r.latched ? " latched" : ""))
             }
             if !s.masterMode.isEmpty { right.append("Encoder: " + s.masterMode) }
             let rightText = right.joined(separator: "   ")
-            let used = text(rightText, 470, 265, size: 13, weight: .medium, color: .secondary, width: 260, align: .right, into: c)
-            text(s.trackName.isEmpty ? "Live" : s.trackName, 26, 265, size: 13, weight: .semibold, width: 430 - used, into: c)
+            let used = text(rightText, 470, 265, size: 13, weight: .medium, color: .secondary, width: showsTrack ? 260 : 456,
+                            align: .right, into: c)
+            if showsTrack {
+                fill(box(10, 256, 9, 9), RGB.live(s.trackColor), radius: 2, into: c)
+                text(s.trackName.isEmpty ? "Live" : s.trackName, 26, 265, size: 13, weight: .semibold, width: 430 - used, into: c)
+            }
         } else if let toast = s.toast, !toast.isEmpty {
             // A toast is brief, so it wins over the take label; a red dot keeps recording visible meanwhile.
-            fill(box(6, 251, 468, 19), .raised, radius: 5, into: c)
+            // A long one takes a second line rather than losing its end, which is often the instruction.
+            let lines = Array(wrap(toast, width: 430, size: 13, weight: .semibold).prefix(2))
+            let top: CGFloat = lines.count > 1 ? 229 : 251
+            if lines.count > 1 { fill(box(0, top - 4, 480, 247 - top + 4), .bg, into: c) }
+            fill(box(6, top, 468, 270 - top), .raised, radius: 5, into: c)
             if s.recordLabel != nil || s.recording { text("●", 12, 265, size: 11, weight: .semibold, color: .rec, into: c) }
-            text(toast, 240, 265, size: 13, weight: .semibold, width: 430, align: .center, into: c)
+            for (i, line) in lines.enumerated() {
+                text(line, 240, 265 - CGFloat(lines.count - 1 - i) * 19, size: 13, weight: .semibold, width: 430,
+                     align: .center, into: c)
+            }
         } else {
             let state: (String, String, RGB) = s.recordLabel.map { ("●", $0, RGB.rec) } ?? (s.recording ? ("●", "Recording", .rec)
                 : s.playing ? ("▶", "Playing", .play) : ("■", "Stopped", .secondary))
@@ -375,7 +408,7 @@ public enum PanelFace: Equatable {
             text(String(format: "%g BPM", (s.tempo * 10).rounded() / 10), 30 + min(200, labelWidth), 265, size: 13, weight: .semibold, width: 90, into: c)
             var tokens = [(String, RGB)]()
             if s.arranger {
-                if s.backToArranger { tokens.append(("Session!", .mute)) }
+                if s.backToArranger { tokens.append(("Session override", .mute)) }
                 tokens.append((s.layering ? "Layer" : "Replace", s.layering ? .secondary : .mute))
                 if s.punchIn || s.punchOut { tokens.append(("Punch", .solo)) }
                 if s.canCaptureMidi && !s.recording { tokens.append(("Capture", .play)) }
@@ -384,11 +417,17 @@ public enum PanelFace: Equatable {
             if s.autoArm { tokens.append(("Auto-arm", .secondary)) }
             if s.deviceLocked { tokens.append(("Locked", .secondary)) }
             if s.stripMode != "Pitch" { tokens.append(("Strip: " + s.stripMode, .secondary)) }
-            var rightX: CGFloat = 470
-            let minX: CGFloat = 200
-            for (token, color) in tokens.reversed() {
+            // Tokens are in priority order: the first ones claim the room, and what doesn't fit is dropped from the end.
+            var shown = [(String, RGB, CGFloat)]()
+            var room: CGFloat = 470 - 200
+            for (token, color) in tokens where !omit.contains(token) {
                 let w = measure(token, size: 13, weight: color == .secondary ? .medium : .semibold)
-                guard rightX - w >= minX else { break }
+                guard w <= room else { continue }
+                shown.append((token, color, w))
+                room -= w + 12
+            }
+            var rightX: CGFloat = 470
+            for (token, color, w) in shown.reversed() {
                 text(token, rightX, 265, size: 13, weight: color == .secondary ? .medium : .semibold,
                      color: color, width: w + 2, align: .right, into: c)
                 rightX -= w + 12
@@ -423,9 +462,10 @@ public enum PanelFace: Equatable {
     // MARK: - Knob
 
     private static func drawKnob(col: Int, row: ControlPage.Row?, accent: RGB, touched: Bool, into c: CGContext) {
+        // Flat until touched: the card is the one thing that changes, and an empty slot draws nothing.
         let card = box(CGFloat(col * 120 + 4), 64, 112, 176)
-        fill(card, touched ? .high : .surface, radius: 8, into: c)
         guard let row, !row.label.isEmpty else { return }
+        if touched { fill(card, .high, radius: 8, into: c) }
         let disabled = row.disabled == true
         let cx = card.midX
         let marker = row.automation == 1 ? "● " : row.automation == 2 ? "○ " : ""
@@ -519,11 +559,14 @@ public enum PanelFace: Equatable {
         let name: RGB = selected ? .bg : pad.occupied ? (pad.muted ? .tertiary : .text) : .tertiary
         text(pad.occupied ? pad.name : "Empty", r.minX + 10, top + 22, size: 15,
              weight: pad.occupied ? .semibold : .medium, color: name, width: 92, into: c)
-        text("\(index + 1)  ·  " + noteName(pad.note), r.minX + 10, top + 39, size: 11.5, weight: .medium,
-             color: selected ? .onLight : .tertiary, width: 60, into: c)
+        // The grid reads as names: the note only helps while building a kit, so only empty pads show it.
+        if !pad.occupied {
+            text(noteName(pad.note), r.minX + 10, top + 39, size: 11.5, weight: .medium,
+                 color: selected ? .onLight : .tertiary, width: 60, into: c)
+        }
         let flag = pad.solo ? ("Solo", RGB.solo) : pad.muted ? ("Muted", RGB.mute) : nil
         if let flag {
-            text(flag.0, r.maxX - 10, top + 39, size: 11.5, weight: .semibold, color: flag.1, width: 40, align: .right, into: c)
+            text(flag.0, r.minX + 10, top + 39, size: 11.5, weight: .semibold, color: flag.1, width: 92, into: c)
         }
     }
 
@@ -550,10 +593,9 @@ public enum PanelFace: Equatable {
 
     private static func drawDrumHeader(_ pad: DrumLayout.Pad?, into c: CGContext) {
         if let pad {
-            text("Pad · " + noteName(pad.note) + " (\(pad.note))", 12, 52, size: 13, weight: .medium, color: .secondary, into: c)
+            text(noteName(pad.note) + " · \(pad.note)", 12, 52, size: 13, weight: .medium, color: .secondary, into: c)
             text(pad.occupied ? pad.name : "Empty pad", 12, 96, size: 36, weight: .bold, color: pad.occupied ? .text : .secondary, into: c)
         } else {
-            text("Drum Rack", 12, 52, size: 13, weight: .medium, color: .secondary, into: c)
             text("No pad selected", 12, 96, size: 36, weight: .bold, color: .secondary, into: c)
         }
     }
@@ -620,23 +662,25 @@ public enum PanelFace: Equatable {
             if let frame, let animation = WaitingAnimation.current, animation.frames.indices.contains(frame) {
                 c.draw(animation.frames[frame], in: bounds)
             }
-            Self.text("Maschine Live", 240, 120, size: 14, weight: .medium, color: .secondary, align: .center, into: c)
-            Self.text(message, 240, 156, size: 26, weight: .bold, width: 440, align: .center, into: c)
+            // First line is the state; any further lines say what to do about it.
+            let lines = message.components(separatedBy: "\n")
+            Self.text(lines[0], 240, lines.count > 1 ? 130 : 146, size: 26, weight: .bold, width: 440, align: .center, into: c)
+            for (i, line) in lines.dropFirst().prefix(2).enumerated() {
+                Self.text(line, 240, 162 + CGFloat(i) * 22, size: 15, weight: .medium, color: .secondary, width: 440,
+                          align: .center, into: c)
+            }
 
         case let .track(name, _, status):
             Self.drawDrumModeButtons(status, panel: 0, into: c)
-            Self.text("Selected track", 24, 90, size: 14, weight: .medium, color: .secondary, into: c)
             Self.fill(Self.box(24, 112, 14, 14), RGB.live(status?.trackColor), radius: 3, into: c)
             Self.text(name, 48, 128, size: 34, weight: .bold, width: 410, into: c)
-            Self.text("No Drum Rack on this track. Pads play notes.", 24, 168, size: 14, weight: .medium, color: .secondary, into: c)
-            Self.drawStatus(status, panel: 0, into: c)
+            Self.text("No Drum Rack", 48, 160, size: 15, weight: .medium, color: .secondary, width: 410, into: c)
+            Self.drawStatus(status, panel: 0, showsTrack: false, into: c)
 
         case let .transport(_, volume, status):
             Self.drawDrumModeButtons(status, panel: 1, into: c)
             Self.text("Volume", 24, 90, size: 14, weight: .medium, color: .secondary, into: c)
             Self.text(volume, 24, 128, size: 34, weight: .bold, into: c)
-            Self.text("Knobs edit the instrument · VOLUME + encoder sets volume", 24, 168, size: 14, weight: .medium,
-                      color: .secondary, width: 440, into: c)
             Self.drawStatus(status, panel: 1, into: c)
 
         case let .clipView(view, beat, held, labels, active, status):
@@ -719,13 +763,25 @@ public enum PanelFace: Equatable {
 
     /// What each button does on this page: the first half on the left display, the rest on the right.
     private static func drawLegend(_ lines: [LegendLine], panel: Int, into c: CGContext) {
-        let perPanel = 11
-        let slice = Array(lines.dropFirst(panel * perPanel).prefix(perPanel))
-        text(panel == 0 ? "Buttons on this page · ⇧ = with SHIFT" : "", 12, 22, size: 13, weight: .semibold, color: .secondary, into: c)
-        for (i, line) in slice.enumerated() {
-            let baseline = CGFloat(46 + i * 21)
-            text(line.button, 12, baseline, size: 12.5, weight: .semibold, width: 118, into: c)
-            text(line.action, 136, baseline, size: 12.5, weight: .medium, color: .secondary, width: 334, into: c)
+        // Long actions wrap at their `·` clauses instead of ending mid-word. Rows fill the left display, then the
+        // right; an entry never splits across the two, and what doesn't fit drops off the end (least important).
+        let perPanel = 13
+        var pages: [[(String, String)]] = [[], []]
+        var page = 0
+        for line in lines {
+            let wrapped = wrap(line.action, width: 334, size: 12, weight: .medium)
+            if pages[page].count + wrapped.count > perPanel {
+                page += 1
+                guard page < pages.count else { break }
+            }
+            guard wrapped.count <= perPanel else { continue }
+            for (i, part) in wrapped.enumerated() { pages[page].append((i == 0 ? line.button : "", part)) }
+        }
+        text(panel == 0 ? "⇧ = with SHIFT" : "", 12, 20, size: 13, weight: .semibold, color: .secondary, into: c)
+        for (i, row) in pages[min(panel, 1)].enumerated() {
+            let baseline = 42 + CGFloat(i) * 17.5
+            text(row.0, 12, baseline, size: 12, weight: .semibold, width: 118, into: c)
+            text(row.1, 136, baseline, size: 12, weight: .medium, color: .secondary, width: 334, into: c)
         }
     }
 
@@ -809,6 +865,9 @@ public enum PanelFace: Equatable {
                 var detail = page.subtitle ?? ""
                 if page.mode == "Device" && page.deviceLocked == true { detail = "Locked" }
                 Self.drawTitle((page.inRack == true ? "In rack · " : "") + (page.title ?? page.mode), detail: detail, into: c)
+            } else if page.mode == "Device", let footer = page.footer, !footer.isEmpty {
+                // A warning about the device (an unconfigured plug-in) outranks the chain.
+                Self.text(footer, 12, 52, size: 13, weight: .semibold, color: .mute, width: 456, into: c)
             } else if page.mode == "Device" {
                 Self.drawChain(page, into: c)
             } else {
@@ -846,8 +905,9 @@ public enum PanelFace: Equatable {
 
         default: // Keys, Chords
             if panel == 0 { Self.drawTitle(page.title ?? page.mode, detail: page.subtitle ?? "", into: c) }
-            else if let r = status?.noteRepeat, r.arp != nil {
-                Self.drawTitle("", detail: "Hold notes to arpeggiate", into: c)
+            else if let r = status?.noteRepeat, r.arp != nil, r.latched {
+                // The arp's buttons have no room for Latch, so the right display names it.
+                Self.drawTitle("", detail: "Arp latched", into: c)
             }
             renderNotePads(page: page, panel: panel, into: c)
         }
@@ -856,7 +916,9 @@ public enum PanelFace: Equatable {
             targetStatus.trackName = label
             Self.drawStatus(targetStatus, panel: panel, into: c)
         } else {
-            Self.drawStatus(status, panel: panel, into: c)
+            // The Device page names its lock next to the device, so the status line needn't repeat it.
+            Self.drawStatus(status, panel: panel, omit: page.mode == "Device" && page.deviceLocked == true ? ["Locked"] : [],
+                            into: c)
         }
     }
 
@@ -866,7 +928,8 @@ public enum PanelFace: Equatable {
         let limit: CGFloat = detail.isEmpty ? 468 : 330
         var x: CGFloat = 12
         let chain = page.deviceChain ?? []
-        if chain.isEmpty { drawTitle(page.title ?? "", detail: detail, into: c); return }
+        // A lone device is already the left display's title; the chain only earns its line with neighbours to show.
+        if chain.count <= 1 { drawTitle("", detail: detail, into: c); return }
         for (i, name) in chain.enumerated() {
             let active = i == page.activeDevice
             guard x < limit - 20 else { break }
@@ -912,8 +975,9 @@ public enum PanelFace: Equatable {
             let flags: [(String, Bool, RGB)] = [("M", row.mute == true, .mute), ("S", row.solo == true, .solo), ("R", row.arm == true, .rec)]
             for (i, flag) in flags.enumerated() {
                 let fx = x + 20 + CGFloat(i) * 26
-                if flag.1 { Self.fill(Self.box(fx - 2, 220, 22, 16), flag.2, radius: 4, into: c) }
-                Self.text(flag.0, fx + 9, 232, size: 11.5, weight: .semibold, color: flag.1 ? .dark : .tertiary, align: .center, into: c)
+                guard flag.1 else { continue }
+                Self.fill(Self.box(fx - 2, 220, 22, 16), flag.2, radius: 4, into: c)
+                Self.text(flag.0, fx + 9, 232, size: 11.5, weight: .semibold, color: .dark, align: .center, into: c)
             }
         }
     }
@@ -1078,11 +1142,13 @@ public enum PanelFace: Equatable {
         let tags = (view.types + view.characters).joined(separator: ", ")
         let byline = [view.author, view.bank, tags].filter { !$0.isEmpty }.joined(separator: "  ·  ")
         Self.text(byline, 12, 82, size: 13, weight: .medium, color: .secondary, into: c)
-        Self.fill(Self.box(4, 94, 472, 76), .surface, radius: 8, into: c)
         if let waveform {
+            Self.fill(Self.box(4, 94, 472, 76), .surface, radius: 8, into: c)
             Self.drawWaveform(waveform, top: 94, height: 76, into: c)
         } else if !view.comment.isEmpty {
-            Self.text(view.comment, 240, 137, size: 13, weight: .medium, color: .tertiary, width: 440, align: .center, into: c)
+            for (i, line) in Self.wrap(view.comment, width: 456, size: 14, weight: .medium).prefix(3).enumerated() {
+                Self.text(line, 12, 116 + CGFloat(i) * 20, size: 14, weight: .medium, color: .secondary, width: 456, into: c)
+            }
         }
         if !view.macroNames.isEmpty {
             Self.text("Macros", 12, 188, size: 13, weight: .medium, color: .secondary, into: c)
@@ -1260,21 +1326,30 @@ extension PanelFace {
                 }
             }
         }
+        // Cue names and bar numbers share the ruler: a cue's name wins, and bar numbers under it are skipped.
+        var cueSpans = [ClosedRange<Double>]()
+        for cue in data.cues ?? [] {
+            let pos = x(cue.time)
+            guard pos >= left && pos < right - 2 else { continue }
+            fill(box(pos, 38, 2, 14), .mute, into: c)
+            if !cue.name.isEmpty, pos + 4 < right - 20 {
+                let w = text(cue.name, pos + 4, 49, size: 9.5, weight: .semibold, color: .mute, width: min(56, right - pos - 6), into: c)
+                cueSpans.append((pos - 2)...(pos + 4 + w + 3))
+            } else {
+                cueSpans.append((pos - 2)...(pos + 3))
+            }
+        }
         for n in 0..<count {
             let beat = data.viewStart + Double(n)*data.bar
             let pos = x(beat)
             guard pos >= left && pos < right else { continue }
             fill(box(pos, 39, 1, 205), .high, into: c)
             if n.isMultiple(of: max(1, data.viewBars/8)) {
-                text(String(format: "%.0f", floor(beat/data.bar)+1), pos+2, 49, size: 10, width: 30, into: c)
-            }
-        }
-        for cue in data.cues ?? [] {
-            let pos = x(cue.time)
-            guard pos >= left && pos < right - 2 else { continue }
-            fill(box(pos, 38, 2, 14), .mute, into: c)
-            if !cue.name.isEmpty, pos + 4 < right - 20 {
-                text(cue.name, pos + 4, 49, size: 9.5, weight: .semibold, color: .mute, width: min(56, right - pos - 6), into: c)
+                let label = String(format: "%.0f", floor(beat/data.bar)+1)
+                let span = (pos + 2)...(pos + 2 + measure(label, size: 10, weight: .semibold))
+                if !cueSpans.contains(where: { $0.overlaps(span) }) {
+                    text(label, pos+2, 49, size: 10, width: 30, into: c)
+                }
             }
         }
         c.saveGState()
@@ -1352,7 +1427,10 @@ extension PanelFace {
                 ? "\(Int(len.rounded())) bar\(Int(len.rounded()) == 1 ? "" : "s")"
                 : String(format: "%.2g bars", len)
             let spanText = hud.startBar == hud.endBar ? "Bar \(hud.startBar)" : "Bars \(hud.startBar)–\(hud.endBar)"
-            drawTitle(hud.looping ? "Loop · \(spanText)" : "Loop Off · \(spanText)", detail: lenText, into: c)
+            // The length shows on its D1–D4 button when it is a preset; the title names it only otherwise.
+            let menu = status?.buttonMenu
+            let lit = menu.map { m in m.active.compactMap { m.labels.indices.contains($0) ? m.labels[$0] : nil } } ?? []
+            drawTitle(hud.looping ? "Loop · \(spanText)" : "Loop Off · \(spanText)", detail: lit.contains(lenText) ? "" : lenText, into: c)
 
             let area = box(12, 74, 456, 116)
             fill(area, .surface, radius: 8, into: c)
@@ -1362,12 +1440,24 @@ extension PanelFace {
             let viewStart = max(0.0, floor((loopCenter / barLen - spanBars / 2) / 4.0) * 4.0 * barLen)
             let viewSpan = spanBars * barLen
             func rx(_ beat: Double) -> CGFloat { 20 + CGFloat((beat - viewStart) / viewSpan) * 440 }
+            // Cue names win the ruler; a bar number that would run into one is skipped.
+            var cueSpans = [ClosedRange<CGFloat>]()
+            for cue in hud.cues {
+                let cx = rx(cue.time)
+                guard cx >= 20 && cx <= 458 else { continue }
+                let w = cue.name.isEmpty ? 0 : min(52, measure(cue.name, size: 9, weight: .semibold))
+                cueSpans.append((cx - 2)...(cx + 4 + w + 3))
+            }
             let strideBars = max(1, Int(spanBars / 8))
             for n in stride(from: 0, through: Int(spanBars), by: strideBars) {
                 let beat = viewStart + Double(n) * barLen
                 let px = rx(beat)
                 fill(box(px, 86, 1, 92), .high, into: c)
-                text(String(Int(floor(beat / barLen)) + 1), px + 3, 98, size: 10, color: .secondary, width: 32, into: c)
+                let label = String(Int(floor(beat / barLen)) + 1)
+                let span = (px + 3)...(px + 3 + measure(label, size: 10, weight: .semibold))
+                if !cueSpans.contains(where: { $0.overlaps(span) }) {
+                    text(label, px + 3, 98, size: 10, color: .secondary, width: 32, into: c)
+                }
             }
             if hud.punchIn {
                 let preStart = max(viewStart, hud.loopStart - barLen)
@@ -1394,12 +1484,11 @@ extension PanelFace {
             if px >= 20 && px <= 460 {
                 fill(box(px, 82, 2, 100), status?.recording == true ? .rec : status?.playing == true ? .play : .text, into: c)
             }
-            text("Encoder: slide loop · ◀ ▶: section · Push: fit clip", 12, 224, size: 12.5,
-                 weight: .medium, color: .secondary, width: 456, into: c)
         } else {
-            drawTitle("Loop & Playhead", detail: hud.overdub ? "Layer" : "Replace", into: c)
+            // Replace/Layer and Punch are lit on D6/D7 while PATTERN is held, so neither the title nor the status repeats them.
+            drawTitle("Loop & Playhead", into: c)
             let cards: [(String, String, RGB)] = [
-                ("Position", "Bar \(hud.startBar)", .text),
+                ("Position", hud.startBar == hud.endBar ? "Bar \(hud.startBar)" : "\(hud.startBar)–\(hud.endBar)", .text),
                 ("Start", "Bar \(hud.startBar)", .text),
                 ("End", "Bar \(hud.endBar)", .text),
                 ("Playhead", hud.playheadLabel, status?.playing == true ? .play : .text)
@@ -1408,29 +1497,15 @@ extension PanelFace {
                 let cx = CGFloat(col * 120 + 4)
                 let rect = box(cx, 66, 112, 114)
                 let touched = status?.touchedKnobs.contains(col) == true
-                fill(rect, touched ? .high : .surface, radius: 8, into: c)
-                if touched { stroke(rect, accent, radius: 8, width: 1.5, into: c) }
+                if touched {
+                    fill(rect, .high, radius: 8, into: c)
+                    stroke(rect, accent, radius: 8, width: 1.5, into: c)
+                }
                 text(card.0, cx + 56, 94, size: 13, weight: .medium, color: touched ? .text : .secondary, width: 100, align: .center, into: c)
-                text(card.1, cx + 56, 144, size: 22, weight: .bold, color: card.2, width: 100, align: .center, into: c)
-                text("Knob \(col + 1)", cx + 56, 168, size: 11, weight: .medium, color: .tertiary, width: 100, align: .center, into: c)
+                text(card.1, cx + 56, 150, size: 22, weight: .bold, color: card.2, width: 100, align: .center, into: c)
             }
-            let pills: [(String, Bool, RGB)] = [
-                (hud.looping ? "Loop: On" : "Loop: Off", hud.looping, .text),
-                (hud.overdub ? "REC: Layer" : "REC: Replace", !hud.overdub, .mute),
-                ((hud.punchIn || hud.punchOut) ? "Punch: On" : "Punch: Off", hud.punchIn || hud.punchOut, .solo)
-            ]
-            var px: CGFloat = 12
-            for (label, lit, color) in pills {
-                let w = measure(label, size: 12, weight: .semibold) + 16
-                fill(box(px, 194, w, 22), lit ? color.mixed(into: .bg, 0.28) : .surface, radius: 5, into: c)
-                if lit { stroke(box(px, 194, w, 22), color, radius: 5, width: 1, into: c) }
-                text(label, px + w / 2, 209, size: 12, weight: .semibold, color: lit ? color : .secondary, width: w - 6, align: .center, into: c)
-                px += w + 8
-            }
-            text("SHIFT + Knob: beats · ◀ ▶: section · Push: fit clip", 12, 236, size: 12,
-                 weight: .medium, color: .tertiary, width: 456, into: c)
         }
-        drawStatus(status, panel: panel, into: c)
+        drawStatus(status, panel: panel, omit: ["Replace", "Layer", "Punch"], into: c)
     }
 
     private func renderPlayheadChange(after previous: PanelFace?, into c: CGContext) -> [MK3DisplayProtocol.DirtyRect]? {

@@ -203,8 +203,8 @@ final class QuickFixTests: XCTestCase {
             let active: [Int] = [2, 6] + (wide ? [4] : []) + (dense ? [5] : [])
             state.page = try decode(ControlPage.self, [
                 "mode": "Arrange", "generation": generation, "arrange": arrangement,
-                "softLabels": ["Fit Loop", "◀ Cue", "Cue ▶", "Set Cue", wide ? "Split" : "Wide",
-                               dense ? "6 Trk" : "4 Trk", "Loop", "Playhead"],
+                "softLabels": ["Fit Loop", "◀ Cue", "Cue ▶", "Set Cue", "Wide",
+                               dense ? "6 rows" : "4 rows", "Loop", "Playhead"],
                 "softActive": active
             ])
             state.clipView = wide ? nil : try decode(ClipViewData.self, clipFields)
@@ -220,7 +220,7 @@ final class QuickFixTests: XCTestCase {
         }
         XCTAssertEqual(split.arrange?.wide, false)
         XCTAssertEqual(clip.name, "MIDI Pattern")
-        XCTAssertEqual(labels, ["Wide", "4 Trk", "Loop", "Playhead"])
+        XCTAssertEqual(labels, ["Wide", "4 rows", "Loop", "Playhead"])
         XCTAssertEqual(active, [2])
         XCTAssertEqual(led(.arranger, on: host), 63)
         XCTAssertEqual(led(.d5, on: host), 28)

@@ -953,7 +953,7 @@ final class PigmentsEditor {
         }
         pendingConfirm = PendingConfirm(action: .makeEditable, until: now().addingTimeInterval(8))
         let base = backend?.preset(matchingRackName: device.rack).map { "preset \($0.name)" } ?? "Init (no matching preset)"
-        flash("Rebuilds from \(base) · edits made in Pigments' window are lost · D8 again", seconds: 8, warning: true)
+        flash("D8 again to rebuild · edits in Pigments’ window are lost · from \(base)", seconds: 8, warning: true)
     }
 
     func discard() {
@@ -1372,7 +1372,7 @@ final class PigmentsEditor {
         }
         if device.automated, !confirmed(.rebuild(kind)) {
             pendingConfirm = PendingConfirm(action: .rebuild(kind), until: now().addingTimeInterval(8))
-            flash("Live automation on Pigments will be lost · D8 again to apply", seconds: 8, warning: true)
+            flash("D8 again to apply · Live automation on Pigments is lost", seconds: 8, warning: true)
             return
         }
         pendingConfirm = nil
@@ -1434,7 +1434,7 @@ final class PigmentsEditor {
         let replaceID = device.id
         // A bare Pigments has no Rack name: the new Rack is named after the preset it was rebuilt from.
         let rackName = !device.rack.isEmpty ? device.rack : baseName.isEmpty || baseName == "Init" ? "Pigments" : baseName
-        flash("Applying… Edits made in Pigments' window aren't kept", seconds: 30)
+        flash("Applying… edits in Pigments’ window aren’t kept", seconds: 30)
         let key = deviceKey
         backend.writeScratch(archive: data, libraryRoot: libraryRoot, boost: boost) { [weak self] result in
             guard let self else { return }
@@ -1721,7 +1721,7 @@ final class PigmentsEditor {
 
     private func footer() -> (String, Bool) {
         if let message, message.until > now() { return (message.text, message.warning) }
-        if rebuildInFlight { return ("Applying… Edits made in Pigments' window aren't kept", false) }
+        if rebuildInFlight { return ("Applying… edits in Pigments’ window aren’t kept", false) }
         if let section = currentSection, edits.hiddenWanted.contains(section.id), staged.isEmpty {
             return (hiddenHint, true)
         }

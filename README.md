@@ -62,7 +62,9 @@ Switch pages with the buttons on the MK3 or the page bar at the top of the windo
 
 On Drum, Keys and Chords the knobs edit the sound the pads play: the hit drum, the kit, or the instrument. Touch a knob to see the parameters. SHIFT + arrows changes the knob bank.
 
-TAP sets tempo, SHIFT + TAP toggles the metronome. RESTART plays from the start, SHIFT + RESTART toggles the loop. MACRO recalls the next Rack macro variation, SHIFT + MACRO stores one. VARIATION randomizes the Rack's macros.
+PLAY resumes from the playhead. RESTART plays from the loop start when looping is on, or bar 1 when it’s off. SHIFT + RESTART toggles the loop.
+
+TAP sets tempo, SHIFT + TAP toggles the metronome. MACRO recalls the next Rack macro variation, SHIFT + MACRO stores one. VARIATION randomizes the Rack's macros.
 
 ## Build sounds in Pigments
 
@@ -153,8 +155,9 @@ While Live shows Arrangement View, the same buttons build loops on the timeline.
 | SHIFT + ERASE | Deletes the selected track (pick it with GROUP A–H first). Live's Undo brings it back. Hold **ERASE + GROUP A–H** does the same for that group button's track. |
 | SHIFT + PATTERN | Keeps the timeline visible on the left and opens the Loop & Playhead HUD on the right. D1–D4: 1, 2, 4 or 8 bars · D5: jump loop & playhead to bar 1 · D6: Punch in/out on/off · D7: Layer / Replace · D8: move loop to playhead · **Knobs 1–4:** slide Position, move Start edge, move End edge, scrub Playhead (hold SHIFT for beats) · **◀ ▶:** shift previous/next section · **4D encoder:** slide brace · **4D push:** fit loop to clip. |
 | PATTERN | Creates an empty MIDI clip spanning the loop brace (or chosen bar length at the playhead). |
+| PLAY | Resumes from the current playhead. Pressing PLAY during playback leaves it running. |
 | STOP | Stops playback. Press STOP again while stopped to rewind to the loop start (or bar 1). |
-| RESTART | Plays from the loop start. |
+| RESTART | Jumps to the loop start if looping is on, or bar 1 if it’s off, and plays from there. |
 | EVENTS | Opens the MIDI or audio clip editor. |
 | DUPLICATE | Copies that clip right after itself. **SHIFT + DUPLICATE** copies every track's clips inside the loop brace to the next section and advances the brace. Hold **DUPLICATE + GROUP A–H** to duplicate that track. |
 | ERASE + REC / DUPLICATE | Deletes the active Arrangement clip (while recording, **ERASE + REC** scraps and retries the take). **ERASE + Drum Pad** clears that drum lane from the active Arrangement clip. |

@@ -96,6 +96,8 @@ public struct ClipViewData: Decodable, Equatable {
     public let warping: Bool?
     public let looping: Bool?
     public let muted: Bool?
+    /// Clip start marker relative to the preview's first beat. Only set for the Arrange timeline target.
+    public let arrangementOffset: Double?
     public var waveform: Waveform? = nil
 
     public var audio: Bool { isAudio == true }
@@ -103,12 +105,21 @@ public struct ClipViewData: Decodable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case name, color, minPitch, maxPitch, isDrum, playing, recording, overdub
         case tempo, beat, bar, loopStart, loopEnd, anchorNs, lanes, notes
-        case isAudio, filePath, gainText, pitchCoarse, warping, looping, muted
+        case isAudio, filePath, gainText, pitchCoarse, warping, looping, muted, arrangementOffset
     }
 
-    public func playheadBeat(at now: UInt64, clockOffset: Double?) -> Double? {
+    public func playheadBeat(at now: UInt64, clockOffset: Double?, arrangement: ArrangeData? = nil) -> Double? {
         let length = loopEnd - loopStart
-        let position = beat + elapsedBeats(now: now, anchor: anchorNs, offset: clockOffset, tempo: tempo, playing: playing)
+        let position: Double
+        if let arrangementOffset, let arrangement, let start = arrangement.targetStart, let end = arrangement.targetEnd {
+            // Share the timeline's interpolation and song loop, including crossings between Live updates.
+            guard let songBeat = arrangement.playheadPosition(at: now, offset: clockOffset),
+                  songBeat >= start, songBeat < end else { return nil }
+            position = songBeat - start + arrangementOffset
+            guard position >= 0 else { return nil } // The intro precedes the displayed loop.
+        } else {
+            position = beat + elapsedBeats(now: now, anchor: anchorNs, offset: clockOffset, tempo: tempo, playing: playing)
+        }
         guard length > 0, length.isFinite, position.isFinite else { return nil }
         if looping == false {
             return max(0, min(length, position))

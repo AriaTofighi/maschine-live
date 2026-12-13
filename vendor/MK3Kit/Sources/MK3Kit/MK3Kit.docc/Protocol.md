@@ -161,7 +161,7 @@ Learned the hard way on real hardware, written down so nobody has to learn them 
   and filtering by `idVendor / idProduct / bInterfaceNumber` is reliable.
 - **Pass nil as the queue to `IOUSBHostInterface(__ioService:options:queue:)`**: using the same queue that sends the synchronous `sendIORequest` deadlocks (the completion callback never arrives).
 - **Who holds the interface**: the ioreg property `UsbExclusiveOwner` gives `pid N, ProcessName` directly.
-- **No button events from the first report**: buttons may already be held down at the moment of connection, so the first report only records a baseline.
+- **Button baseline** — The engine requests input report 0x01 on each connection before registering callbacks. A complete 41-byte payload with or without its report ID seeds the parser. If unavailable, the parser uses the first incoming 0x01 report.
 - **The knob range is not the documented 4096**: on real hardware it is ≈ 0-999, wrapping; the SDK adapts automatically.
 - **The touch strip does not span the full 0-1024**: it is calibrated dynamically.
 - The MK3 plays a boot light animation at power-on, after which **all LEDs are off, with no standby glow**; any white light that appears "as soon as it is plugged in" was written by some host.

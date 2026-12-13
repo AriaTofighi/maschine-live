@@ -232,6 +232,27 @@ final class PlayheadTests: XCTestCase {
         assertRetained([.controls(h1, panel: 0, status: withHud), .controls(h2, panel: 0, status: withHud)])
     }
 
+    func testArrangePreviewFollowsSongAcrossClipEdgesAndBothLoops() throws {
+        let timeline: [String: Any] = [
+            "viewStart": 0, "viewBars": 8, "bar": 4, "trackOffset": 0, "totalTracks": 1,
+            "dense": false, "wide": false, "loopOn": true, "loopStart": 4, "loopLength": 12,
+            "playing": true, "recording": false, "beat": 2, "anchorNs": second, "tempo": 120,
+            "targetStart": 4, "targetEnd": 14, "tracks": []
+        ]
+        let preview: [String: Any] = [
+            "name": "MIDI Clip", "color": 0x33AAFF, "minPitch": 48, "maxPitch": 60,
+            "isDrum": false, "playing": false, "recording": false, "overdub": false,
+            "tempo": 120, "beat": 0, "bar": 4, "loopStart": 4, "loopEnd": 8, "anchorNs": second,
+            "lanes": [], "notes": [], "looping": true, "arrangementOffset": 1
+        ]
+        let arrange = try JSONDecoder().decode(ArrangeData.self, from: JSONSerialization.data(withJSONObject: timeline))
+        let clip = try JSONDecoder().decode(ClipViewData.self, from: JSONSerialization.data(withJSONObject: preview))
+        let beats = (1...8).map { clip.playheadBeat(at: UInt64($0) * second, clockOffset: 0, arrangement: arrange) }
+        XCTAssertEqual(beats, [nil, 1, 3, 1, 3, 1, nil, 1])
+        XCTAssertEqual(clip.playheadBeat(at: 3 * second, clockOffset: 0), 0)
+        assertRetained(beats.map { .clipView(clip, playhead: $0, heldPitches: [], softLabels: [], softActive: [], status: nil) })
+    }
+
     func testEventsClockWrapsInsideTheClipAndNonLoopingClipClamps() throws {
         let clock = PlayheadClock(beat: 3, tempo: 120, playing: true, anchorNs: second, length: 4)
         XCTAssertEqual(clock.position(at: 2 * second, offset: 0), 1, accuracy: 1e-9)

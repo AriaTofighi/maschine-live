@@ -163,7 +163,7 @@ RGB565 大端(高字节在前)。整屏一次 `IOUSBHostPipe.sendIORequest` 即�
   枚举 + 按 `idVendor / idProduct / bInterfaceNumber` 过滤可靠。
 - **`IOUSBHostInterface(__ioService:options:queue:)` 的 queue 必须传 nil**:与发同步 `sendIORequest` 的队列相同会死锁(完成回调永远等不到)。
 - **谁占着接口**:ioreg 属性 `UsbExclusiveOwner` 直接给出 `pid N, ProcessName`。
-- **首帧不发按钮事件**:连接瞬间设备可能有键处于按下态,只采基线。
+- **按钮基线** — 每次连接时，引擎在注册回调前请求输入报文 0x01。解析器用完整的 41 字节载荷（可带报文 ID）建立基线。若读取失败，则使用收到的第一帧 0x01 报文。
 - **旋钮量程不是文档里的 4096**:真机 ≈ 0-999 回绕,SDK 自适应。
 - **触摸条量程不满 0-1024**:动态校准。
 - MK3 上电有开机灯光动画,之后**灯全灭、无常亮待机光**;任何"插上就有白光"都是某个主机写的。

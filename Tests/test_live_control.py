@@ -24,6 +24,40 @@ class ControlTests(unittest.TestCase):
                         record_mode=False, session_record=False, current_song_time=0., is_playing=False,
                         session_automation_record=False, signature_numerator=4, signature_denominator=4)
 
+    def test_play_resumes_at_the_playhead_and_restart_explicitly_rewinds(self):
+        control = Transport()
+        song = self.song
+        song.start_time, song.current_song_time = 0., 13.75
+        song.loop, song.loop_start = True, 8.
+        starts = []
+
+        def resume():
+            starts.append(song.current_song_time)
+            song.is_playing = True
+
+        song.continue_playing = resume
+        song.start_playing = lambda: self.fail("PLAY and RESTART must not jump to the insert marker")
+        song.stop_playing = lambda: setattr(song, "is_playing", False)
+        self.assertTrue(control.apply(dict(action="transport.play"), song))
+        self.assertTrue(control.apply(dict(action="transport.play"), song))
+        self.assertEqual(starts, [13.75])
+        song.current_song_time = 15.5
+        self.assertTrue(control.apply(dict(action="transport.stop"), song))
+        self.assertTrue(control.apply(dict(action="transport.play"), song))
+        self.assertEqual(starts, [13.75, 15.5])
+        self.assertTrue(control.apply(dict(action="transport.stop"), song))
+        self.assertTrue(control.apply(dict(action="transport.restart"), song))
+        self.assertEqual(starts, [13.75, 15.5, 8.])
+        song.loop = False
+        self.assertTrue(control.apply(dict(action="transport.restart"), song))
+        self.assertEqual(song.current_song_time, 0.)
+        self.assertEqual(len(starts), 3)
+
+    def test_play_does_not_retrigger_a_count_in(self):
+        self.song.is_counting_in = True
+        self.song.continue_playing = lambda: self.fail("already counting in")
+        self.assertTrue(Transport().apply(dict(action="transport.play"), self.song))
+
     def test_stop_while_counting_in_before_playback(self):
         calls = []
         self.song.is_counting_in = True

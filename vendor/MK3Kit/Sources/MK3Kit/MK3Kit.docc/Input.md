@@ -45,7 +45,7 @@ A single report carries up to 21 pad entries. Multiple pads in the same report a
 ``MK3Button`` covers all 72 pressable or touchable positions on the panel other than the pads: transport, GROUP A-H, pad modes, display buttons 1-8,
 the 4D encoder's four directions + push + touch, and **touch detection** on the eight knobs below the displays (fires as soon as a finger touches the knob cap, before it turns).
 
-- The **first report after connecting only records a baseline and emits no events**, which avoids ghost events such as "SHIFT pressed the instant the cable was plugged in"
+- On connection, the engine reads the current button state so the first press works even if the MK3 sends no idle reports. Buttons already held stay silent until released. If the read fails, the first incoming button report establishes the baseline.
 - Two indicator bits in the report that are not buttons are filtered out: pedal connected (1.1) and microphone connected (5.0)
 - `MK3Button.rawValue` is stable and safe to persist; ``MK3Button/identifier`` is the English case name (`"play"`), and ``MK3Button/name`` is the panel label (currently in Chinese for descriptive labels, such as those of the 4D encoder, display buttons, knob touch, and page arrows, and for `sections` names; use `identifier` for stable English keys)
 - ``MK3Button/groupIndex`` / ``MK3Button/displayButtonIndex`` / ``MK3Button/knobTouchIndex`` map grouped buttons to 0-7

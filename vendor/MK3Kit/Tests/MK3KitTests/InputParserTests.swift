@@ -12,6 +12,52 @@ final class InputParserTests: XCTestCase {
 
     // MARK: Buttons
 
+    func testConnectionSnapshotPreservesFirstPressAndFirstEncoderStep() {
+        for prefixed in [true, false] {
+            var p = MK3InputParser()
+            var r = report01()
+            r[11] = 15
+            XCTAssertTrue(p.seedConnectionReport(prefixed ? r : Array(r.dropFirst())))
+            r[6] = 0x20
+            r[11] = 0
+            XCTAssertEqual(p.parse(reportID: 1, bytes: r), [.button(.play, true), .encoder(1)])
+            XCTAssertTrue(p.parseReport01(r).isEmpty)
+            r[6] = 0
+            XCTAssertEqual(p.parseReport01(r), [.button(.play, false)])
+        }
+    }
+
+    func testHeldButtonDoesNotMaskAnotherPressOrFireOnRelease() {
+        var p = MK3InputParser()
+        var r = report01()
+        r[6] = 0x40 // REC held while attaching
+        XCTAssertTrue(p.seedConnectionReport(r))
+        XCTAssertTrue(p.parseReport01(r).isEmpty)
+        r[6] = 0x20 // Release REC and press PLAY together
+        XCTAssertEqual(p.parseReport01(r), [.button(.play, true)])
+        r[6] = 0x60
+        XCTAssertEqual(p.parseReport01(r), [.button(.rec, true)])
+        p.reset()
+        XCTAssertTrue(p.seedConnectionReport(report01()))
+        XCTAssertEqual(p.parseReport01(r), [.button(.play, true), .button(.rec, true)])
+    }
+
+    func testInvalidConnectionSnapshotFallsBackToPassiveBaseline() {
+        var p = MK3InputParser()
+        var r = report01()
+        XCTAssertFalse(p.seedConnectionReport(Array(r.prefix(34))))
+        r[0] = 2
+        XCTAssertFalse(p.seedConnectionReport(r))
+        r[0] = 1
+        r[6] = 0x20
+        XCTAssertTrue(p.parseReport01(r).isEmpty)
+        XCTAssertFalse(p.seedConnectionReport(report01()))
+        r[6] = 0
+        XCTAssertTrue(p.parseReport01(r).isEmpty)
+        r[6] = 0x20
+        XCTAssertEqual(p.parseReport01(r), [.button(.play, true)])
+    }
+
     func testFirstFrameSeedsBaselineWithoutEvents() {
         var p = MK3InputParser()
         var r = report01()

@@ -1129,7 +1129,7 @@ final class Host: NSObject, NSApplicationDelegate {
             let active = mode == .drum ? (sound?.scope == "Kit" ? [4, 5] : [5]) : controls.page?.softActive ?? []
             var displayClip = clipView
             displayClip?.waveform = controls.clipWaveform
-            let beat = displayClip?.playheadBeat(at: now, clockOffset: controls.clockOffset)
+            let beat = displayClip?.playheadBeat(at: now, clockOffset: controls.clockOffset, arrangement: controls.page?.arrange)
             let recording = displayClip?.recording == true || displayClip?.overdub == true
             faces[1] = .clipView(displayClip, playhead: beat, heldPitches: recording ? bank.activePitches : [],
                                      softLabels: Array(labels.dropFirst(4)),
@@ -1192,7 +1192,7 @@ final class Host: NSObject, NSApplicationDelegate {
         for i in liveFaces.indices {
             switch liveFaces[i] {
             case let .clipView(view?, old, held, labels, active, status):
-                let beat = view.playheadBeat(at: now, clockOffset: controls.clockOffset)
+                let beat = view.playheadBeat(at: now, clockOffset: controls.clockOffset, arrangement: controls.page?.arrange)
                 guard view.column(at: old) != view.column(at: beat) else { continue }
                 liveFaces[i] = .clipView(view, playhead: beat, heldPitches: held, softLabels: labels, softActive: active, status: status)
             case let .controls(current, panel, status) where current.pageMode == .arrange:

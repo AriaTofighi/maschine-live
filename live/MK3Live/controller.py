@@ -628,8 +628,9 @@ class Transport:
                 self.auto_punch = (song, time.monotonic() + 0.9)
             return True
         if action == "transport.play":
-            if not song.is_playing:
-                song.start_playing()
+            if not song.is_playing and not getattr(song, "is_counting_in", False):
+                # start_playing() jumps to Live's insert marker, which can be far from the playhead.
+                song.continue_playing()
             return True
         if action == "transport.stop":
             if song.is_playing or getattr(song, "is_counting_in", False):
@@ -688,7 +689,7 @@ class Transport:
             if hasattr(song, "current_song_time"):
                 song.current_song_time = float(getattr(song, "loop_start", 0.0) if getattr(song, "loop", False) else 0.0)
                 if not song.is_playing:
-                    song.start_playing()
+                    song.continue_playing()
                 return True
             return False
         if action == "transport.loop":

@@ -116,6 +116,19 @@ def drum_lanes(rack, pitches):
     return lanes
 
 
+def arrangement_preview_bounds(clip, is_audio):
+    """Displayed clip-time interval and the timeline start's offset within it, in beats."""
+    if is_audio and not getattr(clip, "warping", False):
+        # Unwarped audio uses seconds internally. Its Arrangement span is in beats.
+        return 0., float(clip.end_time) - float(clip.start_time), 0.
+    start, end = bounds(clip)
+    marker = float(getattr(clip, "start_marker", start))
+    if getattr(clip, "looping", False):
+        return start, end, marker - start
+    # A trimmed clip's notes are still in absolute clip time.
+    return marker, marker + (end - start), 0.
+
+
 class ClipViewReader:
     def __init__(self):
         self.anchor = PlayheadAnchor()
@@ -133,6 +146,9 @@ class ClipViewReader:
         start, end, beat, notes = 0., size, 0., []
         playing = bool(song.is_playing)
         recording = overdub = False
+        arrangement_offset = None
+        looping = True
+        is_audio = False
         origin = 0.
         if clip is None:
             if not getattr(track, "has_midi_input", False) or not is_armed(track):
@@ -150,31 +166,52 @@ class ClipViewReader:
             self.clip = clip
             is_audio = not getattr(clip, "is_midi_clip", False)
             recording, overdub = recording_flags(clip) if playing else (False, False)
-            playing = playing and bool(getattr(clip, "is_playing", False) or recording or overdub)
-            start, end = bounds(clip)
+            follow_arrangement = (pages.mode == "Arrange" and pages.arranger
+                                  and getattr(clip, "is_arrangement_clip", True)
+                                  and not (recording or overdub or getattr(track, "back_to_arranger", False)))
+            looping = bool(getattr(clip, "looping", False))
+            if follow_arrangement:
+                start, end, arrangement_offset = arrangement_preview_bounds(clip, is_audio)
+            else:
+                start, end = bounds(clip)
             if is_audio and end <= start and hasattr(clip, "start_time") and hasattr(clip, "end_time"):
                 start, end = 0., max(0., float(clip.end_time) - float(clip.start_time))
-            if recording and not getattr(clip, "looping", False):
+            if recording and not looping:
                 # A new take can have zero length, then grow with every recorded event.
                 end = max(end, start+size)
             if end <= start:
                 return None
-            if playing:
-                beat = max(0., float(getattr(clip, "playing_position", start) or start) - start)
-            if is_audio:
-                loop_key = (clip, start, end, origin, pages.arranger, "audio")
-                span = end - start
-                return dict(self.anchor.read(loop_key, beat % span, playing, float(song.tempo), wrap=span),
-                            name=clip_name(clip),
-                            color=int(getattr(clip, "color", 0) or 0),
-                            isAudio=True, isDrum=False, loopStart=start, loopEnd=end, bar=bar,
-                            recording=recording, overdub=False, minPitch=0, maxPitch=127, lanes=[], notes=[],
-                            filePath=str(getattr(clip, "file_path", "") or "")[:2048],
-                            gainText=str(getattr(clip, "gain_display_string", "") or "")[:16],
-                            pitchCoarse=int(getattr(clip, "pitch_coarse", 0) or 0),
-                            warping=bool(getattr(clip, "warping", False)),
-                            looping=bool(getattr(clip, "looping", False)),
-                            muted=bool(getattr(clip, "muted", False)))
+            if follow_arrangement:
+                position = float(song.current_song_time)
+                playing = playing and clip.start_time <= position < clip.end_time
+                if playing:
+                    beat = max(0., position - clip.start_time + arrangement_offset)
+                    if not looping:
+                        beat = min(beat, end - start)
+            else:
+                playing = playing and bool(getattr(clip, "is_playing", False) or recording or overdub)
+                if playing:
+                    beat = max(0., float(getattr(clip, "playing_position", start) or start) - start)
+
+        span = end - start
+        loop_key = (clip if clip is not None else track, start, end, origin, pages.arranger, arrangement_offset, looping)
+        clock = self.anchor.read(loop_key, beat % span if looping else beat, playing, float(song.tempo),
+                                 wrap=span if looping else None)
+        if arrangement_offset is not None:
+            # The host uses this offset with the left panel's song clock between snapshots.
+            clock = dict(clock, arrangementOffset=arrangement_offset)
+        if is_audio:
+            return dict(clock, name=clip_name(clip),
+                        color=int(getattr(clip, "color", 0) or 0),
+                        isAudio=True, isDrum=False, loopStart=start, loopEnd=end, bar=bar,
+                        recording=recording, overdub=False, minPitch=0, maxPitch=127, lanes=[], notes=[],
+                        filePath=str(getattr(clip, "file_path", "") or "")[:2048],
+                        gainText=str(getattr(clip, "gain_display_string", "") or "")[:16],
+                        pitchCoarse=int(getattr(clip, "pitch_coarse", 0) or 0),
+                        warping=bool(getattr(clip, "warping", False)),
+                        looping=looping,
+                        muted=bool(getattr(clip, "muted", False)))
+        if clip is not None:
             key = (clip, start, end)
             try:
                 cached = reuse_notes and not (recording or overdub) and self.note_cache and self.note_cache[0] == key
@@ -195,11 +232,9 @@ class ClipViewReader:
         else:
             low, high = pitch_range(pitches, pages, song)
             lanes = []
-        loop_key = (clip, start, end, origin, pages.arranger) if clip is not None else (track, start, end, origin, pages.arranger)
-        span = end - start
-        return dict(self.anchor.read(loop_key, beat % span, playing, float(song.tempo), wrap=span),
+        return dict(clock,
                     name=clip_name(clip) if clip is not None else "Ready to record",
                     color=int(getattr(clip if clip is not None else track, "color", 0) or 0),
                     isAudio=False, isDrum=rack is not None, loopStart=start, loopEnd=end, bar=bar, recording=recording,
-                    overdub=overdub, looping=bool(getattr(clip, "looping", True)) if clip is not None else True,
+                    overdub=overdub, looping=looping,
                     minPitch=low, maxPitch=high, lanes=lanes, notes=notes)

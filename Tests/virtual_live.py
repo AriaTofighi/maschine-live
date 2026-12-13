@@ -37,7 +37,7 @@ class Song:
     tempo = 126.5
     view = SimpleNamespace(selected_track=track("Drums"))
 
-    def start_playing(self):
+    def continue_playing(self):
         self.is_playing = True
 
     def stop_playing(self):
@@ -295,7 +295,7 @@ if __name__ == "__main__":
         def slow_play():
             time.sleep(1.7)  # Longer than the former retry/disconnect deadline.
             song.is_playing = True
-        song.start_playing = slow_play
+        song.continue_playing = slow_play
     deadline = time.monotonic() + (4200 if "--benchmark" in sys.argv else 8)
     try:
         while time.monotonic() < deadline:

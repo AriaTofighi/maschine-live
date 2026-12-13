@@ -153,6 +153,40 @@ class ClipViewTests(unittest.TestCase):
         self.pages.arrange.wide = True
         self.assertIsNone(self.reader.snapshot(self.song, self.pages))
 
+    def test_arrange_preview_uses_song_time_for_an_unnamed_stopped_clip(self):
+        self.pages.mode, self.pages.arranger = "Arrange", True
+        clip = Clip(name="  ", start=8., end=24.)
+        clip.is_arrangement_clip, clip.start_marker = True, 6.
+        self.track.arrangement_clips = [clip]
+        self.song.view.detail_clip = clip
+        self.song.is_playing = True
+        for position, active, beat in [(7., False, 0.), (8., True, 2.), (9.5, True, 3.5),
+                                       (14., True, 0.), (23., True, 1.), (24., False, 0.)]:
+            self.song.current_song_time = position
+            view = self.reader.snapshot(self.song, self.pages)
+            self.assertEqual((view["name"], view["arrangementOffset"]), ("MIDI Clip", 2.))
+            self.assertEqual((view["playing"], view["beat"]), (active, beat))
+        self.assertEqual(self.pages.snapshot(self.song)["arrange"]["targetLabel"], "MIDI Clip · bars 3–6")
+        self.song.current_song_time = 10.
+        self.track.back_to_arranger = True
+        view = self.reader.snapshot(self.song, self.pages)
+        self.assertNotIn("arrangementOffset", view)
+        self.assertFalse(view["playing"])
+
+    def test_arrange_preview_aligns_trimmed_notes_and_unwarped_audio(self):
+        self.pages.mode, self.pages.arranger = "Arrange", True
+        clip = Clip([note(60, 1.), note(61, 10.)], name="Lead", start=16., end=24.)
+        clip.is_arrangement_clip, clip.looping = True, False
+        clip.start_marker, clip.length = 8., 8.
+        self.track.arrangement_clips = [clip]
+        self.song.is_playing, self.song.current_song_time = True, 18.
+        view = self.reader.snapshot(self.song, self.pages)
+        self.assertEqual((view["name"], view["beat"], view["loopStart"]), ("Lead", 2., 8.))
+        self.assertEqual(view["notes"], [[61, 2., .25, 100, 0]])
+        clip.is_midi_clip, clip.name, clip.length = False, "", 4.
+        view = self.reader.snapshot(self.song, self.pages)
+        self.assertEqual((view["name"], view["loopEnd"], view["beat"]), ("Audio Clip", 8., 2.))
+
     def test_listener_changes_and_structural_rebind(self):
         clip = Clip()
         slot = self.add_session_clip(clip)

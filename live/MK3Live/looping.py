@@ -33,7 +33,8 @@ def bar_length(song):
 
 
 def clip_name(clip):
-    return str(getattr(clip, "name", "") or "").strip()[:24] or "clip"
+    name = str(getattr(clip, "name", "") or "").strip()[:24]
+    return name or ("MIDI Clip" if getattr(clip, "is_midi_clip", False) else "Audio Clip")
 
 
 class Looper:

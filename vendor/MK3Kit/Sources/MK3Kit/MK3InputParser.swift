@@ -27,6 +27,7 @@ public struct MK3InputParser {
     /// Knob index, wrap-corrected raw delta, and estimated units per turn.
     public var onKnobDelta: ((Int, Int, Int) -> Void)?
     private var buttonBytes = [UInt8](repeating: 0, count: 11)   // indices 1…10
+    private var heldAtConnect = [UInt8](repeating: 0, count: 11)
     private var buttonsSeeded = false
     private var stepperValue: Int?
     // 0-7 = the eight knobs below the displays; 8/9/10 = the small top MIC IN / headphones / master volume knobs
@@ -48,6 +49,15 @@ public struct MK3InputParser {
     public static let bareLength02 = 63
 
     public init() {}
+
+    /// Prime the freshly attached device without forwarding events. An incomplete
+    /// read leaves the first incoming report responsible for the baseline.
+    mutating func seedConnectionReport(_ report: [UInt8]) -> Bool {
+        guard !buttonsSeeded, report.count == Self.bareLength01 ||
+                (report.count == Self.bareLength01 + 1 && report.first == 0x01) else { return false }
+        _ = parse(reportID: 0x01, bytes: report)
+        return buttonsSeeded
+    }
 
     /// Resets to the just-connected state (knob virtual values return to center; the button baseline is re-sampled).
     public mutating func reset() {
@@ -108,12 +118,16 @@ public struct MK3InputParser {
 
     private mutating func buttons(_ data: UnsafeBufferPointer<UInt8>, into out: inout [MK3Event]) {
         guard data.count >= 33 else { return }
-        // Button bitmap (the first frame only records the baseline and emits no events, to avoid spurious triggers on connect).
+        // Ignore buttons already held at attachment through their first release.
         for byteAddr in 1...10 {
             let old = buttonBytes[byteAddr]
             let new = data[byteAddr - 1]
-            if buttonsSeeded, old != new {
-                for bit in 0..<8 where (old ^ new) & (1 << bit) != 0 {
+            if !buttonsSeeded {
+                heldAtConnect[byteAddr] = new
+            } else if old != new {
+                let changed = (old ^ new) & ~heldAtConnect[byteAddr]
+                heldAtConnect[byteAddr] &= new
+                for bit in 0..<8 where changed & (1 << bit) != 0 {
                     let id = (byteAddr - 1) * 8 + bit
                     // Skip status bits: pedal connected (1.1) and microphone connected (5.0).
                     if id == 1 || id == 32 { continue }

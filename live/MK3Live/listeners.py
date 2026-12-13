@@ -197,6 +197,9 @@ class StateListeners:
                 watch(highlighted, "has_clip", True)
             self.notes_watched = watch(clip, "notes", callback=self.notes_changed)
             watch(clip, "looping loop_start loop_end length playing_status is_recording is_overdubbing name color")
+            if mode == "Arrange" and pages.arranger:
+                watch(clip, "start_marker start_time end_time")
+                watch(track, "back_to_arranger")
             route = pages.route_track or track
             if not pages.arranger and getattr(route, "has_midi_input", False):
                 watch(route, "playing_slot_index", True)

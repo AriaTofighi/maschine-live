@@ -182,6 +182,17 @@ public final class MK3HIDEngine {
             return
         }
         parser = MK3InputParser()
+        // An idle MK3 may send no interrupt report until the first press. Read the
+        // current state before installing callbacks so that press is a change.
+        var report = [UInt8](repeating: 0, count: MK3InputParser.bareLength01 + 1)
+        report[0] = 0x01
+        var length = report.count
+        let result = IOHIDDeviceGetReport(d, kIOHIDReportTypeInput, 0x01, &report, &length)
+        if result != kIOReturnSuccess || !(0...report.count).contains(length)
+            || !parser.seedConnectionReport(Array(report.prefix(length))) {
+            MK3Log.info(String(format: "MK3 input snapshot unavailable (0x%08x, %d bytes), waiting for first report",
+                               UInt32(bitPattern: result), length))
+        }
         parser.onPadSample = onPadSample
         parser.onPadRawSample = onPadRawSample
         parser.onKnobDelta = { [weak self] index, delta, span in

@@ -178,7 +178,7 @@ def wire_samples(count):
 def interactions(event, count):
     """Benchmark whole interactions including their state updates, with exact result checks."""
     song, clip = fixture(32, 256)
-    song.start_playing = lambda: setattr(song, "is_playing", True)
+    song.continue_playing = lambda: setattr(song, "is_playing", True)
     song.stop_playing = lambda: setattr(song, "is_playing", False)
     slot = song.tracks[0].clip_slots[0]
     slot.is_group_slot = False

@@ -90,13 +90,13 @@ enum ButtonGuide {
 
         Entry("Buttons 5 · 6", [], ["Browser": "Pigments: preview, auto-preview"],
               shift: "Star the preset · show favorites, recent, all"),
-        Entry("PLAY", [.button(.play)], ["*": "Start playback"]),
+        Entry("PLAY", [.button(.play)], ["*": "Play from the current playhead"]),
         Entry("REC", [.button(.rec)],
               ["Session": "Hold + empty pad to record a clip", "Patterns": "Record in Session",
                "*": "Record where the pads play. Again: finish, or overdub"], shift: "Capture MIDI",
               shiftOn: ["Session": "Toggle Arrangement Record", "Patterns": "Toggle Arrangement Record"]),
         Entry("STOP", [.button(.stop)], ["*": "Stop playback · again: rewind to loop start / bar 1"]),
-        Entry("RESTART", [.button(.restart)], ["*": "Play from the start"], shift: "Loop on or off"),
+        Entry("RESTART", [.button(.restart)], ["*": "Play from loop start or bar 1"], shift: "Loop on or off"),
         Entry("PATTERN", [.button(.pattern)], ["*": "New clip · ⇧ Pin record length"]),
         Entry("EVENTS", [.button(.events)], ["*": "Edit clip · ⇧ Pin grid and strength"]),
         Entry("DUPLICATE", [.button(.duplicate)], ["*": "Double the clip · Hold + group: duplicate track"], shift: "Arrangement: copy whole loop section"),
@@ -144,7 +144,6 @@ enum ButtonGuide {
         "REC": "Arrangement Record on or off · PLAY starts the take · Hold ERASE: retry take",
         "PATTERN": "New clip · ⇧ Pin loop controls · D1–D8 loop length, punch, layer · Knobs 1–4 move the loop (⇧ by beats) · encoder slides it · ◀ ▶ section · push: fit clip",
         "DUPLICATE": "Copy clip after itself · Hold + group: dup track · ⇧ copy section",
-        "RESTART": "Play from the loop start",
         "AUTO": "Re-enable overridden automation · else automation arm",
         "SCENE · BROWSER": "Session clips or browser · ⇧ SCENE: stamp scene to Arrangement",
     ]
